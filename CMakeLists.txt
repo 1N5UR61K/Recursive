@@ -1,0 +1,15 @@
+cmake_minimum_required(VERSION 3.22)
+project(MMFX VERSION 0.3.0 LANGUAGES C CXX)
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+option(MMFX_BUILD_PLUGIN "Build the JUCE plugin" ON)
+option(MMFX_BUILD_TOOLS "Build the offline render test" ON)
+
+add_subdirectory(core)
+if (MMFX_BUILD_TOOLS)
+  add_subdirectory(tools)
+endif()
+if (MMFX_BUILD_PLUGIN)
+  add_subdirectory(plugin)
+endif()

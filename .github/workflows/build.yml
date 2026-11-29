@@ -1,0 +1,65 @@
+name: Build
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Windows
+            os: windows-latest
+            configure: cmake -B build -G "Visual Studio 17 2022" -A x64 -T ClangCL
+          - name: macOS
+            os: macos-latest
+            configure: cmake -B build -G Xcode -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=10.13
+          - name: Linux
+            os: ubuntu-22.04
+            configure: cmake -B build -DCMAKE_BUILD_TYPE=Release
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libjack-jackd2-dev libfreetype6-dev \
+            libfontconfig1-dev libx11-dev libxcomposite-dev libxcursor-dev libxext-dev \
+            libxinerama-dev libxrandr-dev libxrender-dev libglu1-mesa-dev mesa-common-dev
+
+      - name: Configure
+        run: ${{ matrix.configure }}
+
+      - name: Build
+        run: cmake --build build --config Release --parallel 4
+
+      - name: Offline audio test
+        if: runner.os == 'Linux'
+        run: |
+          mkdir -p render && cd render
+          ../build/tools/mmfx_render 48000 256
+          ../build/tools/mmfx_render 44100 100 | tail -3
+
+      - name: Collect plugins
+        shell: bash
+        run: |
+          mkdir -p dist
+          ART=$(find build -type d -name "StrataFX_artefacts" | head -1)
+          cp -R "$ART"/Release/VST3/*.vst3 dist/ 2>/dev/null || cp -R "$ART"/VST3/*.vst3 dist/
+          if [ -d "$ART/Release/AU" ]; then cp -R "$ART"/Release/AU/*.component dist/; fi
+          if [ -d "$ART/Release/Standalone" ]; then cp -R "$ART"/Release/Standalone/* dist/; fi
+          cp README.md dist/ 2>/dev/null || true
+          ls -la dist
+
+      - name: Upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: StrataFX-${{ matrix.name }}
+          path: dist

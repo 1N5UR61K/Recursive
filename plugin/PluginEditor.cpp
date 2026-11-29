@@ -1,0 +1,480 @@
+#include "PluginEditor.h"
+
+using mmfx::Chain;
+
+namespace {
+const juce::Colour kBg(0xff121419);
+const juce::Colour kPanel(0xff1c2028);
+const juce::Colour kPanel2(0xff252a34);
+const juce::Colour kText(0xffd8dce3);
+const juce::Colour kDim(0xff8a93a3);
+
+juce::Colour accent(int moduleId) {
+  static const juce::Colour c[] = {
+    juce::Colour(0xffe2553c),  // Drive
+    juce::Colour(0xff9ad04a),  // Filter
+    juce::Colour(0xff5b8def),  // Warps
+    juce::Colour(0xff3dc9c9),  // Rings
+    juce::Colour(0xffe8a33d),  // Beads
+  };
+  return (moduleId >= 0 && moduleId < 5) ? c[moduleId] : kText;
+}
+
+const char* blurb(int moduleId) {
+  switch (moduleId) {
+    case 0: return "DRIVE  -  Saturation and destruction. Tube and Tape are smooth and warm, the digital types are not.";
+    case 1: return "FILTER  -  MS-20 style (screams when driven) or Polivoks style (gritty clipping). Env Amount follows the input level.";
+    case 2: return "CROSS-MODULATION  -  Modulates your sound with an internal oscillator (play it via MIDI) or the sidechain. Algorithm: crossfade > fold > ring mod > XOR > compare > spectral > vocoder.";
+    case 3: return "RESONATOR  -  Whatever comes in rings like strings, bells or plates. Play it with MIDI, or set Exciter to Internal for a MIDI synth voice.";
+    case 4: return "GRANULAR  -  Texture processor with reverb. Density right of centre = regular grains, left = random, centre = none (use SEED or MIDI).";
+    default: return "";
+  }
+}
+}  // namespace
+
+// ---- Look and feel ---------------------------------------------------------
+
+StrataLook::StrataLook() {
+  setColour(juce::ResizableWindow::backgroundColourId, kBg);
+  setColour(juce::Label::textColourId, kText);
+  setColour(juce::Slider::textBoxTextColourId, kText);
+  setColour(juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
+  setColour(juce::Slider::rotarySliderOutlineColourId, juce::Colour(0xff363c48));
+  setColour(juce::ComboBox::backgroundColourId, kPanel2);
+  setColour(juce::ComboBox::outlineColourId, juce::Colour(0xff363c48));
+  setColour(juce::ComboBox::textColourId, kText);
+  setColour(juce::PopupMenu::backgroundColourId, kPanel2);
+  setColour(juce::TextButton::buttonColourId, kPanel2);
+  setColour(juce::TextButton::textColourOffId, kText);
+  setColour(juce::ToggleButton::textColourId, kText);
+}
+
+void StrataLook::drawRotarySlider(juce::Graphics& g, int x, int y, int w, int h, float pos,
+                                  float start, float end, juce::Slider& s) {
+  auto bounds = juce::Rectangle<float>(float(x), float(y), float(w), float(h)).reduced(4.0f);
+  float radius = std::min(bounds.getWidth(), bounds.getHeight()) * 0.5f;
+  auto centre = bounds.getCentre();
+  float angle = start + pos * (end - start);
+  float lw = 3.5f;
+  juce::Path track;
+  track.addCentredArc(centre.x, centre.y, radius - lw, radius - lw, 0.0f, start, end, true);
+  g.setColour(s.findColour(juce::Slider::rotarySliderOutlineColourId));
+  g.strokePath(track, juce::PathStrokeType(lw, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+
+  // Bipolar parameters fill from the centre.
+  bool bipolar = s.getMinimum() < 0.0 && s.getMaximum() > 0.0;
+  float from = bipolar ? (start + end) * 0.5f : start;
+  juce::Path fill;
+  fill.addCentredArc(centre.x, centre.y, radius - lw, radius - lw, 0.0f,
+                     std::min(from, angle), std::max(from, angle), true);
+  g.setColour(s.findColour(juce::Slider::rotarySliderFillColourId));
+  g.strokePath(fill, juce::PathStrokeType(lw, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+
+  g.setColour(kPanel2);
+  g.fillEllipse(juce::Rectangle<float>(radius * 1.25f, radius * 1.25f).withCentre(centre));
+  juce::Point<float> tip = centre.getPointOnCircumference(radius * 0.55f, angle);
+  g.setColour(kText);
+  g.drawLine({ centre.getPointOnCircumference(radius * 0.15f, angle), tip }, 2.0f);
+}
+
+void StrataLook::drawToggleButton(juce::Graphics& g, juce::ToggleButton& b, bool hi, bool) {
+  auto r = b.getLocalBounds().toFloat().reduced(1.0f);
+  bool on = b.getToggleState();
+  auto col = b.findColour(juce::ToggleButton::tickColourId);
+  if (b.getButtonText().isEmpty()) {  // power button: a round LED
+    auto d = std::min(r.getWidth(), r.getHeight()) - 2.0f;
+    auto led = juce::Rectangle<float>(d, d).withCentre(r.getCentre());
+    g.setColour(on ? col : kPanel2.brighter(0.2f));
+    g.fillEllipse(led);
+    g.setColour(on ? col.brighter(0.5f) : kDim);
+    g.drawEllipse(led, 1.2f);
+    return;
+  }
+  g.setColour(on ? col.withAlpha(0.85f) : (hi ? kPanel2.brighter(0.1f) : kPanel2));
+  g.fillRoundedRectangle(r, 5.0f);
+  g.setColour(on ? kBg : kText);
+  g.setFont(juce::FontOptions(13.0f, juce::Font::bold));
+  g.drawText(b.getButtonText(), r, juce::Justification::centred);
+}
+
+// ---- Slot card -------------------------------------------------------------
+
+SlotCard::SlotCard(StrataEditor& e, StrataProcessor& p, int id) : moduleId(id), editor(e) {
+  juce::String pre = params::slotPrefix(id);
+  power.setColour(juce::ToggleButton::tickColourId, accent(id));
+  power.setTooltip("On / off");
+  addAndMakeVisible(power);
+  aPower = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(p.apvts, pre + "_on", power);
+
+  mix.setSliderStyle(juce::Slider::LinearBar);
+  mix.setColour(juce::Slider::trackColourId, accent(id).withAlpha(0.55f));
+  mix.setColour(juce::Slider::backgroundColourId, kPanel2);
+  mix.setColour(juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
+  mix.setTooltip("Dry / wet");
+  addAndMakeVisible(mix);
+  aMix = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(p.apvts, pre + "_mix", mix);
+  mix.textFromValueFunction = [](double v) { return "mix " + juce::String(juce::roundToInt(v * 100)) + "%"; };
+  mix.updateText();
+
+  for (auto* b : { &left, &right }) {
+    b->setColour(juce::TextButton::buttonColourId, kPanel2);
+    addAndMakeVisible(*b);
+  }
+  left.setTooltip("Move earlier in the chain");
+  right.setTooltip("Move later in the chain");
+  left.onClick = [this] { editor.moveModule(moduleId, position - 1); };
+  right.onClick = [this] { editor.moveModule(moduleId, position + 1); };
+}
+
+void SlotCard::paint(juce::Graphics& g) {
+  auto r = getLocalBounds().toFloat().reduced(1.0f);
+  auto col = accent(moduleId);
+  g.setColour(selected ? kPanel2 : kPanel);
+  g.fillRoundedRectangle(r, 8.0f);
+  g.setColour(hover ? kText : (selected ? col : col.withAlpha(0.35f)));
+  g.drawRoundedRectangle(r, 8.0f, selected || hover ? 2.0f : 1.0f);
+  g.setColour(col);
+  g.fillRoundedRectangle(r.removeFromTop(5.0f).reduced(8.0f, 0.0f), 2.0f);
+
+  g.setColour(kDim);
+  g.setFont(juce::FontOptions(11.0f));
+  g.drawText(juce::String(position + 1), 10, 12, 20, 16, juce::Justification::left);
+  g.setColour(kText);
+  g.setFont(juce::FontOptions(17.0f, juce::Font::bold));
+  g.drawText(juce::String(Chain::moduleName(moduleId)).toUpperCase(), 10, 28, getWidth() - 20, 22,
+             juce::Justification::left);
+
+  // Output level meter.
+  auto meter = juce::Rectangle<float>(10.0f, 56.0f, float(getWidth()) - 20.0f, 4.0f);
+  g.setColour(kBg);
+  g.fillRoundedRectangle(meter, 2.0f);
+  float lv = juce::jlimit(0.0f, 1.0f, level);
+  g.setColour(lv > 0.95f ? juce::Colour(0xffff4040) : col);
+  g.fillRoundedRectangle(meter.withWidth(meter.getWidth() * lv), 2.0f);
+}
+
+void SlotCard::resized() {
+  power.setBounds(getWidth() - 32, 12, 22, 22);
+  auto b = getLocalBounds().reduced(8);
+  auto bottom = b.removeFromBottom(24);
+  left.setBounds(bottom.removeFromLeft(24));
+  right.setBounds(bottom.removeFromRight(24));
+  mix.setBounds(bottom.reduced(4, 0));
+}
+
+void SlotCard::mouseDown(const juce::MouseEvent&) { editor.select(moduleId); }
+
+void SlotCard::mouseDrag(const juce::MouseEvent& e) {
+  if (e.getDistanceFromDragStart() > 6)
+    if (auto* c = juce::DragAndDropContainer::findParentDragContainerFor(this))
+      if (!c->isDragAndDropActive()) c->startDragging(moduleId, this);
+}
+
+void SlotCard::itemDropped(const SourceDetails& d) {
+  hover = false;
+  repaint();
+  int src = int(d.description);
+  if (src != moduleId) editor.moveModule(src, position);
+}
+
+// ---- Module page -----------------------------------------------------------
+
+ModulePage::ModulePage(StrataProcessor& p, int id) : proc(p), moduleId(id), blurb(::blurb(id)) {
+  auto col = accent(id);
+  for (const auto& item : params::pageItems(id)) {
+    auto c = std::make_unique<Control>();
+    c->kind = item.ctl;
+    if (item.ctl == params::Ctl::Knob) {
+      c->label = std::make_unique<juce::Label>("", item.label);
+      c->label->setJustificationType(juce::Justification::centred);
+      c->label->setFont(juce::FontOptions(13.0f));
+      addAndMakeVisible(*c->label);
+      c->slider = std::make_unique<juce::Slider>(juce::Slider::RotaryHorizontalVerticalDrag,
+                                                 juce::Slider::TextBoxBelow);
+      c->slider->setTextBoxStyle(juce::Slider::TextBoxBelow, false, 80, 16);
+      c->slider->setColour(juce::Slider::rotarySliderFillColourId, col);
+      c->slider->setColour(juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
+      addAndMakeVisible(*c->slider);
+      c->aS = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(p.apvts, item.id, *c->slider);
+      if (auto* prm = p.apvts.getParameter(item.id))
+        c->slider->setDoubleClickReturnValue(true, prm->convertFrom0to1(prm->getDefaultValue()));
+    } else if (item.ctl == params::Ctl::Choice) {
+      c->label = std::make_unique<juce::Label>("", item.label);
+      c->label->setFont(juce::FontOptions(12.0f));
+      c->label->setColour(juce::Label::textColourId, kDim);
+      addAndMakeVisible(*c->label);
+      c->combo = std::make_unique<juce::ComboBox>();
+      if (auto* prm = dynamic_cast<juce::AudioParameterChoice*>(p.apvts.getParameter(item.id)))
+        c->combo->addItemList(prm->choices, 1);
+      addAndMakeVisible(*c->combo);
+      c->aC = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment>(p.apvts, item.id, *c->combo);
+    } else {
+      c->toggle = std::make_unique<juce::ToggleButton>(item.label);
+      c->toggle->setColour(juce::ToggleButton::tickColourId, col);
+      addAndMakeVisible(*c->toggle);
+      c->aB = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(p.apvts, item.id, *c->toggle);
+    }
+    controls.push_back(std::move(c));
+  }
+  // Visual feedback.
+  auto& chain = p.getChain();
+  auto sr = [&p] { return p.getSampleRate() > 0 ? p.getSampleRate() : 48000.0; };
+  auto& apv = p.apvts;
+  auto add = [this](vis::Visual* v, float weight) {
+    visuals.emplace_back(v); visualWeights.push_back(weight); addAndMakeVisible(*v);
+  };
+  switch (id) {
+    case mmfx::MODULE_DRIVE:
+      add(new vis::TransferView(chain.tapIn[id], col, [&apv](float x) {
+            int algo = juce::roundToInt(apv.getRawParameterValue("drv_algo")->load());
+            float k = apv.getRawParameterValue("drv_char")->load();
+            float gdb = apv.getRawParameterValue("drv_drive")->load();
+            float g = juce::Decibels::decibelsToGain(gdb);
+            float y = mmfx::DriveModule::transfer(algo, x * g, k);
+            float ref = std::fabs(mmfx::DriveModule::transfer(algo, g, k));
+            if (algo >= 2) ref = 1.0f;  // digital types: show real clipping levels
+            return y / std::max(ref, 0.2f);
+          }), 1.0f);
+      add(new vis::ScopeView(chain.tapIn[id], chain.tapOut[id], col), 3.0f);
+      break;
+    case mmfx::MODULE_FILTER: {
+      auto* s = new vis::SpectrumView(chain.tapOut[id], sr, col, "spectrum + filter response");
+      auto& flt = chain.filter;
+      s->marker = [&flt] { return flt.displayCutoff.load(); };
+      s->overlay = [&apv, &flt](float hz) {
+        float fc = flt.displayCutoff.load();
+        float res = apv.getRawParameterValue("flt_res")->load();
+        int model = juce::roundToInt(apv.getRawParameterValue("flt_model")->load());
+        int mode = juce::roundToInt(apv.getRawParameterValue("flt_mode")->load());
+        float q = 0.5f + 14.0f * res * res * res;
+        float w = hz / std::max(fc, 1.0f);
+        float den = std::sqrt((1.0f - w * w) * (1.0f - w * w) + (w / q) * (w / q));
+        float mag = mode == 0 ? 1.0f / den : (model == 0 ? w * w / den : (w / q) / den * q * 0.7f);
+        return juce::Decibels::gainToDecibels(mag, -60.0f);
+      };
+      add(s, 1.0f);
+      break;
+    }
+    case mmfx::MODULE_WARPS:
+      add(new vis::ScopeView(chain.tapIn[id], chain.tapOut[id], col), 1.0f);
+      add(new vis::SpectrumView(chain.tapOut[id], sr, col), 1.0f);
+      break;
+    case mmfx::MODULE_RINGS:
+      add(new vis::SpectrumView(chain.tapOut[id], sr, col, "spectrum  -  resonant partials"), 2.0f);
+      add(new vis::ScopeView(chain.tapIn[id], chain.tapOut[id], col), 1.0f);
+      break;
+    case mmfx::MODULE_BEADS:
+      add(new vis::HistoryView(chain.tapOut[id], sr, col,
+                               [&apv] { return apv.getRawParameterValue("bds_freeze")->load() > 0.5f; }), 1.0f);
+      break;
+    default: break;
+  }
+
+  if (id == mmfx::MODULE_BEADS) {
+    seed.setColour(juce::TextButton::buttonOnColourId, col);
+    seed.onStateChange = [this] { proc.seedButton.store(seed.isDown()); };
+    seed.setTooltip("Hold to trigger grains (when Seed Lock is off)");
+    addAndMakeVisible(seed);
+  }
+}
+
+void ModulePage::paint(juce::Graphics& g) {
+  auto r = getLocalBounds().toFloat();
+  g.setColour(kPanel);
+  g.fillRoundedRectangle(r, 10.0f);
+  g.setColour(accent(moduleId));
+  g.fillRoundedRectangle(r.withWidth(5.0f).reduced(0.0f, 12.0f), 2.0f);
+  g.setFont(juce::FontOptions(22.0f, juce::Font::bold));
+  g.drawText(juce::String(Chain::moduleName(moduleId)).toUpperCase(), 22, 10, 200, 28, juce::Justification::left);
+  g.setColour(kDim);
+  g.setFont(juce::FontOptions(12.5f));
+  g.drawFittedText(blurb, 22, 38, getWidth() - 44, 32, juce::Justification::topLeft, 2);
+}
+
+void ModulePage::resized() {
+  auto area = getLocalBounds().reduced(22, 0).withTrimmedTop(76).withTrimmedBottom(14);
+
+  // Visual strip.
+  auto strip = area.removeFromTop(150);
+  area.removeFromTop(12);
+  float totalW = 0.0f;
+  for (float w : visualWeights) totalW += w;
+  const int gap = 10;
+  int avail = strip.getWidth() - gap * int(std::max<size_t>(1, visuals.size()) - 1);
+  for (size_t i = 0; i < visuals.size(); ++i) {
+    int w = (i + 1 == visuals.size()) ? strip.getWidth() : int(float(avail) * visualWeights[i] / totalW);
+    visuals[i]->setBounds(strip.removeFromLeft(w));
+    strip.removeFromLeft(gap);
+  }
+
+  // Row 1: choice boxes.
+  auto row = area.removeFromTop(48);
+  for (auto& c : controls) {
+    if (c->kind != params::Ctl::Choice) continue;
+    auto cell = row.removeFromLeft(200).reduced(0, 0);
+    row.removeFromLeft(14);
+    c->label->setBounds(cell.removeFromTop(18));
+    c->combo->setBounds(cell.removeFromTop(26));
+  }
+  area.removeFromTop(8);
+
+  // Bottom row: toggles (+ seed button).
+  auto bottom = area.removeFromBottom(30);
+  for (auto& c : controls) {
+    if (c->kind != params::Ctl::Toggle) continue;
+    c->toggle->setBounds(bottom.removeFromLeft(140));
+    bottom.removeFromLeft(10);
+  }
+  if (moduleId == mmfx::MODULE_BEADS) seed.setBounds(bottom.removeFromLeft(140));
+  area.removeFromBottom(8);
+
+  // Knob grid.
+  int nKnobs = 0;
+  for (auto& c : controls) if (c->kind == params::Ctl::Knob) ++nKnobs;
+  if (nKnobs == 0) return;
+  const int perRow = std::min(nKnobs, 6);
+  const int rows = (nKnobs + perRow - 1) / perRow;
+  const int cw = area.getWidth() / perRow;
+  const int ch = std::min(area.getHeight() / rows, 130);
+  int i = 0;
+  for (auto& c : controls) {
+    if (c->kind != params::Ctl::Knob) continue;
+    int rr = i / perRow, cc = i % perRow;
+    juce::Rectangle<int> cell(area.getX() + cc * cw, area.getY() + rr * ch, cw, ch);
+    cell = cell.reduced(6, 2);
+    c->label->setBounds(cell.removeFromTop(18));
+    c->slider->setBounds(cell);
+    ++i;
+  }
+}
+
+// ---- Editor ----------------------------------------------------------------
+
+StrataEditor::StrataEditor(StrataProcessor& p) : AudioProcessorEditor(p), proc(p) {
+  setLookAndFeel(&look);
+  for (int id = 0; id < Chain::kSlots; ++id) {
+    cards.push_back(std::make_unique<SlotCard>(*this, p, id));
+    addAndMakeVisible(*cards.back());
+  }
+
+  auto setupGain = [&](juce::Slider& s, juce::Label& l, const char* id, const char* text) {
+    s.setSliderStyle(juce::Slider::RotaryHorizontalVerticalDrag);
+    s.setTextBoxStyle(juce::Slider::TextBoxRight, false, 64, 18);
+    s.setColour(juce::Slider::rotarySliderFillColourId, kText.withAlpha(0.7f));
+    s.setColour(juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
+    addAndMakeVisible(s);
+    l.setText(text, juce::dontSendNotification);
+    l.setColour(juce::Label::textColourId, kDim);
+    addAndMakeVisible(l);
+    return std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(p.apvts, id, s);
+  };
+  aIn = setupGain(inGain, inLabel, "in_gain", "IN");
+  aOut = setupGain(outGain, outLabel, "out_gain", "OUT");
+  inGain.setDoubleClickReturnValue(true, 0.0);
+  outGain.setDoubleClickReturnValue(true, 0.0);
+
+  info.setColour(juce::Label::textColourId, kDim);
+  info.setJustificationType(juce::Justification::centred);
+  addAndMakeVisible(info);
+
+  resetOrder.onClick = [this] { proc.setOrder(Chain::defaultOrder()); layoutCards(); };
+  addAndMakeVisible(resetOrder);
+
+  setSize(1000, 830);
+  select(selected);
+  startTimerHz(30);
+}
+
+StrataEditor::~StrataEditor() { setLookAndFeel(nullptr); }
+
+void StrataEditor::paint(juce::Graphics& g) {
+  g.fillAll(kBg);
+  g.setColour(kText);
+  g.setFont(juce::FontOptions(24.0f, juce::Font::bold));
+  g.drawText("STRATA FX", 24, 12, 300, 30, juce::Justification::left);
+  g.setColour(kDim);
+  g.setFont(juce::FontOptions(12.5f));
+  g.drawText("drag a module to reorder  -  click to edit  -  LED = on/off", getWidth() - 424, 18, 400, 20,
+             juce::Justification::right);
+
+  // Signal flow arrows between the cards.
+  g.setColour(kDim);
+  g.setFont(juce::FontOptions(12.0f, juce::Font::bold));
+  g.drawText("IN", stripArea.getX() - 30, stripArea.getCentreY() - 8, 26, 16, juce::Justification::centred);
+  g.drawText("OUT", stripArea.getRight() + 2, stripArea.getCentreY() - 8, 34, 16, juce::Justification::centred);
+  auto order = proc.getOrder();
+  for (int pos = 0; pos + 1 < Chain::kSlots; ++pos) {
+    auto a = cards[size_t(order[size_t(pos)])]->getBounds();
+    float x0 = float(a.getRight()) + 2.0f, x1 = x0 + 10.0f, y = float(a.getCentreY());
+    juce::Path arrow;
+    arrow.addArrow({ x0, y, x1, y }, 1.5f, 7.0f, 5.0f);
+    g.fillPath(arrow);
+  }
+}
+
+void StrataEditor::resized() {
+  auto r = getLocalBounds();
+  r.removeFromTop(52);
+  stripArea = r.removeFromTop(118).reduced(48, 4);
+  r.removeFromTop(10);
+  auto footer = r.removeFromBottom(56).reduced(24, 10);
+  pageArea = r.reduced(24, 4);
+  if (page) page->setBounds(pageArea);
+
+  inLabel.setBounds(footer.removeFromLeft(34));
+  inGain.setBounds(footer.removeFromLeft(130));
+  footer.removeFromLeft(16);
+  outLabel.setBounds(footer.removeFromLeft(40));
+  outGain.setBounds(footer.removeFromLeft(130));
+  resetOrder.setBounds(footer.removeFromRight(130).reduced(0, 4));
+  info.setBounds(footer);
+  layoutCards();
+}
+
+void StrataEditor::layoutCards() {
+  auto order = proc.getOrder();
+  shownOrder = order;
+  const int gap = 14;
+  const int w = (stripArea.getWidth() - gap * (Chain::kSlots - 1)) / Chain::kSlots;
+  for (int pos = 0; pos < Chain::kSlots; ++pos) {
+    auto& c = cards[size_t(order[size_t(pos)])];
+    c->position = pos;
+    c->setBounds(stripArea.getX() + pos * (w + gap), stripArea.getY(), w, stripArea.getHeight());
+    c->repaint();
+  }
+  repaint();
+}
+
+void StrataEditor::select(int moduleId) {
+  selected = moduleId;
+  for (auto& c : cards) { c->selected = c->moduleId == moduleId; c->repaint(); }
+  page = std::make_unique<ModulePage>(proc, moduleId);
+  addAndMakeVisible(*page);
+  page->setBounds(pageArea);
+}
+
+void StrataEditor::moveModule(int moduleId, int newPosition) {
+  auto order = proc.getOrder();
+  newPosition = juce::jlimit(0, Chain::kSlots - 1, newPosition);
+  std::vector<int> v(order.begin(), order.end());
+  auto it = std::find(v.begin(), v.end(), moduleId);
+  if (it == v.end()) return;
+  v.erase(it);
+  v.insert(v.begin() + newPosition, moduleId);
+  std::array<int, Chain::kSlots> o;
+  std::copy(v.begin(), v.end(), o.begin());
+  proc.setOrder(o);
+  layoutCards();
+}
+
+void StrataEditor::timerCallback() {
+  for (auto& card : cards) {
+    float pk = proc.getChain().tapOut[card->moduleId].takePeak();
+    float lv = juce::jlimit(0.0f, 1.0f, std::sqrt(pk));  // rough perceptual scale
+    card->level = lv > card->level ? lv : card->level * 0.85f;
+    card->repaint();
+  }
+  if (proc.getOrder() != shownOrder) layoutCards();  // e.g. state restored by the host
+  float ms = 1000.0f * float(proc.latencySamples.load()) / float(std::max(1.0, proc.getSampleRate()));
+  info.setText("latency " + juce::String(ms, 1) + " ms (compensated by your DAW)", juce::dontSendNotification);
+}

@@ -5,13 +5,13 @@ FetchContent_Declare(JUCE
   GIT_SHALLOW TRUE)
 FetchContent_MakeAvailable(JUCE)
 
-juce_add_plugin(StrataFX
-  COMPANY_NAME "Strata Audio"
-  BUNDLE_ID com.strata-audio.strata-fx
-  PLUGIN_MANUFACTURER_CODE Strt
-  PLUGIN_CODE StFx
+juce_add_plugin(Grimoire
+  COMPANY_NAME "Sourcery Audio"
+  BUNDLE_ID com.sourcery-audio.grimoire
+  PLUGIN_MANUFACTURER_CODE Srcy
+  PLUGIN_CODE Grmr
   FORMATS VST3 AU Standalone
-  PRODUCT_NAME "Strata FX"
+  PRODUCT_NAME "Grimoire"
   IS_SYNTH FALSE
   NEEDS_MIDI_INPUT TRUE
   NEEDS_MIDI_OUTPUT FALSE
@@ -21,18 +21,18 @@ juce_add_plugin(StrataFX
   VST3_CATEGORIES Fx
   AU_MAIN_TYPE kAudioUnitType_MusicEffect)
 
-target_sources(StrataFX PRIVATE
+target_sources(Grimoire PRIVATE
   PluginProcessor.cpp
   PluginEditor.cpp
   Visualizers.cpp)
 
-target_compile_definitions(StrataFX PUBLIC
+target_compile_definitions(Grimoire PUBLIC
   JUCE_WEB_BROWSER=0
   JUCE_USE_CURL=0
   JUCE_VST3_CAN_REPLACE_VST2=0
   JUCE_DISPLAY_SPLASH_SCREEN=0)
 
-target_link_libraries(StrataFX
+target_link_libraries(Grimoire
   PRIVATE
     mmfx_core
     juce::juce_audio_utils

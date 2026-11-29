@@ -6,6 +6,7 @@
 #include <juce_gui_basics/juce_gui_basics.h>
 #include <juce_dsp/juce_dsp.h>
 #include "common/scope_tap.h"
+#include "modules/glitch.h"
 
 namespace vis {
 
@@ -89,6 +90,16 @@ class HistoryView : public Visual {
   std::vector<float> lo, hi;
   int head = 0, lastWrite = -1, accCount = 0;
   float accLo = 0, accHi = 0;
+};
+
+// Sediment: phrase progress (units) and the cuts of the current block.
+class CutView : public Visual {
+ public:
+  CutView(const mmfx::GlitchModule::Display& d, juce::Colour c) : Visual(c), disp(d) {}
+ protected:
+  void draw(juce::Graphics&, juce::Rectangle<float>) override;
+ private:
+  const mmfx::GlitchModule::Display& disp;
 };
 
 }  // namespace vis

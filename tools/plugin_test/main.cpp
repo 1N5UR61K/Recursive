@@ -7,7 +7,7 @@
 
 int main() {
   juce::ScopedJuceInitialiser_GUI gui;
-  StrataProcessor proc;
+  GrimoireProcessor proc;
   proc.enableAllBuses();
   proc.setPlayConfigDetails(4, 2, 44100.0, 512);
   proc.prepareToPlay(44100.0, 512);
@@ -35,12 +35,12 @@ int main() {
   printf("processed: peak %.3f %s\n", peak, nan ? "NaN!" : "ok");
 
   juce::MemoryBlock state; proc.getStateInformation(state);
-  StrataProcessor proc2; proc2.setStateInformation(state.getData(), int(state.getSize()));
+  GrimoireProcessor proc2; proc2.setStateInformation(state.getData(), int(state.getSize()));
   auto o = proc2.getOrder();
   printf("restored order: %d %d %d %d %d\n", o[0], o[1], o[2], o[3], o[4]);
 
   std::unique_ptr<juce::AudioProcessorEditor> ed(proc.createEditor());
-  auto* se = &dynamic_cast<StrataEditor*>(ed.get())->getView();
+  auto* se = &dynamic_cast<GrimoireEditor*>(ed.get())->getView();
   auto feed = [&](int blocks) {
     static int b0 = 0;
     for (int b = 0; b < blocks; ++b, ++b0) {

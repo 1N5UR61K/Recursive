@@ -7,14 +7,8 @@ add_library(mmfx_core STATIC
   modules/filter.cpp
   modules/warps_module.cpp
   modules/rings_module.cpp
-  modules/beads_module.cpp
+  modules/glitch.cpp
   # Mutable Instruments sources (MIT)
-  ${MI}/beads/dsp/processor.cc
-  ${MI}/beads/dsp/mu_law.cc
-  ${MI}/beads/dsp/delay_clock.cc
-  ${MI}/beads/dsp/delay_controller.cc
-  ${MI}/beads/dsp/trigger_generator.cc
-  ${MI}/beads/resources.cc
   ${MI}/rings/dsp/fm_voice.cc
   ${MI}/rings/dsp/part.cc
   ${MI}/rings/dsp/resonator.cc

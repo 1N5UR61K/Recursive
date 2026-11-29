@@ -15,6 +15,12 @@ struct ProcessContext {
   bool midiActive = false;  // a MIDI note has been received since load
   const float* sideL = nullptr;  // optional sidechain input (may be null)
   const float* sideR = nullptr;
+
+  // Transport (from the host, or an internal clock when stopped / standalone).
+  double bpm = 120.0;
+  double ppq = 0.0;            // position at the start of this block, in quarter notes
+  double barQuarters = 4.0;    // bar length in quarter notes (4/4 -> 4, 6/8 -> 3)
+  bool playing = false;        // host transport running
 };
 
 enum ModuleId {
@@ -22,7 +28,7 @@ enum ModuleId {
   MODULE_FILTER,
   MODULE_WARPS,
   MODULE_RINGS,
-  MODULE_BEADS,
+  MODULE_GLITCH,   // Sediment (was Beads up to v0.4)
   MODULE_COUNT
 };
 

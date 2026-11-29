@@ -1,10 +1,10 @@
-# Building Strata FX with GitHub Desktop
+# Building Grimoire with GitHub Desktop
 
 You only need to do the first part once. After that, every update takes three clicks.
 
 ## First time: put the project on GitHub
 
-1. **Unzip** `StrataFX-v0.3-source.zip` somewhere permanent, e.g. `Documents/StrataFX`.
+1. **Unzip** `the latest source zip` somewhere permanent, e.g. `Documents/StrataFX`.
    Don't leave it in Downloads, because GitHub Desktop will keep watching this folder.
    (It contains a hidden `.github` folder. That's normal and it's important, so don't delete it.)
 
@@ -34,8 +34,8 @@ You only need to do the first part once. After that, every update takes three cl
 7. Click the **Actions** tab. You'll see a run called *Build* already going (a yellow dot).
    It takes about 15–25 minutes.
 8. When it shows a **green tick**, click the run and scroll down to **Artifacts**. Download the one for your
-   system: `StrataFX-Windows`, `StrataFX-macOS` or `StrataFX-Linux`.
-9. Unzip it and copy `Strata FX.vst3` to your plugin folder (see README.md), then rescan plugins in your DAW.
+   system: `Grimoire-Windows` (Mac/Linux when switched back on).
+9. Unzip it and copy `Grimoire.vst3` to your plugin folder (see README.md), then rescan plugins in your DAW.
    - A **red cross** means a build failed. Click the run, click the failed job (e.g. *Windows*), and copy the
      red error text to Claude.
 

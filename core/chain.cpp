@@ -22,7 +22,7 @@ const char* Chain::moduleName(int id) {
     case MODULE_FILTER: return "Erosion";
     case MODULE_WARPS: return "Metamorph";
     case MODULE_RINGS: return "Crystal";
-    case MODULE_BEADS: return "Sediment";
+    case MODULE_GLITCH: return "Sediment";
     default: return "?";
   }
 }
@@ -33,7 +33,7 @@ Module* Chain::module(int id) {
     case MODULE_FILTER: return &filter;
     case MODULE_WARPS: return &warps;
     case MODULE_RINGS: return &rings;
-    case MODULE_BEADS: return &beads;
+    case MODULE_GLITCH: return &glitch;
     default: return nullptr;
   }
 }
@@ -79,6 +79,7 @@ void Chain::process(float* l, float* r, int n, const ProcessContext& ctx) {
 
   for (int i = 0; i < n; ++i) { inS_ += gs * (inT - inS_); l[i] *= inS_; r[i] *= inS_; }
 
+  int upstream = 0;  // latency (samples) of the slots before this one
   for (int pos = 0; pos < kSlots; ++pos) {
     const int id = order_[pos];
     SlotState& S = state_[id];
@@ -90,7 +91,11 @@ void Chain::process(float* l, float* r, int n, const ProcessContext& ctx) {
     for (int i = 0; i < n; ++i) { dl_[i] = l[i]; dr_[i] = r[i]; S.dry.process(dl_[i], dr_[i]); }
 
     if (needWet) {
-      module(id)->process(l, r, n, ctx);
+      // Audio reaching this slot is late by the latency of the slots before
+      // it, so shift the musical position to match (keeps slicing on the beat).
+      ProcessContext slotCtx = ctx;
+      slotCtx.ppq = ctx.ppq - double(upstream) / sr_ * ctx.bpm / 60.0;
+      module(id)->process(l, r, n, slotCtx);
       for (int i = 0; i < n; ++i) {
         S.fade = on ? std::min(1.0f, S.fade + step) : std::max(0.0f, S.fade - step);
         S.mixS += gs * (slot[id].mix - S.mixS);
@@ -102,6 +107,7 @@ void Chain::process(float* l, float* r, int n, const ProcessContext& ctx) {
       for (int i = 0; i < n; ++i) { l[i] = dl_[i]; r[i] = dr_[i]; }
     }
     tapOut[id].push(l, r, n);
+    upstream += module(id)->latency();
   }
 
   for (int i = 0; i < n; ++i) {

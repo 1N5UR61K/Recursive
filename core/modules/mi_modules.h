@@ -1,4 +1,4 @@
-// Wrappers around the Mutable Instruments DSP (MIT licence, Emilie Gillet).
+// Wrappers around the Mutable Instruments Warps and Rings DSP (MIT licence, Emilie Gillet).
 // Each engine runs at its native sample rate and block size inside a
 // RateAdapter, so the host can run at any rate.
 #pragma once
@@ -55,38 +55,6 @@ class RingsModule : public Module {
 
   RingsModule();
   ~RingsModule() override;
-  void prepare(double sr, int maxBlock) override;
-  void reset() override;
-  int latency() const override { return latency_; }
-  void process(float* l, float* r, int n, const ProcessContext& ctx) override;
-
-  struct Impl;
- private:
-  std::unique_ptr<Impl> impl_;
-  int latency_ = 0;
-};
-
-// ---------------------------------------------------------------- Beads ----
-class BeadsModule : public Module {
- public:
-  enum Quality { Q_48K_16BIT = 0, Q_32K_12BIT, Q_24K_CLEAN_TAPE, Q_24K_DIRTY_TAPE };
-  struct Params {
-    float time = 0.2f, size = 0.5f, shape = 0.5f;
-    float pitch = 0.0f;                  // semitones, -24 .. +24
-    float timeRand = 0.0f, sizeRand = 0.0f, shapeRand = 0.0f, pitchRand = 0.0f;  // 0..1
-    float density = 0.8f;                // < 0.5 random grains, > 0.5 regular; 0.5 = none
-    float feedback = 0.0f;
-    float reverb = 0.0f;
-    int quality = Q_48K_16BIT;
-    bool mono = false;
-    bool freeze = false;
-    bool seedHeld = false;               // the SEED button
-    bool seedLock = true;                // grains generated continuously from Density
-    bool midiSeed = false;               // MIDI notes act as seed gates (with Seed Lock: MIDI clocks the grains)
-  } params;
-
-  BeadsModule();
-  ~BeadsModule() override;
   void prepare(double sr, int maxBlock) override;
   void reset() override;
   int latency() const override { return latency_; }

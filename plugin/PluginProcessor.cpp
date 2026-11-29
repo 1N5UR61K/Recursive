@@ -64,8 +64,8 @@ juce::AudioProcessorValueTreeState::ParameterLayout params::createLayout() {
   dbp("drv_out", "Magma Output", -24.0f, 12.0f, 0.0f);
 
   // Erosion (filter)
-  choice("flt_model", "Erosion Model", { "MS-20", "Polivoks" }, 0);
-  choice("flt_mode", "Erosion Mode", { "Low-pass", "High-pass / Band-pass" }, 0);
+  choice("flt_model", "Erosion Model", { "MS-20", "Polivoks", "Ladder", "Diode", "Comb" }, 0);
+  choice("flt_mode", "Erosion Mode", { "Low-pass", "Band-pass", "High-pass", "Notch" }, 0);
   {
     Range r(20.0f, 20000.0f, 0.01f);
     r.setSkewForCentre(632.0f);
@@ -76,6 +76,13 @@ juce::AudioProcessorValueTreeState::ParameterLayout params::createLayout() {
   pct("flt_res", "Erosion Resonance", 0.2f);
   pct("flt_drive", "Erosion Drive", 0.2f);
   pct("flt_env", "Erosion Env Amount", 0.0f, -1.0f, 1.0f);
+  dbp("flt_thresh", "Erosion Env Threshold", -60.0f, 0.0f, -40.0f);
+  {
+    Range r(5.0f, 1000.0f, 0.1f);
+    r.setSkewForCentre(120.0f);
+    p.push_back(std::make_unique<APF>(juce::ParameterID { "flt_release", 1 }, "Erosion Env Release", r, 120.0f,
+        attr([](float v) { return juce::String(juce::roundToInt(v)) + " ms"; })));
+  }
 
   // Metamorph (cross-modulation, Warps DSP)
   choice("wrp_carrier", "Metamorph Carrier", { "Sine", "Triangle", "Saw", "Sidechain" }, 0);
@@ -99,32 +106,39 @@ juce::AudioProcessorValueTreeState::ParameterLayout params::createLayout() {
   pct("rng_in", "Crystal Input Gain", 0.5f);
   toggle("rng_midi", "Crystal MIDI Pitch", true);
 
-  // Sediment (granular, Beads DSP)
-  choice("bds_quality", "Sediment Quality", { "48k 16-bit", "32k 12-bit", "24k clean tape", "24k dirty tape" }, 0);
-  pct("bds_time", "Sediment Time", 0.2f);
-  pct("bds_size", "Sediment Size", 0.5f);
-  pct("bds_shape", "Sediment Shape", 0.5f);
-  p.push_back(std::make_unique<APF>(juce::ParameterID { "bds_pitch", 1 }, "Sediment Pitch",
+  // Sediment (glitch slicer)
+  auto num = [&](const char* id, const char* name, float lo, float hi, float def, float step, const char* suffix) {
+    juce::String suf(suffix);
+    p.push_back(std::make_unique<APF>(juce::ParameterID { id, 1 }, name, Range(lo, hi, step), def,
+        attr([suf, step](float v) { return (step >= 1.0f ? juce::String(juce::roundToInt(v)) : juce::String(v, 1)) + suf; })));
+  };
+  choice("sed_style", "Sediment Style", { "Stutter", "Warp", "Pusher" }, 0);
+  choice("sed_subdiv", "Sediment Subdivision", { "6", "8", "12", "16", "24", "32" }, 3);
+  num("sed_phrase", "Sediment Max Phrase", 1.0f, 8.0f, 4.0f, 1.0f, " bars");
+  num("sed_repeats", "Sediment Repeats", 1.0f, 5.0f, 2.0f, 1.0f, "x");
+  pct("sed_stutter", "Sediment Stutter", 0.8f);
+  pct("sed_area", "Sediment Stutter Area", 0.5f);
+  pct("sed_straight", "Sediment Straight", 0.3f);
+  p.push_back(std::make_unique<APF>(juce::ParameterID { "sed_speed", 1 }, "Sediment Roll Speed",
+      Range(0.5f, 0.99f, 0.001f), 0.9f, attr([](float v) { return juce::String(juce::roundToInt((v - 0.5f) / 0.49f * 100.0f)) + "%"; })));
+  pct("sed_activity", "Sediment Activity", 0.5f);
+  pct("sed_gate", "Sediment Gate", 1.0f);
+  num("sed_fade", "Sediment Fade", 0.0f, 20.0f, 2.0f, 0.1f, " ms");
+  pct("sed_ampvar", "Sediment Volume Random", 0.0f);
+  pct("sed_pan", "Sediment Pan Spread", 0.2f);
+  p.push_back(std::make_unique<APF>(juce::ParameterID { "sed_pitch", 1 }, "Sediment Pitch",
       Range(-24.0f, 24.0f, 0.01f), 0.0f,
       attr([](float v) { return (v > 0 ? "+" : "") + juce::String(v, 1) + " st"; })));
-  pct("bds_density", "Sediment Density", 0.8f);
-  pct("bds_time_r", "Sediment Time Random", 0.0f);
-  pct("bds_size_r", "Sediment Size Random", 0.0f);
-  pct("bds_shape_r", "Sediment Shape Random", 0.0f);
-  pct("bds_pitch_r", "Sediment Pitch Random", 0.0f);
-  pct("bds_feedback", "Sediment Feedback", 0.0f);
-  pct("bds_reverb", "Sediment Reverb", 0.2f);
-  toggle("bds_freeze", "Sediment Freeze", false);
-  toggle("bds_seedlock", "Sediment Seed Lock", true);
-  toggle("bds_midiseed", "Sediment MIDI Seed", false);
-  toggle("bds_mono", "Sediment Mono", false);
+  pct("sed_crush", "Sediment Crush", 0.0f);
+  pct("sed_comb", "Sediment Comb", 0.0f);
+  num("sed_bpm", "Sediment Free BPM", 40.0f, 240.0f, 120.0f, 0.1f, " bpm");
 
   return { p.begin(), p.end() };
 }
 
 // -----------------------------------------------------------------------------
 
-StrataProcessor::StrataProcessor()
+GrimoireProcessor::GrimoireProcessor()
     : AudioProcessor(BusesProperties()
                          .withInput("Input", juce::AudioChannelSet::stereo(), true)
                          .withOutput("Output", juce::AudioChannelSet::stereo(), true)
@@ -135,7 +149,7 @@ StrataProcessor::StrataProcessor()
   apvts.state.setProperty("order", "0,1,2,3,4", nullptr);
 }
 
-bool StrataProcessor::isBusesLayoutSupported(const BusesLayout& layouts) const {
+bool GrimoireProcessor::isBusesLayoutSupported(const BusesLayout& layouts) const {
   const auto out = layouts.getMainOutputChannelSet();
   const auto in = layouts.getMainInputChannelSet();
   if (out != juce::AudioChannelSet::stereo() && out != juce::AudioChannelSet::mono()) return false;
@@ -148,7 +162,7 @@ bool StrataProcessor::isBusesLayoutSupported(const BusesLayout& layouts) const {
   return true;
 }
 
-void StrataProcessor::prepareToPlay(double sampleRate, int samplesPerBlock) {
+void GrimoireProcessor::prepareToPlay(double sampleRate, int samplesPerBlock) {
   maxBlock_ = std::max(64, std::min(samplesPerBlock, 2048));
   pullParameters();
   chain.prepare(sampleRate, maxBlock_);
@@ -170,7 +184,7 @@ static bool getB(juce::AudioProcessorValueTreeState& s, const char* id) {
   return s.getRawParameterValue(id)->load() > 0.5f;
 }
 
-void StrataProcessor::pullParameters() {
+void GrimoireProcessor::pullParameters() {
   auto& s = apvts;
   chain.inputGainDb = getF(s, "in_gain");
   chain.outputGainDb = getF(s, "out_gain");
@@ -193,6 +207,8 @@ void StrataProcessor::pullParameters() {
   f.resonance = getF(s, "flt_res");
   f.drive = getF(s, "flt_drive");
   f.envAmount = getF(s, "flt_env");
+  f.envThresholdDb = getF(s, "flt_thresh");
+  f.envReleaseMs = getF(s, "flt_release");
 
   auto& w = chain.warps.params;
   w.carrier = getI(s, "wrp_carrier");
@@ -216,29 +232,30 @@ void StrataProcessor::pullParameters() {
   r.inputGain = getF(s, "rng_in");
   r.followMidi = getB(s, "rng_midi");
 
-  auto& b = chain.beads.params;
-  b.quality = getI(s, "bds_quality");
-  b.time = getF(s, "bds_time");
-  b.size = getF(s, "bds_size");
-  b.shape = getF(s, "bds_shape");
-  b.pitch = getF(s, "bds_pitch");
-  b.density = getF(s, "bds_density");
-  b.timeRand = getF(s, "bds_time_r");
-  b.sizeRand = getF(s, "bds_size_r");
-  b.shapeRand = getF(s, "bds_shape_r");
-  b.pitchRand = getF(s, "bds_pitch_r");
-  b.feedback = getF(s, "bds_feedback");
-  b.reverb = getF(s, "bds_reverb");
-  b.freeze = getB(s, "bds_freeze");
-  b.seedLock = getB(s, "bds_seedlock");
-  b.midiSeed = getB(s, "bds_midiseed");
-  b.mono = getB(s, "bds_mono");
-  b.seedHeld = seedButton.load();
+  auto& g = chain.glitch.params;
+  g.style = getI(s, "sed_style");
+  const int subs[] = { 6, 8, 12, 16, 24, 32 };
+  g.subdivision = subs[juce::jlimit(0, 5, getI(s, "sed_subdiv"))];
+  g.maxPhraseBars = getI(s, "sed_phrase");
+  g.maxRepeats = getI(s, "sed_repeats");
+  g.stutterChance = getF(s, "sed_stutter");
+  g.stutterArea = getF(s, "sed_area");
+  g.straight = getF(s, "sed_straight");
+  g.rollSpeed = getF(s, "sed_speed");
+  g.activity = getF(s, "sed_activity");
+  g.gate = std::max(0.05f, getF(s, "sed_gate"));
+  g.fadeMs = getF(s, "sed_fade");
+  g.ampVar = getF(s, "sed_ampvar");
+  g.panSpread = getF(s, "sed_pan");
+  g.pitch = getF(s, "sed_pitch");
+  g.crush = getF(s, "sed_crush");
+  g.comb = getF(s, "sed_comb");
+  freeBpm_ = getF(s, "sed_bpm");
 
   chain.setOrder(getOrder());
 }
 
-void StrataProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi) {
+void GrimoireProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi) {
   juce::ScopedNoDenormals noDenormals;
   pullParameters();
 
@@ -262,6 +279,19 @@ void StrataProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
   ctx.gate = notesHeld_ > 0;
   ctx.note = lastNote_;
   ctx.midiActive = midiSeen_;
+
+  // Transport: follow the host if it tells us anything, otherwise Free BPM.
+  ctx.bpm = freeBpm_;
+  ctx.playing = false;
+  if (auto* ph = getPlayHead()) {
+    if (auto pos = ph->getPosition()) {
+      if (auto bpm = pos->getBpm()) ctx.bpm = *bpm;
+      if (auto ppq = pos->getPpqPosition()) ctx.ppq = *ppq;
+      if (auto ts = pos->getTimeSignature())
+        if (ts->numerator > 0 && ts->denominator > 0) ctx.barQuarters = 4.0 * ts->numerator / ts->denominator;
+      ctx.playing = pos->getIsPlaying() && pos->getPpqPosition().hasValue();
+    }
+  }
 
   auto mainIn = getBusBuffer(buffer, true, 0);
   auto mainOut = getBusBuffer(buffer, false, 0);
@@ -292,6 +322,7 @@ void StrataProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
     if (!R) { std::copy(L, L + len, scR.data()); R = scR.data(); }
     mmfx::ProcessContext c = ctx;
     if (off > 0) c.noteOn = false;
+    c.ppq = ctx.ppq + double(off) / getSampleRate() * ctx.bpm / 60.0;
     if (sideL) {
       std::copy(sideL + off, sideL + off + len, scL.data());
       c.sideL = scL.data();
@@ -306,13 +337,13 @@ void StrataProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
 
 // -----------------------------------------------------------------------------
 
-std::array<int, Chain::kSlots> StrataProcessor::getOrder() const {
+std::array<int, Chain::kSlots> GrimoireProcessor::getOrder() const {
   std::array<int, Chain::kSlots> o;
   for (int i = 0; i < Chain::kSlots; ++i) o[i] = order_[i].load();
   return o;
 }
 
-void StrataProcessor::setOrder(const std::array<int, Chain::kSlots>& order) {
+void GrimoireProcessor::setOrder(const std::array<int, Chain::kSlots>& order) {
   bool seen[Chain::kSlots] = {};
   for (int v : order) {
     if (v < 0 || v >= Chain::kSlots || seen[v]) return;
@@ -323,7 +354,7 @@ void StrataProcessor::setOrder(const std::array<int, Chain::kSlots>& order) {
   apvts.state.setProperty("order", parts.joinIntoString(","), nullptr);
 }
 
-void StrataProcessor::loadOrderFromState() {
+void GrimoireProcessor::loadOrderFromState() {
   auto s = apvts.state.getProperty("order").toString();
   auto parts = juce::StringArray::fromTokens(s, ",", "");
   if (parts.size() != Chain::kSlots) return;
@@ -332,12 +363,12 @@ void StrataProcessor::loadOrderFromState() {
   setOrder(o);
 }
 
-void StrataProcessor::getStateInformation(juce::MemoryBlock& dest) {
+void GrimoireProcessor::getStateInformation(juce::MemoryBlock& dest) {
   auto state = apvts.copyState();
   if (auto xml = state.createXml()) copyXmlToBinary(*xml, dest);
 }
 
-void StrataProcessor::setStateInformation(const void* data, int size) {
+void GrimoireProcessor::setStateInformation(const void* data, int size) {
   if (auto xml = getXmlFromBinary(data, size)) {
     if (xml->hasTagName(apvts.state.getType())) {
       apvts.replaceState(juce::ValueTree::fromXml(*xml));
@@ -346,6 +377,6 @@ void StrataProcessor::setStateInformation(const void* data, int size) {
   }
 }
 
-juce::AudioProcessorEditor* StrataProcessor::createEditor() { return new StrataEditor(*this); }
+juce::AudioProcessorEditor* GrimoireProcessor::createEditor() { return new GrimoireEditor(*this); }
 
-juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter() { return new StrataProcessor(); }
+juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter() { return new GrimoireProcessor(); }

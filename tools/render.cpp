@@ -71,6 +71,7 @@ static Result run(const char* name, int sr, int block, std::function<void(Chain&
   for (int o = 0; o < n; o += block) {
     int b = std::min(block, n - o);
     ProcessContext c = ctx;
+    c.bpm = 120.0; c.playing = true; c.ppq = double(o) / sr * 2.0;  // host transport at 120 BPM
     if (midi) midi(c, double(o) / sr);
     chain->process(&l[o], &r[o], b, c);
     ctx.midiActive = c.midiActive; ctx.note = c.note;
@@ -131,20 +132,22 @@ int main(int argc, char** argv) {
   run("15_rings_sympathetic", sr, block, [](Chain& c) { c.slot[MODULE_RINGS].enabled = true; c.rings.params.model = 1; c.rings.params.polyphony = 2; });
   run("16_rings_string_midi", sr, block, [](Chain& c) { c.slot[MODULE_RINGS].enabled = true; c.rings.params.model = 2; c.rings.params.polyphony = 4; }, midiSeq);
   run("17_rings_internal_midi", sr, block, [](Chain& c) { c.slot[MODULE_RINGS].enabled = true; c.rings.params.model = 0; c.rings.params.exciter = 1; c.rings.params.polyphony = 4; }, midiSeq);
-  run("18_beads_48k", sr, block, [](Chain& c) { c.slot[MODULE_BEADS].enabled = true; c.slot[MODULE_BEADS].mix = 0.7f; c.beads.params.reverb = 0.3f; });
-  run("19_beads_size_small", sr, block, [](Chain& c) { c.slot[MODULE_BEADS].enabled = true; c.beads.params.size = 0.2f; c.beads.params.pitch = 12; });
-  run("20_beads_dirty_tape", sr, block, [](Chain& c) { c.slot[MODULE_BEADS].enabled = true; c.beads.params.quality = 3; c.beads.params.feedback = 0.4f; });
-  run("21_beads_midi_seed", sr, block, [](Chain& c) { c.slot[MODULE_BEADS].enabled = true; c.beads.params.midiSeed = true; c.beads.params.seedLock = false; c.beads.params.density = 0.5f; }, midiSeq);
-  run("21b_beads_midi_clock", sr, block, [](Chain& c) { c.slot[MODULE_BEADS].enabled = true; c.beads.params.midiSeed = true; c.beads.params.density = 0.7f; }, midiSeq);
+  run("18_sediment_stutter", sr, block, [](Chain& c) { c.slot[MODULE_GLITCH].enabled = true; });
+  run("19_sediment_warp", sr, block, [](Chain& c) { c.slot[MODULE_GLITCH].enabled = true; c.glitch.params.style = 1; c.glitch.params.pitch = -7; c.glitch.params.panSpread = 0.6f; });
+  run("20_sediment_pusher", sr, block, [](Chain& c) { c.slot[MODULE_GLITCH].enabled = true; c.glitch.params.style = 2; c.glitch.params.activity = 0.9f; c.glitch.params.pitch = 5; });
+  run("21_sediment_crush_comb", sr, block, [](Chain& c) { c.slot[MODULE_GLITCH].enabled = true; c.glitch.params.style = 1; c.glitch.params.crush = 0.7f; c.glitch.params.comb = 0.6f; c.glitch.params.gate = 0.6f; });
+  run("21b_filter_ladder_lp", sr, block, [](Chain& c) { c.slot[MODULE_FILTER].enabled = true; c.filter.params.model = 2; c.filter.params.cutoffHz = 600; c.filter.params.resonance = 0.8f; c.filter.params.envAmount = 0.7f; });
+  run("21c_filter_diode_lp", sr, block, [](Chain& c) { c.slot[MODULE_FILTER].enabled = true; c.filter.params.model = 3; c.filter.params.cutoffHz = 500; c.filter.params.resonance = 0.85f; c.filter.params.drive = 0.5f; c.filter.params.envAmount = 0.8f; });
+  run("21d_filter_comb", sr, block, [](Chain& c) { c.slot[MODULE_FILTER].enabled = true; c.filter.params.model = 4; c.filter.params.cutoffHz = 220; c.filter.params.resonance = 0.9f; });
+  run("21e_filter_ms20_bp", sr, block, [](Chain& c) { c.slot[MODULE_FILTER].enabled = true; c.filter.params.mode = 1; c.filter.params.cutoffHz = 1000; c.filter.params.resonance = 0.7f; });
   run("22_full_chain", sr, block, [](Chain& c) {
     for (auto& s : c.slot) s.enabled = true;
-    c.slot[MODULE_WARPS].mix = 0.5f; c.slot[MODULE_RINGS].mix = 0.5f; c.slot[MODULE_BEADS].mix = 0.5f;
+    c.slot[MODULE_WARPS].mix = 0.5f; c.slot[MODULE_RINGS].mix = 0.5f;
     c.drive.params.driveDb = 9; c.filter.params.cutoffHz = 3000; c.filter.params.resonance = 0.5f;
-    c.beads.params.reverb = 0.4f;
   }, midiSeq);
   run("23_full_chain_reordered", sr, block, [](Chain& c) {
     for (auto& s : c.slot) s.enabled = true;
-    c.setOrder({MODULE_BEADS, MODULE_RINGS, MODULE_FILTER, MODULE_WARPS, MODULE_DRIVE});
+    c.setOrder({MODULE_GLITCH, MODULE_RINGS, MODULE_FILTER, MODULE_WARPS, MODULE_DRIVE});
     c.slot[MODULE_WARPS].mix = 0.3f; c.slot[MODULE_RINGS].mix = 0.6f;
   });
 

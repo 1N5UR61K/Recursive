@@ -23,10 +23,10 @@ juce::Colour accent(int moduleId) {
 const char* blurb(int moduleId) {
   switch (moduleId) {
     case 0: return "DRIVE  -  Saturation and destruction. Tube and Tape are smooth and warm, the digital types are not.";
-    case 1: return "FILTER  -  MS-20 style (screams when driven) or Polivoks style (gritty clipping). Env Amount follows the input level.";
+    case 1: return "FILTER  -  MS-20 (screams), Polivoks (gritty), Ladder (creamy 24 dB), Diode (rubbery, 303-ish) or Comb (pitched). Env Amount opens the filter when the input rises above the threshold.";
     case 2: return "CROSS-MODULATION  -  Modulates your sound with an internal oscillator (play it via MIDI) or the sidechain. Algorithm: crossfade > fold > ring mod > XOR > compare > spectral > vocoder.";
     case 3: return "RESONATOR  -  Whatever comes in rings like strings, bells or plates. Play it with MIDI, or set Exciter to Internal for a MIDI synth voice.";
-    case 4: return "GRANULAR  -  Texture processor with reverb. Density right of centre = regular grains, left = random, centre = none (use SEED or MIDI).";
+    case 4: return "GLITCH SLICER  -  Chops the input into tempo-synced cuts: Stutter (repeats and end-of-phrase bursts), Warp (speeding/slowing rolls) or Pusher (drum'n'bass fills). Follows your DAW tempo.";
     default: return "";
   }
 }
@@ -34,7 +34,7 @@ const char* blurb(int moduleId) {
 
 // ---- Look and feel ---------------------------------------------------------
 
-StrataLook::StrataLook() {
+GrimoireLook::GrimoireLook() {
   setColour(juce::ResizableWindow::backgroundColourId, kBg);
   setColour(juce::Label::textColourId, kText);
   setColour(juce::Slider::textBoxTextColourId, kText);
@@ -49,7 +49,7 @@ StrataLook::StrataLook() {
   setColour(juce::ToggleButton::textColourId, kText);
 }
 
-void StrataLook::drawRotarySlider(juce::Graphics& g, int x, int y, int w, int h, float pos,
+void GrimoireLook::drawRotarySlider(juce::Graphics& g, int x, int y, int w, int h, float pos,
                                   float start, float end, juce::Slider& s) {
   auto bounds = juce::Rectangle<float>(float(x), float(y), float(w), float(h)).reduced(4.0f);
   float radius = std::min(bounds.getWidth(), bounds.getHeight()) * 0.5f;
@@ -77,7 +77,7 @@ void StrataLook::drawRotarySlider(juce::Graphics& g, int x, int y, int w, int h,
   g.drawLine({ centre.getPointOnCircumference(radius * 0.15f, angle), tip }, 2.0f);
 }
 
-void StrataLook::drawToggleButton(juce::Graphics& g, juce::ToggleButton& b, bool hi, bool) {
+void GrimoireLook::drawToggleButton(juce::Graphics& g, juce::ToggleButton& b, bool hi, bool) {
   auto r = b.getLocalBounds().toFloat().reduced(1.0f);
   bool on = b.getToggleState();
   auto col = b.findColour(juce::ToggleButton::tickColourId);
@@ -99,7 +99,7 @@ void StrataLook::drawToggleButton(juce::Graphics& g, juce::ToggleButton& b, bool
 
 // ---- Slot card -------------------------------------------------------------
 
-SlotCard::SlotCard(StrataView& e, StrataProcessor& p, int id) : moduleId(id), editor(e) {
+SlotCard::SlotCard(GrimoireView& e, GrimoireProcessor& p, int id) : moduleId(id), editor(e) {
   juce::String pre = params::slotPrefix(id);
   power.setColour(juce::ToggleButton::tickColourId, accent(id));
   power.setTooltip("On / off");
@@ -179,12 +179,13 @@ void SlotCard::itemDropped(const SourceDetails& d) {
 
 // ---- Module page -----------------------------------------------------------
 
-ModulePage::ModulePage(StrataProcessor& p, int id) : proc(p), moduleId(id), blurb(::blurb(id)) {
+ModulePage::ModulePage(GrimoireProcessor& p, int id) : proc(p), moduleId(id), blurb(::blurb(id)) {
   auto col = accent(id);
   for (const auto& item : params::pageItems(id)) {
     auto c = std::make_unique<Control>();
     c->kind = item.ctl;
     if (item.ctl == params::Ctl::Knob) {
+      c->id = item.id;
       c->label = std::make_unique<juce::Label>("", item.label);
       c->label->setJustificationType(juce::Justification::centred);
       c->label->setFont(juce::FontOptions(13.0f));
@@ -203,6 +204,7 @@ ModulePage::ModulePage(StrataProcessor& p, int id) : proc(p), moduleId(id), blur
       c->label->setFont(juce::FontOptions(12.0f));
       c->label->setColour(juce::Label::textColourId, kDim);
       addAndMakeVisible(*c->label);
+      c->id = item.id;
       c->combo = std::make_unique<juce::ComboBox>();
       if (auto* prm = dynamic_cast<juce::AudioParameterChoice*>(p.apvts.getParameter(item.id)))
         c->combo->addItemList(prm->choices, 1);
@@ -242,15 +244,10 @@ ModulePage::ModulePage(StrataProcessor& p, int id) : proc(p), moduleId(id), blur
       auto& flt = chain.filter;
       s->marker = [&flt] { return flt.displayCutoff.load(); };
       s->overlay = [&apv, &flt](float hz) {
-        float fc = flt.displayCutoff.load();
-        float res = apv.getRawParameterValue("flt_res")->load();
-        int model = juce::roundToInt(apv.getRawParameterValue("flt_model")->load());
-        int mode = juce::roundToInt(apv.getRawParameterValue("flt_mode")->load());
-        float q = 0.5f + 14.0f * res * res * res;
-        float w = hz / std::max(fc, 1.0f);
-        float den = std::sqrt((1.0f - w * w) * (1.0f - w * w) + (w / q) * (w / q));
-        float mag = mode == 0 ? 1.0f / den : (model == 0 ? w * w / den : (w / q) / den * q * 0.7f);
-        return juce::Decibels::gainToDecibels(mag, -60.0f);
+        return mmfx::FilterModule::responseDb(
+            juce::roundToInt(apv.getRawParameterValue("flt_model")->load()),
+            juce::roundToInt(apv.getRawParameterValue("flt_mode")->load()),
+            flt.displayCutoff.load(), apv.getRawParameterValue("flt_res")->load(), hz);
       };
       add(s, 1.0f);
       break;
@@ -263,18 +260,40 @@ ModulePage::ModulePage(StrataProcessor& p, int id) : proc(p), moduleId(id), blur
       add(new vis::SpectrumView(chain.tapOut[id], sr, col, "spectrum  -  resonant partials"), 2.0f);
       add(new vis::ScopeView(chain.tapIn[id], chain.tapOut[id], col), 1.0f);
       break;
-    case mmfx::MODULE_BEADS:
-      add(new vis::HistoryView(chain.tapOut[id], sr, col,
-                               [&apv] { return apv.getRawParameterValue("bds_freeze")->load() > 0.5f; }), 1.0f);
+    case mmfx::MODULE_GLITCH:
+      add(new vis::CutView(chain.glitch.display, col), 1.0f);
+      add(new vis::HistoryView(chain.tapOut[id], sr, col, nullptr), 2.0f);
       break;
     default: break;
   }
 
-  if (id == mmfx::MODULE_BEADS) {
-    seed.setColour(juce::TextButton::buttonOnColourId, col);
-    seed.onStateChange = [this] { proc.seedButton.store(seed.isDown()); };
-    seed.setTooltip("Hold to trigger grains (when Seed Lock is off)");
-    addAndMakeVisible(seed);
+  startTimerHz(10);
+  timerCallback();
+}
+
+void ModulePage::timerCallback() {
+  auto& apv = proc.apvts;
+  if (moduleId == mmfx::MODULE_FILTER) {
+    int model = juce::roundToInt(apv.getRawParameterValue("flt_model")->load());
+    if (model != shownModel) {
+      shownModel = model;
+      for (auto& c : controls)
+        if (c->id == "flt_mode")
+          for (int m = 0; m < 4; ++m) c->combo->changeItemText(m + 1, mmfx::FilterModule::modeName(model, m));
+      for (auto& c : controls)
+        if (c->id == "flt_cutoff") c->label->setText(model == mmfx::FilterModule::COMB ? "Pitch" : "Cutoff", juce::dontSendNotification);
+    }
+  }
+  if (moduleId == mmfx::MODULE_GLITCH) {
+    int style = juce::roundToInt(apv.getRawParameterValue("sed_style")->load());
+    if (style != shownStyle) {
+      shownStyle = style;
+      for (auto& c : controls)
+        if (c->kind == params::Ctl::Knob) {
+          float a = params::sedimentKnobActive(c->id, style) ? 1.0f : 0.3f;
+          c->slider->setAlpha(a); c->label->setAlpha(a);
+        }
+    }
   }
 }
 
@@ -318,21 +337,20 @@ void ModulePage::resized() {
   }
   area.removeFromTop(8);
 
-  // Bottom row: toggles (+ seed button).
+  // Bottom row: toggles.
   auto bottom = area.removeFromBottom(30);
   for (auto& c : controls) {
     if (c->kind != params::Ctl::Toggle) continue;
     c->toggle->setBounds(bottom.removeFromLeft(140));
     bottom.removeFromLeft(10);
   }
-  if (moduleId == mmfx::MODULE_BEADS) seed.setBounds(bottom.removeFromLeft(140));
   area.removeFromBottom(8);
 
   // Knob grid.
   int nKnobs = 0;
   for (auto& c : controls) if (c->kind == params::Ctl::Knob) ++nKnobs;
   if (nKnobs == 0) return;
-  const int perRow = std::min(nKnobs, 6);
+  const int perRow = std::min(nKnobs, nKnobs > 12 ? 9 : 6);
   const int rows = (nKnobs + perRow - 1) / perRow;
   const int cw = area.getWidth() / perRow;
   const int ch = std::min(area.getHeight() / rows, 130);
@@ -350,7 +368,7 @@ void ModulePage::resized() {
 
 // ---- Editor ----------------------------------------------------------------
 
-StrataView::StrataView(StrataProcessor& p) : proc(p) {
+GrimoireView::GrimoireView(GrimoireProcessor& p) : proc(p) {
   setLookAndFeel(&look);
   for (int id = 0; id < Chain::kSlots; ++id) {
     cards.push_back(std::make_unique<SlotCard>(*this, p, id));
@@ -385,13 +403,13 @@ StrataView::StrataView(StrataProcessor& p) : proc(p) {
   startTimerHz(30);
 }
 
-StrataView::~StrataView() { setLookAndFeel(nullptr); }
+GrimoireView::~GrimoireView() { setLookAndFeel(nullptr); }
 
-void StrataView::paint(juce::Graphics& g) {
+void GrimoireView::paint(juce::Graphics& g) {
   g.fillAll(kBg);
   g.setColour(kText);
   g.setFont(juce::FontOptions(24.0f, juce::Font::bold));
-  g.drawText("STRATA FX", 24, 12, 300, 30, juce::Justification::left);
+  g.drawText("GRIMOIRE", 24, 12, 300, 30, juce::Justification::left);
   g.setColour(kDim);
   g.setFont(juce::FontOptions(12.5f));
   g.drawText("drag a module to reorder  -  click to edit  -  LED = on/off", getWidth() - 424, 18, 400, 20,
@@ -412,7 +430,7 @@ void StrataView::paint(juce::Graphics& g) {
   }
 }
 
-void StrataView::resized() {
+void GrimoireView::resized() {
   auto r = getLocalBounds();
   r.removeFromTop(52);
   stripArea = r.removeFromTop(118).reduced(48, 4);
@@ -431,7 +449,7 @@ void StrataView::resized() {
   layoutCards();
 }
 
-void StrataView::layoutCards() {
+void GrimoireView::layoutCards() {
   auto order = proc.getOrder();
   shownOrder = order;
   const int gap = 14;
@@ -445,7 +463,7 @@ void StrataView::layoutCards() {
   repaint();
 }
 
-void StrataView::select(int moduleId) {
+void GrimoireView::select(int moduleId) {
   selected = moduleId;
   for (auto& c : cards) { c->selected = c->moduleId == moduleId; c->repaint(); }
   page = std::make_unique<ModulePage>(proc, moduleId);
@@ -453,7 +471,7 @@ void StrataView::select(int moduleId) {
   page->setBounds(pageArea);
 }
 
-void StrataView::moveModule(int moduleId, int newPosition) {
+void GrimoireView::moveModule(int moduleId, int newPosition) {
   auto order = proc.getOrder();
   newPosition = juce::jlimit(0, Chain::kSlots - 1, newPosition);
   std::vector<int> v(order.begin(), order.end());
@@ -467,7 +485,7 @@ void StrataView::moveModule(int moduleId, int newPosition) {
   layoutCards();
 }
 
-void StrataView::timerCallback() {
+void GrimoireView::timerCallback() {
   for (auto& card : cards) {
     float pk = proc.getChain().tapOut[card->moduleId].takePeak();
     float lv = juce::jlimit(0.0f, 1.0f, std::sqrt(pk));  // rough perceptual scale
@@ -481,20 +499,26 @@ void StrataView::timerCallback() {
 
 // ---- Resizable window ------------------------------------------------------
 
-StrataEditor::StrataEditor(StrataProcessor& p) : AudioProcessorEditor(p), proc(p), view(p) {
+GrimoireEditor::GrimoireEditor(GrimoireProcessor& p) : AudioProcessorEditor(p), proc(p), view(p) {
   addAndMakeVisible(view);
   setResizable(true, true);
-  setResizeLimits(StrataView::kWidth * 6 / 10, StrataView::kHeight * 6 / 10,
-                  StrataView::kWidth * 2, StrataView::kHeight * 2);
+  setResizeLimits(GrimoireView::kWidth * 6 / 10, GrimoireView::kHeight * 6 / 10,
+                  GrimoireView::kWidth * 3, GrimoireView::kHeight * 3);
   if (auto* c = getConstrainer())
-    c->setFixedAspectRatio(double(StrataView::kWidth) / double(StrataView::kHeight));
-  int w = int(p.apvts.state.getProperty("uiWidth", StrataView::kWidth));
-  w = juce::jlimit(StrataView::kWidth * 6 / 10, StrataView::kWidth * 2, w);
-  setSize(w, juce::roundToInt(w * double(StrataView::kHeight) / StrataView::kWidth));
+    c->setFixedAspectRatio(double(GrimoireView::kWidth) / double(GrimoireView::kHeight));
+  // First open: 1.5x the design size, but never taller than ~90% of the screen.
+  int defW = GrimoireView::kWidth * 3 / 2;
+  if (auto* d = juce::Desktop::getInstance().getDisplays().getPrimaryDisplay()) {
+    int maxH = int(d->userArea.getHeight() * 0.9);
+    defW = std::min(defW, int(maxH * double(GrimoireView::kWidth) / GrimoireView::kHeight));
+  }
+  int w = int(p.apvts.state.getProperty("uiWidth", defW));
+  w = juce::jlimit(GrimoireView::kWidth * 6 / 10, GrimoireView::kWidth * 3, w);
+  setSize(w, juce::roundToInt(w * double(GrimoireView::kHeight) / GrimoireView::kWidth));
 }
 
-void StrataEditor::resized() {
-  const float s = float(getWidth()) / float(StrataView::kWidth);
+void GrimoireEditor::resized() {
+  const float s = float(getWidth()) / float(GrimoireView::kWidth);
   view.setTransform(juce::AffineTransform::scale(s));
   proc.apvts.state.setProperty("uiWidth", getWidth(), nullptr);
 }

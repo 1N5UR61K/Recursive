@@ -8,6 +8,7 @@
 #include "modules/drive.h"
 #include "modules/filter.h"
 #include "modules/mi_modules.h"
+#include "modules/glitch.h"
 #include "common/scope_tap.h"
 
 namespace mmfx {
@@ -30,7 +31,7 @@ class Chain {
   void setOrder(const std::array<int, kSlots>& order);
   const std::array<int, kSlots>& order() const { return order_; }
   static std::array<int, kSlots> defaultOrder() {
-    return { MODULE_DRIVE, MODULE_FILTER, MODULE_WARPS, MODULE_RINGS, MODULE_BEADS };
+    return { MODULE_DRIVE, MODULE_FILTER, MODULE_WARPS, MODULE_RINGS, MODULE_GLITCH };
   }
   static const char* moduleName(int id);
 
@@ -41,7 +42,7 @@ class Chain {
   FilterModule filter;
   WarpsModule warps;
   RingsModule rings;
-  BeadsModule beads;
+  GlitchModule glitch;   // "Sediment"
 
   void process(float* l, float* r, int n, const ProcessContext& ctx);
 

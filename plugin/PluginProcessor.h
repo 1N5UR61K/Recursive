@@ -5,10 +5,10 @@
 #include "chain.h"
 #include "Params.h"
 
-class StrataProcessor : public juce::AudioProcessor {
+class GrimoireProcessor : public juce::AudioProcessor {
  public:
-  StrataProcessor();
-  ~StrataProcessor() override = default;
+  GrimoireProcessor();
+  ~GrimoireProcessor() override = default;
 
   void prepareToPlay(double sampleRate, int samplesPerBlock) override;
   void releaseResources() override {}
@@ -18,7 +18,7 @@ class StrataProcessor : public juce::AudioProcessor {
   juce::AudioProcessorEditor* createEditor() override;
   bool hasEditor() const override { return true; }
 
-  const juce::String getName() const override { return "Strata FX"; }
+  const juce::String getName() const override { return "Grimoire"; }
   bool acceptsMidi() const override { return true; }
   bool producesMidi() const override { return false; }
   double getTailLengthSeconds() const override { return 10.0; }
@@ -39,7 +39,6 @@ class StrataProcessor : public juce::AudioProcessor {
   mmfx::Chain& getChain() { return chain; }
 
   juce::AudioProcessorValueTreeState apvts;
-  std::atomic<bool> seedButton { false };
   std::atomic<int> latencySamples { 0 };
 
  private:
@@ -50,6 +49,7 @@ class StrataProcessor : public juce::AudioProcessor {
   std::array<std::atomic<int>, mmfx::Chain::kSlots> order_;
   std::vector<float> scL, scR;
   int maxBlock_ = 512;
+  double freeBpm_ = 120.0;
 
   // MIDI state
   int notesHeld_ = 0;
@@ -57,5 +57,5 @@ class StrataProcessor : public juce::AudioProcessor {
   bool midiSeen_ = false;
   std::array<bool, 128> held_ {};
 
-  JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(StrataProcessor)
+  JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(GrimoireProcessor)
 };

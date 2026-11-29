@@ -219,4 +219,40 @@ void HistoryView::draw(juce::Graphics& g, juce::Rectangle<float> a) {
   drawCaption(g, a, fz ? "last 6 s   -   FROZEN" : "last 6 s");
 }
 
+// ---- Cuts (Sediment) ---------------------------------------------------------
+
+void CutView::draw(juce::Graphics& g, juce::Rectangle<float> a) {
+  const bool active = disp.active.load();
+  const int total = disp.totalUnits.load(), done = disp.unitsDone.load();
+  const int sub = std::max(1, disp.subdivision.load());
+  const int n = disp.numCuts.load(), cur = disp.currentCut.load();
+  drawCaption(g, a, active ? "phrase / cuts" : "waiting for the next bar...");
+  a.removeFromTop(18.0f);
+
+  // Phrase: one cell per unit, bar lines brighter.
+  auto phrase = a.removeFromTop(a.getHeight() * 0.35f).reduced(0.0f, 4.0f);
+  if (total > 0) {
+    const float w = phrase.getWidth() / float(total);
+    for (int u = 0; u < total; ++u) {
+      auto cell = juce::Rectangle<float>(phrase.getX() + u * w, phrase.getY(), std::max(1.0f, w - 1.0f), phrase.getHeight());
+      g.setColour(u < done ? colour.withAlpha(active ? 0.8f : 0.3f) : kGrid);
+      g.fillRect(cell);
+      if (u % sub == 0) { g.setColour(juce::Colours::white.withAlpha(0.5f)); g.fillRect(cell.withWidth(1.5f)); }
+    }
+  }
+  a.removeFromTop(8.0f);
+
+  // Current block: each cut's width = its length, height = its volume.
+  auto cuts = a.reduced(0.0f, 2.0f);
+  float x = cuts.getX();
+  for (int i = 0; i < n; ++i) {
+    float w = cuts.getWidth() * disp.cutSize[i];
+    float h = cuts.getHeight() * juce::jlimit(0.15f, 1.0f, disp.cutAmp[i]);
+    auto r = juce::Rectangle<float>(x, cuts.getBottom() - h, std::max(1.0f, w - 1.5f), h);
+    g.setColour(i == cur && active ? juce::Colours::white : colour.withAlpha(i < cur ? 0.35f : 0.75f));
+    g.fillRect(r);
+    x += w;
+  }
+}
+
 }  // namespace vis

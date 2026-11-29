@@ -4,12 +4,12 @@
 #include "PluginProcessor.h"
 #include "Visualizers.h"
 
-class StrataView;
+class GrimoireView;
 
 // Dark theme with a per-module accent colour.
-class StrataLook : public juce::LookAndFeel_V4 {
+class GrimoireLook : public juce::LookAndFeel_V4 {
  public:
-  StrataLook();
+  GrimoireLook();
   void drawRotarySlider(juce::Graphics&, int x, int y, int w, int h, float pos,
                         float start, float end, juce::Slider&) override;
   void drawToggleButton(juce::Graphics&, juce::ToggleButton&, bool highlighted, bool down) override;
@@ -18,7 +18,7 @@ class StrataLook : public juce::LookAndFeel_V4 {
 // One module in the chain strip: drag to reorder, click to edit.
 class SlotCard : public juce::Component, public juce::DragAndDropTarget {
  public:
-  SlotCard(StrataView& editor, StrataProcessor& proc, int moduleId);
+  SlotCard(GrimoireView& editor, GrimoireProcessor& proc, int moduleId);
   void paint(juce::Graphics&) override;
   void resized() override;
   void mouseDown(const juce::MouseEvent&) override;
@@ -34,7 +34,7 @@ class SlotCard : public juce::Component, public juce::DragAndDropTarget {
   float level = 0.0f;  // output meter, 0..1
 
  private:
-  StrataView& editor;
+  GrimoireView& editor;
   juce::ToggleButton power;
   juce::Slider mix;
   juce::TextButton left { "<" }, right { ">" };
@@ -44,15 +44,17 @@ class SlotCard : public juce::Component, public juce::DragAndDropTarget {
 };
 
 // The controls of the selected module, built from params::pageItems().
-class ModulePage : public juce::Component {
+class ModulePage : public juce::Component, private juce::Timer {
  public:
-  ModulePage(StrataProcessor& proc, int moduleId);
+  ModulePage(GrimoireProcessor& proc, int moduleId);
   void paint(juce::Graphics&) override;
   void resized() override;
 
  private:
+  void timerCallback() override;  // relabels filter modes, dims unused knobs
   struct Control {
     params::Ctl kind;
+    juce::String id;
     std::unique_ptr<juce::Label> label;
     std::unique_ptr<juce::Slider> slider;
     std::unique_ptr<juce::ComboBox> combo;
@@ -61,23 +63,23 @@ class ModulePage : public juce::Component {
     std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> aC;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> aB;
   };
-  StrataProcessor& proc;
+  GrimoireProcessor& proc;
   int moduleId;
   std::vector<std::unique_ptr<Control>> controls;
   std::vector<std::unique_ptr<vis::Visual>> visuals;
   std::vector<float> visualWeights;  // relative widths
-  juce::TextButton seed { "SEED (hold)" };
+  int shownModel = -1, shownStyle = -1;
   juce::String blurb;
 };
 
 // The whole interface, laid out at a fixed design size (kWidth x kHeight).
-class StrataView : public juce::Component,
+class GrimoireView : public juce::Component,
                    public juce::DragAndDropContainer,
                    private juce::Timer {
  public:
   static constexpr int kWidth = 1000, kHeight = 830;
-  explicit StrataView(StrataProcessor&);
-  ~StrataView() override;
+  explicit GrimoireView(GrimoireProcessor&);
+  ~GrimoireView() override;
   void paint(juce::Graphics&) override;
   void resized() override;
 
@@ -88,8 +90,8 @@ class StrataView : public juce::Component,
   void timerCallback() override;
   void layoutCards();
 
-  StrataProcessor& proc;
-  StrataLook look;
+  GrimoireProcessor& proc;
+  GrimoireLook look;
   std::vector<std::unique_ptr<SlotCard>> cards;  // indexed by module id
   std::unique_ptr<ModulePage> page;
   int selected = 4;
@@ -101,18 +103,18 @@ class StrataView : public juce::Component,
   juce::Rectangle<int> stripArea, pageArea;
   juce::TooltipWindow tooltips { this, 600 };
 
-  JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(StrataView)
+  JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(GrimoireView)
 };
 
 // The plugin window: scales the view to any size (fixed aspect ratio) and
 // remembers the size with the DAW project.
-class StrataEditor : public juce::AudioProcessorEditor {
+class GrimoireEditor : public juce::AudioProcessorEditor {
  public:
-  explicit StrataEditor(StrataProcessor&);
+  explicit GrimoireEditor(GrimoireProcessor&);
   void resized() override;
-  StrataView& getView() { return view; }
+  GrimoireView& getView() { return view; }
  private:
-  StrataProcessor& proc;
-  StrataView view;
-  JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(StrataEditor)
+  GrimoireProcessor& proc;
+  GrimoireView view;
+  JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(GrimoireEditor)
 };

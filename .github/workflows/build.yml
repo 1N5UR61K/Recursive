@@ -46,7 +46,7 @@ jobs:
         run: cmake --version
 
       - name: Build
-        run: cmake --build build --config Release --target StrataFX_VST3 StrataFX_Standalone --parallel 4
+        run: cmake --build build --config Release --target Grimoire_VST3 Grimoire_Standalone --parallel 4
 
       - name: Offline audio test
         if: runner.os == 'Linux'
@@ -59,7 +59,7 @@ jobs:
         shell: bash
         run: |
           mkdir -p dist
-          ART=$(find build -type d -name "StrataFX_artefacts" | head -1)
+          ART=$(find build -type d -name "Grimoire_artefacts" | head -1)
           cp -R "$ART"/Release/VST3/*.vst3 dist/ 2>/dev/null || cp -R "$ART"/VST3/*.vst3 dist/
           if [ -d "$ART/Release/AU" ]; then cp -R "$ART"/Release/AU/*.component dist/; fi
           if [ -d "$ART/Release/Standalone" ]; then cp -R "$ART"/Release/Standalone/* dist/; fi
@@ -69,5 +69,5 @@ jobs:
       - name: Upload
         uses: actions/upload-artifact@v4
         with:
-          name: StrataFX-${{ matrix.name }}
+          name: Grimoire-${{ matrix.name }}
           path: dist

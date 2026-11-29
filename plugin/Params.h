@@ -24,6 +24,8 @@ inline const std::vector<Item>& pageItems(int moduleId) {
     { "flt_res", "Resonance", Ctl::Knob },
     { "flt_drive", "Drive", Ctl::Knob },
     { "flt_env", "Env Amount", Ctl::Knob },
+    { "flt_thresh", "Env Threshold", Ctl::Knob },
+    { "flt_release", "Env Release", Ctl::Knob },
   };
   static const std::vector<Item> warps = {
     { "wrp_carrier", "Carrier", Ctl::Choice },
@@ -46,23 +48,24 @@ inline const std::vector<Item>& pageItems(int moduleId) {
     { "rng_in", "Input Gain", Ctl::Knob },
     { "rng_midi", "MIDI Pitch", Ctl::Toggle },
   };
-  static const std::vector<Item> beads = {
-    { "bds_quality", "Quality", Ctl::Choice },
-    { "bds_time", "Time", Ctl::Knob },
-    { "bds_size", "Size", Ctl::Knob },
-    { "bds_shape", "Shape", Ctl::Knob },
-    { "bds_pitch", "Pitch", Ctl::Knob },
-    { "bds_density", "Density", Ctl::Knob },
-    { "bds_time_r", "Time Rnd", Ctl::Knob },
-    { "bds_size_r", "Size Rnd", Ctl::Knob },
-    { "bds_shape_r", "Shape Rnd", Ctl::Knob },
-    { "bds_pitch_r", "Pitch Rnd", Ctl::Knob },
-    { "bds_feedback", "Feedback", Ctl::Knob },
-    { "bds_reverb", "Reverb", Ctl::Knob },
-    { "bds_freeze", "Freeze", Ctl::Toggle },
-    { "bds_seedlock", "Seed Lock", Ctl::Toggle },
-    { "bds_midiseed", "MIDI = Seed", Ctl::Toggle },
-    { "bds_mono", "Mono (2x time)", Ctl::Toggle },
+  static const std::vector<Item> sediment = {
+    { "sed_style", "Style", Ctl::Choice },
+    { "sed_subdiv", "Subdivision", Ctl::Choice },
+    { "sed_phrase", "Max Phrase", Ctl::Knob },
+    { "sed_repeats", "Repeats", Ctl::Knob },
+    { "sed_stutter", "Stutter", Ctl::Knob },
+    { "sed_area", "Stutter Area", Ctl::Knob },
+    { "sed_straight", "Straight", Ctl::Knob },
+    { "sed_speed", "Roll Speed", Ctl::Knob },
+    { "sed_activity", "Activity", Ctl::Knob },
+    { "sed_gate", "Gate", Ctl::Knob },
+    { "sed_fade", "Fade", Ctl::Knob },
+    { "sed_ampvar", "Volume Rnd", Ctl::Knob },
+    { "sed_pan", "Pan Spread", Ctl::Knob },
+    { "sed_pitch", "Pitch", Ctl::Knob },
+    { "sed_crush", "Crush", Ctl::Knob },
+    { "sed_comb", "Comb", Ctl::Knob },
+    { "sed_bpm", "Free BPM", Ctl::Knob },
   };
   static const std::vector<Item> none;
   switch (moduleId) {
@@ -70,14 +73,22 @@ inline const std::vector<Item>& pageItems(int moduleId) {
     case 1: return filter;
     case 2: return warps;
     case 3: return rings;
-    case 4: return beads;
+    case 4: return sediment;
     default: return none;
   }
 }
 
 // Per-slot parameters: "<prefix>_on" and "<prefix>_mix".
+// Which knobs matter for the current Sediment style (others are dimmed).
+inline bool sedimentKnobActive(const juce::String& id, int style) {
+  if (id == "sed_repeats" || id == "sed_stutter" || id == "sed_area") return style == 0;
+  if (id == "sed_straight" || id == "sed_speed") return style == 1;
+  if (id == "sed_activity") return style == 2;
+  return true;
+}
+
 inline const char* slotPrefix(int moduleId) {
-  static const char* p[] = { "drv", "flt", "wrp", "rng", "bds" };
+  static const char* p[] = { "drv", "flt", "wrp", "rng", "sed" };
   return (moduleId >= 0 && moduleId < 5) ? p[moduleId] : "x";
 }
 

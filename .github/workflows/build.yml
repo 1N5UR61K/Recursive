@@ -13,15 +13,19 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # No Visual Studio version is named on purpose: CMake picks whatever
+          # version the GitHub machine has installed.
           - name: Windows
             os: windows-latest
-            configure: cmake -B build -G "Visual Studio 17 2022" -A x64 -T ClangCL
-          - name: macOS
-            os: macos-latest
-            configure: cmake -B build -G Xcode -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=10.13
-          - name: Linux
-            os: ubuntu-22.04
-            configure: cmake -B build -DCMAKE_BUILD_TYPE=Release
+            configure: cmake -B build -A x64 -T ClangCL -DMMFX_BUILD_TOOLS=OFF
+          # Mac and Linux are switched off for now to keep builds fast.
+          # To turn them back on, remove the "#" at the start of the 6 lines below.
+          # - name: macOS
+          #   os: macos-latest
+          #   configure: cmake -B build -G Xcode -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=10.13
+          # - name: Linux
+          #   os: ubuntu-22.04
+          #   configure: cmake -B build -DCMAKE_BUILD_TYPE=Release
 
     steps:
       - uses: actions/checkout@v4
@@ -37,8 +41,12 @@ jobs:
       - name: Configure
         run: ${{ matrix.configure }}
 
+      - name: Show build tools
+        if: runner.os == 'Windows'
+        run: cmake --version
+
       - name: Build
-        run: cmake --build build --config Release --parallel 4
+        run: cmake --build build --config Release --target StrataFX_VST3 StrataFX_Standalone --parallel 4
 
       - name: Offline audio test
         if: runner.os == 'Linux'

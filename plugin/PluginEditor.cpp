@@ -99,7 +99,7 @@ void StrataLook::drawToggleButton(juce::Graphics& g, juce::ToggleButton& b, bool
 
 // ---- Slot card -------------------------------------------------------------
 
-SlotCard::SlotCard(StrataEditor& e, StrataProcessor& p, int id) : moduleId(id), editor(e) {
+SlotCard::SlotCard(StrataView& e, StrataProcessor& p, int id) : moduleId(id), editor(e) {
   juce::String pre = params::slotPrefix(id);
   power.setColour(juce::ToggleButton::tickColourId, accent(id));
   power.setTooltip("On / off");
@@ -350,7 +350,7 @@ void ModulePage::resized() {
 
 // ---- Editor ----------------------------------------------------------------
 
-StrataEditor::StrataEditor(StrataProcessor& p) : AudioProcessorEditor(p), proc(p) {
+StrataView::StrataView(StrataProcessor& p) : proc(p) {
   setLookAndFeel(&look);
   for (int id = 0; id < Chain::kSlots; ++id) {
     cards.push_back(std::make_unique<SlotCard>(*this, p, id));
@@ -380,14 +380,14 @@ StrataEditor::StrataEditor(StrataProcessor& p) : AudioProcessorEditor(p), proc(p
   resetOrder.onClick = [this] { proc.setOrder(Chain::defaultOrder()); layoutCards(); };
   addAndMakeVisible(resetOrder);
 
-  setSize(1000, 830);
+  setSize(kWidth, kHeight);
   select(selected);
   startTimerHz(30);
 }
 
-StrataEditor::~StrataEditor() { setLookAndFeel(nullptr); }
+StrataView::~StrataView() { setLookAndFeel(nullptr); }
 
-void StrataEditor::paint(juce::Graphics& g) {
+void StrataView::paint(juce::Graphics& g) {
   g.fillAll(kBg);
   g.setColour(kText);
   g.setFont(juce::FontOptions(24.0f, juce::Font::bold));
@@ -412,7 +412,7 @@ void StrataEditor::paint(juce::Graphics& g) {
   }
 }
 
-void StrataEditor::resized() {
+void StrataView::resized() {
   auto r = getLocalBounds();
   r.removeFromTop(52);
   stripArea = r.removeFromTop(118).reduced(48, 4);
@@ -431,7 +431,7 @@ void StrataEditor::resized() {
   layoutCards();
 }
 
-void StrataEditor::layoutCards() {
+void StrataView::layoutCards() {
   auto order = proc.getOrder();
   shownOrder = order;
   const int gap = 14;
@@ -445,7 +445,7 @@ void StrataEditor::layoutCards() {
   repaint();
 }
 
-void StrataEditor::select(int moduleId) {
+void StrataView::select(int moduleId) {
   selected = moduleId;
   for (auto& c : cards) { c->selected = c->moduleId == moduleId; c->repaint(); }
   page = std::make_unique<ModulePage>(proc, moduleId);
@@ -453,7 +453,7 @@ void StrataEditor::select(int moduleId) {
   page->setBounds(pageArea);
 }
 
-void StrataEditor::moveModule(int moduleId, int newPosition) {
+void StrataView::moveModule(int moduleId, int newPosition) {
   auto order = proc.getOrder();
   newPosition = juce::jlimit(0, Chain::kSlots - 1, newPosition);
   std::vector<int> v(order.begin(), order.end());
@@ -467,7 +467,7 @@ void StrataEditor::moveModule(int moduleId, int newPosition) {
   layoutCards();
 }
 
-void StrataEditor::timerCallback() {
+void StrataView::timerCallback() {
   for (auto& card : cards) {
     float pk = proc.getChain().tapOut[card->moduleId].takePeak();
     float lv = juce::jlimit(0.0f, 1.0f, std::sqrt(pk));  // rough perceptual scale
@@ -477,4 +477,24 @@ void StrataEditor::timerCallback() {
   if (proc.getOrder() != shownOrder) layoutCards();  // e.g. state restored by the host
   float ms = 1000.0f * float(proc.latencySamples.load()) / float(std::max(1.0, proc.getSampleRate()));
   info.setText("latency " + juce::String(ms, 1) + " ms (compensated by your DAW)", juce::dontSendNotification);
+}
+
+// ---- Resizable window ------------------------------------------------------
+
+StrataEditor::StrataEditor(StrataProcessor& p) : AudioProcessorEditor(p), proc(p), view(p) {
+  addAndMakeVisible(view);
+  setResizable(true, true);
+  setResizeLimits(StrataView::kWidth * 6 / 10, StrataView::kHeight * 6 / 10,
+                  StrataView::kWidth * 2, StrataView::kHeight * 2);
+  if (auto* c = getConstrainer())
+    c->setFixedAspectRatio(double(StrataView::kWidth) / double(StrataView::kHeight));
+  int w = int(p.apvts.state.getProperty("uiWidth", StrataView::kWidth));
+  w = juce::jlimit(StrataView::kWidth * 6 / 10, StrataView::kWidth * 2, w);
+  setSize(w, juce::roundToInt(w * double(StrataView::kHeight) / StrataView::kWidth));
+}
+
+void StrataEditor::resized() {
+  const float s = float(getWidth()) / float(StrataView::kWidth);
+  view.setTransform(juce::AffineTransform::scale(s));
+  proc.apvts.state.setProperty("uiWidth", getWidth(), nullptr);
 }

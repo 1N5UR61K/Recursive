@@ -4,7 +4,7 @@
 #include "PluginProcessor.h"
 #include "Visualizers.h"
 
-class StrataEditor;
+class StrataView;
 
 // Dark theme with a per-module accent colour.
 class StrataLook : public juce::LookAndFeel_V4 {
@@ -18,7 +18,7 @@ class StrataLook : public juce::LookAndFeel_V4 {
 // One module in the chain strip: drag to reorder, click to edit.
 class SlotCard : public juce::Component, public juce::DragAndDropTarget {
  public:
-  SlotCard(StrataEditor& editor, StrataProcessor& proc, int moduleId);
+  SlotCard(StrataView& editor, StrataProcessor& proc, int moduleId);
   void paint(juce::Graphics&) override;
   void resized() override;
   void mouseDown(const juce::MouseEvent&) override;
@@ -34,7 +34,7 @@ class SlotCard : public juce::Component, public juce::DragAndDropTarget {
   float level = 0.0f;  // output meter, 0..1
 
  private:
-  StrataEditor& editor;
+  StrataView& editor;
   juce::ToggleButton power;
   juce::Slider mix;
   juce::TextButton left { "<" }, right { ">" };
@@ -70,12 +70,14 @@ class ModulePage : public juce::Component {
   juce::String blurb;
 };
 
-class StrataEditor : public juce::AudioProcessorEditor,
-                     public juce::DragAndDropContainer,
-                     private juce::Timer {
+// The whole interface, laid out at a fixed design size (kWidth x kHeight).
+class StrataView : public juce::Component,
+                   public juce::DragAndDropContainer,
+                   private juce::Timer {
  public:
-  explicit StrataEditor(StrataProcessor&);
-  ~StrataEditor() override;
+  static constexpr int kWidth = 1000, kHeight = 830;
+  explicit StrataView(StrataProcessor&);
+  ~StrataView() override;
   void paint(juce::Graphics&) override;
   void resized() override;
 
@@ -99,5 +101,18 @@ class StrataEditor : public juce::AudioProcessorEditor,
   juce::Rectangle<int> stripArea, pageArea;
   juce::TooltipWindow tooltips { this, 600 };
 
+  JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(StrataView)
+};
+
+// The plugin window: scales the view to any size (fixed aspect ratio) and
+// remembers the size with the DAW project.
+class StrataEditor : public juce::AudioProcessorEditor {
+ public:
+  explicit StrataEditor(StrataProcessor&);
+  void resized() override;
+  StrataView& getView() { return view; }
+ private:
+  StrataProcessor& proc;
+  StrataView view;
   JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(StrataEditor)
 };

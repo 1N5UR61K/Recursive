@@ -40,7 +40,7 @@ int main() {
   printf("restored order: %d %d %d %d %d\n", o[0], o[1], o[2], o[3], o[4]);
 
   std::unique_ptr<juce::AudioProcessorEditor> ed(proc.createEditor());
-  auto* se = dynamic_cast<StrataEditor*>(ed.get());
+  auto* se = &dynamic_cast<StrataEditor*>(ed.get())->getView();
   auto feed = [&](int blocks) {
     static int b0 = 0;
     for (int b = 0; b < blocks; ++b, ++b0) {
@@ -57,6 +57,7 @@ int main() {
     }
   };
   ed->setVisible(true);
+  ed->setSize(1300, 1079);  // resized window: everything should scale
   for (int m = 0; m < 5; ++m) {
     se->select(m);
     feed(160);

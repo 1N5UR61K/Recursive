@@ -26,7 +26,7 @@ const char* blurb(int moduleId) {
     case 1: return "FILTER  -  MS-20 (screams), Polivoks (gritty), Ladder (creamy 24 dB), Diode (rubbery, 303-ish) or Comb (pitched). Env Amount opens the filter when the input rises above the threshold.";
     case 2: return "CROSS-MODULATION  -  Modulates your sound with an internal oscillator (play it via MIDI) or the sidechain. Algorithm: crossfade > fold > ring mod > XOR > compare > spectral > vocoder.";
     case 3: return "RESONATOR  -  Whatever comes in rings like strings, bells or plates. Play it with MIDI, or set Exciter to Internal for a MIDI synth voice.";
-    case 4: return "GLITCH SLICER  -  Chops the input into tempo-synced cuts: Stutter (repeats and end-of-phrase bursts), Warp (speeding/slowing rolls) or Pusher (drum'n'bass fills). Follows your DAW tempo.";
+    case 4: return "GLITCH SLICER  -  Chops the input into tempo-synced cuts: Stutter (repeats and end-of-phrase bursts), Warp (speeding/slowing rolls) or Pusher (drum'n'bass fills). Tempo: DAW follows your project, Free uses the Free BPM knob.";
     default: return "";
   }
 }
@@ -267,6 +267,13 @@ ModulePage::ModulePage(GrimoireProcessor& p, int id) : proc(p), moduleId(id), bl
     default: break;
   }
 
+  if (id == mmfx::MODULE_GLITCH) {
+    tempoInfo.setFont(juce::FontOptions(14.0f, juce::Font::bold));
+    tempoInfo.setColour(juce::Label::textColourId, col);
+    tempoInfo.setJustificationType(juce::Justification::centredLeft);
+    addAndMakeVisible(tempoInfo);
+  }
+
   startTimerHz(10);
   timerCallback();
 }
@@ -286,14 +293,21 @@ void ModulePage::timerCallback() {
   }
   if (moduleId == mmfx::MODULE_GLITCH) {
     int style = juce::roundToInt(apv.getRawParameterValue("sed_style")->load());
-    if (style != shownStyle) {
-      shownStyle = style;
-      for (auto& c : controls)
-        if (c->kind == params::Ctl::Knob) {
-          float a = params::sedimentKnobActive(c->id, style) ? 1.0f : 0.3f;
-          c->slider->setAlpha(a); c->label->setAlpha(a);
-        }
-    }
+    const bool free = juce::roundToInt(apv.getRawParameterValue("sed_sync")->load()) == 1;
+    const bool host = proc.hostHasTempo.load();
+    const bool usingFreeKnob = free || !host;
+    for (auto& c : controls)
+      if (c->kind == params::Ctl::Knob) {
+        bool on = c->id == "sed_bpm" ? usingFreeKnob : params::sedimentKnobActive(c->id, style);
+        float a = on ? 1.0f : 0.3f;
+        c->slider->setAlpha(a); c->label->setAlpha(a);
+      }
+    shownStyle = style;
+    juce::String t;
+    if (!free && host) t = "Synced to DAW: " + juce::String(proc.hostBpm.load(), 1) + " BPM";
+    else if (free) t = "Free tempo: " + juce::String(proc.activeBpm.load(), 1) + " BPM";
+    else t = "No DAW tempo - using Free BPM: " + juce::String(apv.getRawParameterValue("sed_bpm")->load(), 1) + " BPM";
+    tempoInfo.setText(t, juce::dontSendNotification);
   }
 }
 
@@ -335,6 +349,7 @@ void ModulePage::resized() {
     c->label->setBounds(cell.removeFromTop(18));
     c->combo->setBounds(cell.removeFromTop(26));
   }
+  if (moduleId == mmfx::MODULE_GLITCH) tempoInfo.setBounds(row.withTrimmedTop(18).withHeight(26));
   area.removeFromTop(8);
 
   // Bottom row: toggles.
@@ -398,6 +413,15 @@ GrimoireView::GrimoireView(GrimoireProcessor& p) : proc(p) {
   resetOrder.onClick = [this] { proc.setOrder(Chain::defaultOrder()); layoutCards(); };
   addAndMakeVisible(resetOrder);
 
+  sizeBox.addItem("Size: Auto", 1);
+  for (int pct : { 75, 100, 125, 150, 175, 200 }) sizeBox.addItem("Size: " + juce::String(pct) + "%", pct);
+  sizeBox.setTooltip("Window size (Auto fits your screen). Saved with the project.");
+  sizeBox.onChange = [this] {
+    const int id = sizeBox.getSelectedId();
+    if (id != 0 && onSizeChoice) onSizeChoice(id == 1 ? 0 : id);
+  };
+  addAndMakeVisible(sizeBox);
+
   setSize(kWidth, kHeight);
   select(selected);
   startTimerHz(30);
@@ -412,7 +436,7 @@ void GrimoireView::paint(juce::Graphics& g) {
   g.drawText("GRIMOIRE", 24, 12, 300, 30, juce::Justification::left);
   g.setColour(kDim);
   g.setFont(juce::FontOptions(12.5f));
-  g.drawText("drag a module to reorder  -  click to edit  -  LED = on/off", getWidth() - 424, 18, 400, 20,
+  g.drawText("drag a module to reorder  -  click to edit  -  LED = on/off", sizeBox.getX() - 414, 18, 400, 20,
              juce::Justification::right);
 
   // Signal flow arrows between the cards.
@@ -432,6 +456,7 @@ void GrimoireView::paint(juce::Graphics& g) {
 
 void GrimoireView::resized() {
   auto r = getLocalBounds();
+  sizeBox.setBounds(getWidth() - 24 - 130, 14, 130, 26);
   r.removeFromTop(52);
   stripArea = r.removeFromTop(118).reduced(48, 4);
   r.removeFromTop(10);
@@ -485,6 +510,16 @@ void GrimoireView::moveModule(int moduleId, int newPosition) {
   layoutCards();
 }
 
+void GrimoireView::showSize(int chosenPercent, int actualPercent) {
+  if (chosenPercent <= 0) {
+    sizeBox.setText("Size: Auto (" + juce::String(actualPercent) + "%)", juce::dontSendNotification);
+    return;
+  }
+  for (int i = 0; i < sizeBox.getNumItems(); ++i)
+    if (sizeBox.getItemId(i) == chosenPercent) { sizeBox.setSelectedId(chosenPercent, juce::dontSendNotification); return; }
+  sizeBox.setText("Size: " + juce::String(chosenPercent) + "%", juce::dontSendNotification);
+}
+
 void GrimoireView::timerCallback() {
   for (auto& card : cards) {
     float pk = proc.getChain().tapOut[card->moduleId].takePeak();
@@ -499,26 +534,66 @@ void GrimoireView::timerCallback() {
 
 // ---- Resizable window ------------------------------------------------------
 
+// The window size is stored as "uiScale" (percent of the 1000x830 design) in the
+// plugin state. 0 / missing = "Auto": fit about 78% of the usable screen height.
+// (The old "uiWidth" property is ignored on purpose: v0.5 saved a wrong, too
+// small value there, see GrimoireEditor::resized.)
+static constexpr int kMinPct = 60, kMaxPct = 300;
+
+int GrimoireEditor::autoPercent() {
+  auto& displays = juce::Desktop::getInstance().getDisplays();
+  const auto* d = displays.getDisplayForPoint(juce::Desktop::getMousePosition());
+  if (d == nullptr) d = displays.getPrimaryDisplay();
+  if (d == nullptr) return 100;
+  const auto area = d->userArea;  // logical pixels (Windows display scaling already applied)
+  double byH = area.getHeight() * 0.78 / GrimoireView::kHeight;
+  double byW = area.getWidth() * 0.90 / GrimoireView::kWidth;
+  return juce::jlimit(kMinPct, kMaxPct, int(std::min(byH, byW) * 100.0));
+}
+
 GrimoireEditor::GrimoireEditor(GrimoireProcessor& p) : AudioProcessorEditor(p), proc(p), view(p) {
   addAndMakeVisible(view);
+  view.onSizeChoice = [this](int pct) { applySizeChoice(pct); };
+
+  // Pick the size BEFORE setting limits: setResizeLimits() immediately clamps the
+  // current (still empty) window, which used to shrink it to the minimum.
+  int pct = int(p.apvts.state.getProperty("uiScale", 0));
+  if (pct <= 0) pct = autoPercent();
+  pct = juce::jlimit(kMinPct, kMaxPct, pct);
+  setSize(GrimoireView::kWidth * pct / 100, GrimoireView::kHeight * pct / 100);
+
   setResizable(true, true);
-  setResizeLimits(GrimoireView::kWidth * 6 / 10, GrimoireView::kHeight * 6 / 10,
-                  GrimoireView::kWidth * 3, GrimoireView::kHeight * 3);
+  setResizeLimits(GrimoireView::kWidth * kMinPct / 100, GrimoireView::kHeight * kMinPct / 100,
+                  GrimoireView::kWidth * kMaxPct / 100, GrimoireView::kHeight * kMaxPct / 100);
   if (auto* c = getConstrainer())
     c->setFixedAspectRatio(double(GrimoireView::kWidth) / double(GrimoireView::kHeight));
-  // First open: 1.5x the design size, but never taller than ~90% of the screen.
-  int defW = GrimoireView::kWidth * 3 / 2;
-  if (auto* d = juce::Desktop::getInstance().getDisplays().getPrimaryDisplay()) {
-    int maxH = int(d->userArea.getHeight() * 0.9);
-    defW = std::min(defW, int(maxH * double(GrimoireView::kWidth) / GrimoireView::kHeight));
-  }
-  int w = int(p.apvts.state.getProperty("uiWidth", defW));
-  w = juce::jlimit(GrimoireView::kWidth * 6 / 10, GrimoireView::kWidth * 3, w);
-  setSize(w, juce::roundToInt(w * double(GrimoireView::kHeight) / GrimoireView::kWidth));
+  setSize(GrimoireView::kWidth * pct / 100, GrimoireView::kHeight * pct / 100);
+  ready = true;
+  view.showSize(int(p.apvts.state.getProperty("uiScale", 0)) > 0 ? currentPercent() : 0, currentPercent());
+}
+
+int GrimoireEditor::currentPercent() const {
+  return juce::roundToInt(100.0 * getWidth() / GrimoireView::kWidth);
+}
+
+void GrimoireEditor::applySizeChoice(int pct) {
+  const bool isAuto = pct <= 0;
+  if (isAuto) pct = autoPercent();
+  pct = juce::jlimit(kMinPct, kMaxPct, pct);
+  choosing = true;
+  setSize(GrimoireView::kWidth * pct / 100, GrimoireView::kHeight * pct / 100);
+  choosing = false;
+  if (isAuto) proc.apvts.state.removeProperty("uiScale", nullptr);
+  else proc.apvts.state.setProperty("uiScale", currentPercent(), nullptr);
+  view.showSize(isAuto ? 0 : currentPercent(), currentPercent());
 }
 
 void GrimoireEditor::resized() {
   const float s = float(getWidth()) / float(GrimoireView::kWidth);
   view.setTransform(juce::AffineTransform::scale(s));
-  proc.apvts.state.setProperty("uiWidth", getWidth(), nullptr);
+  // Remember sizes the user drags to (not the ones we set while opening).
+  if (ready && !choosing && getWidth() > 0) {
+    proc.apvts.state.setProperty("uiScale", currentPercent(), nullptr);
+    view.showSize(currentPercent(), currentPercent());
+  }
 }

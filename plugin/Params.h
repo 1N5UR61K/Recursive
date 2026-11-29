@@ -51,6 +51,7 @@ inline const std::vector<Item>& pageItems(int moduleId) {
   static const std::vector<Item> sediment = {
     { "sed_style", "Style", Ctl::Choice },
     { "sed_subdiv", "Subdivision", Ctl::Choice },
+    { "sed_sync", "Tempo", Ctl::Choice },
     { "sed_phrase", "Max Phrase", Ctl::Knob },
     { "sed_repeats", "Repeats", Ctl::Knob },
     { "sed_stutter", "Stutter", Ctl::Knob },

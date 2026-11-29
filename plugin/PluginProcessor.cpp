@@ -132,6 +132,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout params::createLayout() {
   pct("sed_crush", "Sediment Crush", 0.0f);
   pct("sed_comb", "Sediment Comb", 0.0f);
   num("sed_bpm", "Sediment Free BPM", 40.0f, 240.0f, 120.0f, 0.1f, " bpm");
+  choice("sed_sync", "Sediment Tempo", { "DAW", "Free" }, 0);
 
   return { p.begin(), p.end() };
 }
@@ -251,6 +252,7 @@ void GrimoireProcessor::pullParameters() {
   g.crush = getF(s, "sed_crush");
   g.comb = getF(s, "sed_comb");
   freeBpm_ = getF(s, "sed_bpm");
+  forceFree_ = getI(s, "sed_sync") == 1;
 
   chain.setOrder(getOrder());
 }
@@ -280,18 +282,28 @@ void GrimoireProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
   ctx.note = lastNote_;
   ctx.midiActive = midiSeen_;
 
-  // Transport: follow the host if it tells us anything, otherwise Free BPM.
+  // Transport: in "DAW" mode follow the host if it tells us anything, otherwise
+  // (or in "Free" mode) run free at the Free BPM knob.
   ctx.bpm = freeBpm_;
   ctx.playing = false;
+  bool hostTempo = false;
   if (auto* ph = getPlayHead()) {
     if (auto pos = ph->getPosition()) {
-      if (auto bpm = pos->getBpm()) ctx.bpm = *bpm;
-      if (auto ppq = pos->getPpqPosition()) ctx.ppq = *ppq;
+      if (auto bpm = pos->getBpm()) {
+        hostBpm.store(float(*bpm));
+        hostTempo = true;
+        if (!forceFree_) ctx.bpm = *bpm;
+      }
       if (auto ts = pos->getTimeSignature())
         if (ts->numerator > 0 && ts->denominator > 0) ctx.barQuarters = 4.0 * ts->numerator / ts->denominator;
-      ctx.playing = pos->getIsPlaying() && pos->getPpqPosition().hasValue();
+      if (!forceFree_) {
+        if (auto ppq = pos->getPpqPosition()) ctx.ppq = *ppq;
+        ctx.playing = pos->getIsPlaying() && pos->getPpqPosition().hasValue();
+      }
     }
   }
+  hostHasTempo.store(hostTempo);
+  activeBpm.store(float(ctx.bpm));
 
   auto mainIn = getBusBuffer(buffer, true, 0);
   auto mainOut = getBusBuffer(buffer, false, 0);

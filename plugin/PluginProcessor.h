@@ -40,6 +40,10 @@ class GrimoireProcessor : public juce::AudioProcessor {
 
   juce::AudioProcessorValueTreeState apvts;
   std::atomic<int> latencySamples { 0 };
+  // Tempo info for the UI (written by the audio thread).
+  std::atomic<float> activeBpm { 120.0f };   // tempo Sediment is actually using
+  std::atomic<float> hostBpm { 0.0f };       // last tempo the DAW reported
+  std::atomic<bool> hostHasTempo { false };  // does the DAW report a tempo?
 
  private:
   void pullParameters();
@@ -50,6 +54,7 @@ class GrimoireProcessor : public juce::AudioProcessor {
   std::vector<float> scL, scR;
   int maxBlock_ = 512;
   double freeBpm_ = 120.0;
+  bool forceFree_ = false;  // Sediment Tempo = "Free"
 
   // MIDI state
   int notesHeld_ = 0;

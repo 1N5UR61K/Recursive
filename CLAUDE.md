@@ -54,18 +54,11 @@ Default order: Magma → Erosion → Metamorph → Crystal → Sediment.
   `C:\Program Files\Common Files\VST3` (ask the owner to approve the admin prompt), then rescan.
 
 ## Open items / next steps
-1. **TOP PRIORITY: the window opens too small, in BOTH the VST3 and the Standalone** on the owner's Windows PC,
-   even after v0.5 changed the default to 1.5× the 1000×830 design (capped at 90% of screen height, in the
-   `GrimoireEditor` constructor, `plugin/PluginEditor.cpp`). Things to investigate:
-   - Is the 1.5× default actually applied? Log the size the editor ends up with. A saved `uiWidth` property in the
-     plugin state (or the standalone's saved settings) may override it, and so may host resizing. The fixed
-     aspect-ratio constrainer and the resize limits could also clamp it.
-   - Windows display scaling (DPI): check what `Desktop::getDisplays()` reports (userArea, scale) inside a DAW
-     vs. standalone, and whether the host applies its own scale factor to VST3s.
-   - **Fix:** base the first-open size on the screen (e.g. about 75–80% of the usable screen height, keeping the
-     aspect ratio) instead of a fixed multiplier. Also add a **UI size menu** (e.g. 75 / 100 / 125 / 150 / 200 %)
-     in the header, remembered with the project, so the owner can always choose. Verify with the headless test
-     app's screenshots, then ask the owner to confirm in both the standalone and their DAW.
+1. **Window size: fixed, awaiting owner confirmation in standalone + DAW.** Cause was `setResizeLimits()` clamping
+   the empty editor to the 60% minimum, and `resized()` saving that as `uiWidth`, which was then read back. Now the
+   size is chosen before the limits are set, stored as `uiScale` (percent; old `uiWidth` ignored), defaults to
+   "Auto" (~78% of usable screen height), and a "Size" menu sits in the header. Sediment also got a `sed_sync`
+   (Tempo: DAW / Free) parameter with a live tempo readout.
 2. The owner is testing v0.5 and will send feedback. Pay special attention to: filter resonance feel
    (Diode/Ladder), level balance between modules, clicks when reordering or toggling, and Sediment staying on the
    beat in their DAW.

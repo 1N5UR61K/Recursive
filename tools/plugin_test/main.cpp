@@ -39,6 +39,49 @@ int main() {
   auto o = proc2.getOrder();
   printf("restored order: %d %d %d %d %d\n", o[0], o[1], o[2], o[3], o[4]);
 
+  // --- Tempo sync: a fake DAW at 140 BPM.
+  struct FakeHost : juce::AudioPlayHead {
+    juce::Optional<PositionInfo> getPosition() const override {
+      PositionInfo p; p.setBpm(140.0); p.setPpqPosition(8.0); p.setIsPlaying(true);
+      p.setTimeSignature(TimeSignature { 4, 4 }); return p;
+    }
+  } host;
+  {
+    auto tpp = std::make_unique<GrimoireProcessor>();  // too big for the stack
+    auto& tp = *tpp;
+    tp.setPlayConfigDetails(2, 2, 44100.0, 512);
+    tp.prepareToPlay(44100.0, 512);
+    juce::AudioBuffer<float> b2(2, 512); b2.clear(); juce::MidiBuffer mm;
+    tp.processBlock(b2, mm);
+    printf("tempo, no DAW:     %.1f bpm (expect 120 = Free BPM)\n", tp.activeBpm.load());
+    tp.setPlayHead(&host);
+    tp.processBlock(b2, mm);
+    printf("tempo, DAW mode:   %.1f bpm (expect 140) host=%d\n", tp.activeBpm.load(), int(tp.hostHasTempo.load()));
+    tp.apvts.getParameter("sed_sync")->setValueNotifyingHost(1.0f);
+    tp.processBlock(b2, mm);
+    printf("tempo, Free mode:  %.1f bpm (expect 120)\n", tp.activeBpm.load());
+    tp.setPlayHead(nullptr);
+  }
+
+  // --- Window size.
+  if (auto* d = juce::Desktop::getInstance().getDisplays().getPrimaryDisplay())
+    printf("screen user area %dx%d, scale %.2f\n", d->userArea.getWidth(), d->userArea.getHeight(), d->scale);
+  {
+    std::unique_ptr<juce::AudioProcessorEditor> e1(proc.createEditor());
+    auto* ge = dynamic_cast<GrimoireEditor*>(e1.get());
+    printf("first open: %dx%d (%d%%, auto = %d%%)\n", e1->getWidth(), e1->getHeight(), ge->currentPercent(),
+           GrimoireEditor::autoPercent());
+    ge->applySizeChoice(125);
+    printf("after choosing 125%%: %dx%d\n", e1->getWidth(), e1->getHeight());
+  }
+  {
+    std::unique_ptr<juce::AudioProcessorEditor> e2(proc.createEditor());
+    printf("reopen (remembered): %dx%d\n", e2->getWidth(), e2->getHeight());
+    dynamic_cast<GrimoireEditor*>(e2.get())->applySizeChoice(0);
+    printf("after choosing Auto: %dx%d\n", e2->getWidth(), e2->getHeight());
+  }
+
+  proc.setPlayHead(&host);
   std::unique_ptr<juce::AudioProcessorEditor> ed(proc.createEditor());
   auto* se = &dynamic_cast<GrimoireEditor*>(ed.get())->getView();
   auto feed = [&](int blocks) {
@@ -69,5 +112,6 @@ int main() {
   }
   printf("snapshots written\n");
   ed.reset();
+  proc.setPlayHead(nullptr);
   return 0;
 }

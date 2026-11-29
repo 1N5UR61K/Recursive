@@ -70,6 +70,7 @@ class ModulePage : public juce::Component, private juce::Timer {
   std::vector<float> visualWeights;  // relative widths
   int shownModel = -1, shownStyle = -1;
   juce::String blurb;
+  juce::Label tempoInfo;  // Sediment: which tempo is in use
 };
 
 // The whole interface, laid out at a fixed design size (kWidth x kHeight).
@@ -85,6 +86,9 @@ class GrimoireView : public juce::Component,
 
   void select(int moduleId);
   void moveModule(int moduleId, int newPosition);
+  // UI size menu: called with a percentage (0 = Auto).
+  std::function<void(int)> onSizeChoice;
+  void showSize(int chosenPercent, int actualPercent);  // chosen 0 = Auto
 
  private:
   void timerCallback() override;
@@ -98,6 +102,7 @@ class GrimoireView : public juce::Component,
   juce::Slider inGain, outGain;
   juce::Label inLabel, outLabel, info;
   juce::TextButton resetOrder { "Default order" };
+  juce::ComboBox sizeBox;
   std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> aIn, aOut;
   std::array<int, mmfx::Chain::kSlots> shownOrder {};
   juce::Rectangle<int> stripArea, pageArea;
@@ -113,8 +118,12 @@ class GrimoireEditor : public juce::AudioProcessorEditor {
   explicit GrimoireEditor(GrimoireProcessor&);
   void resized() override;
   GrimoireView& getView() { return view; }
+  void applySizeChoice(int percent);  // 0 = Auto (fit the screen)
+  int currentPercent() const;
+  static int autoPercent();
  private:
   GrimoireProcessor& proc;
   GrimoireView view;
+  bool ready = false, choosing = false;
   JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(GrimoireEditor)
 };

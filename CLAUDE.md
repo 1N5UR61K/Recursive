@@ -16,8 +16,11 @@ Five modules in a reorderable chain (drag the cards or use `<` `>`), each with o
 |---|---|---|
 | Magma | Drive: Tube, Tape, Hard Clip, Wavefold (4x oversampled), Bitcrush, Decimate | `core/modules/drive.*` |
 | Erosion | Filter: MS-20, Polivoks, Ladder, Diode, Comb × LP/BP/HP/Notch, envelope follower (amount, threshold, release) | `core/modules/filter.*` |
-| Metamorph | Cross-modulation (Mutable Instruments Warps DSP, MIT), internal osc or sidechain carrier | `core/modules/warps_module.cpp` |
-| Crystal | Resonator (Mutable Instruments Rings DSP, MIT), MIDI-playable | `core/modules/rings_module.cpp` |
+| Metamorph | Cross-modulation (Mutable Instruments Warps DSP, MIT), internal osc or sidechain carrier. Mode: Cross-mod / Synth (our own osc whose volume follows the input) / both | `core/modules/warps_module.cpp` |
+| Crystal | Resonator (Mutable Instruments Rings DSP, MIT), played by MIDI, audio hits, or both | `core/modules/rings_module.cpp` |
+
+Hybrid FX/synth: `core/common/trigger.h` has `OnsetTrigger` (hit detector: 5 ms power vs 60 ms average, tuned with
+`mmfx_render diag`) and `ScaleWalker` (Fixed / Scale Up / Scale Random notes). Planned: an instrument version.
 | Sediment | Tempo-synced glitch slicer: Stutter / Warp / Pusher styles | `core/modules/glitch.*` |
 
 Default order: Magma → Erosion → Metamorph → Crystal → Sediment.

@@ -13,6 +13,11 @@ juce::String noteName(float v) {
 }
 juce::String percent(float v) { return juce::String(juce::roundToInt(v * 100.0f)) + "%"; }
 juce::String db(float v) { return juce::String(v, 1) + " dB"; }
+// Must match mmfx::ScaleWalker::Scale.
+juce::StringArray scaleNames() {
+  return { "Major", "Minor", "Pentatonic Major", "Pentatonic Minor", "Dorian", "Phrygian",
+           "Harmonic Minor", "Chromatic", "Root + Fifth" };
+}
 }  // namespace
 
 juce::AudioProcessorValueTreeState::ParameterLayout params::createLayout() {
@@ -39,6 +44,13 @@ juce::AudioProcessorValueTreeState::ParameterLayout params::createLayout() {
   auto toggle = [&](const char* id, const char* name, bool def) {
     p.push_back(std::make_unique<APB>(juce::ParameterID { id, 1 }, name, def));
   };
+  auto msKnob = [&](const char* id, const char* name, float lo, float hi, float centre, float def) {
+    Range r(lo, hi, 0.1f);
+    r.setSkewForCentre(centre);
+    p.push_back(std::make_unique<APF>(juce::ParameterID { id, 1 }, name, r, def,
+        attr([](float v) { return juce::String(juce::roundToInt(v)) + " ms"; })));
+  };
+  auto holdMs = [&](const char* id, const char* name) { msKnob(id, name, 10.0f, 1000.0f, 120.0f, 60.0f); };
 
   // Global
   dbp("in_gain", "Input Gain", -24.0f, 24.0f, 0.0f);
@@ -92,6 +104,16 @@ juce::AudioProcessorValueTreeState::ParameterLayout params::createLayout() {
   pct("wrp_level", "Metamorph Input Level", 0.6f);
   pct("wrp_sclevel", "Metamorph Sidechain Level", 0.6f);
   toggle("wrp_midi", "Metamorph MIDI Pitch", true);
+  choice("wrp_mode", "Metamorph Mode", { "Cross-mod", "Synth", "Cross-mod + Synth" }, 0);
+  msKnob("wrp_atk", "Metamorph Synth Attack", 0.5f, 500.0f, 20.0f, 5.0f);
+  msKnob("wrp_rel", "Metamorph Synth Release", 5.0f, 2000.0f, 200.0f, 150.0f);
+  choice("wrp_notes", "Metamorph Notes", { "Fixed", "Scale Up", "Scale Random" }, 0);
+  choice("wrp_scale", "Metamorph Scale", scaleNames(), 3);
+  p.push_back(std::make_unique<APF>(juce::ParameterID { "wrp_range", 1 }, "Metamorph Note Range",
+      Range(1.0f, 3.0f, 1.0f), 1.0f, attr([](float v) { return juce::String(juce::roundToInt(v)) + " oct"; })));
+  dbp("wrp_tthr", "Metamorph Threshold", -60.0f, 0.0f, -30.0f);
+  pct("wrp_tsens", "Metamorph Trigger Sensitivity", 0.5f);
+  holdMs("wrp_thold", "Metamorph Trigger Hold");
 
   // Crystal (resonator, Rings DSP)
   choice("rng_model", "Crystal Model", { "Modal", "Sympathetic Strings", "String", "FM Voice",
@@ -105,6 +127,14 @@ juce::AudioProcessorValueTreeState::ParameterLayout params::createLayout() {
   note("rng_pitch", "Crystal Pitch", 24.0f, 84.0f, 48.0f);
   pct("rng_in", "Crystal Input Gain", 0.5f);
   toggle("rng_midi", "Crystal MIDI Pitch", true);
+  choice("rng_trig", "Crystal Played By", { "MIDI", "Audio", "MIDI + Audio" }, 0);
+  choice("rng_notes", "Crystal Notes", { "Fixed", "Scale Up", "Scale Random" }, 0);
+  choice("rng_scale", "Crystal Scale", scaleNames(), 3);
+  p.push_back(std::make_unique<APF>(juce::ParameterID { "rng_range", 1 }, "Crystal Note Range",
+      Range(1.0f, 3.0f, 1.0f), 1.0f, attr([](float v) { return juce::String(juce::roundToInt(v)) + " oct"; })));
+  dbp("rng_tthr", "Crystal Trigger Threshold", -60.0f, 0.0f, -30.0f);
+  pct("rng_tsens", "Crystal Trigger Sensitivity", 0.5f);
+  holdMs("rng_thold", "Crystal Trigger Hold");
 
   // Sediment (glitch slicer)
   auto num = [&](const char* id, const char* name, float lo, float hi, float def, float step, const char* suffix) {
@@ -219,6 +249,15 @@ void GrimoireProcessor::pullParameters() {
   w.inputDrive = getF(s, "wrp_level");
   w.carrierDrive = getF(s, "wrp_sclevel");
   w.followMidi = getB(s, "wrp_midi");
+  w.mode = getI(s, "wrp_mode");
+  w.attackMs = getF(s, "wrp_atk");
+  w.releaseMs = getF(s, "wrp_rel");
+  w.noteMode = getI(s, "wrp_notes");
+  w.scale = getI(s, "wrp_scale");
+  w.octaves = getI(s, "wrp_range");
+  w.trigThresholdDb = getF(s, "wrp_tthr");
+  w.trigSensitivity = getF(s, "wrp_tsens");
+  w.trigHoldMs = getF(s, "wrp_thold");
 
   auto& r = chain.rings.params;
   r.model = getI(s, "rng_model");
@@ -232,6 +271,13 @@ void GrimoireProcessor::pullParameters() {
   r.pitch = getF(s, "rng_pitch");
   r.inputGain = getF(s, "rng_in");
   r.followMidi = getB(s, "rng_midi");
+  r.trigger = getI(s, "rng_trig");
+  r.noteMode = getI(s, "rng_notes");
+  r.scale = getI(s, "rng_scale");
+  r.octaves = getI(s, "rng_range");
+  r.trigThresholdDb = getF(s, "rng_tthr");
+  r.trigSensitivity = getF(s, "rng_tsens");
+  r.trigHoldMs = getF(s, "rng_thold");
 
   auto& g = chain.glitch.params;
   g.style = getI(s, "sed_style");

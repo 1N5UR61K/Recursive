@@ -5,6 +5,7 @@
 #include <memory>
 #include "module.h"
 #include "../common/rate_adapter.h"
+#include "../common/trigger.h"
 
 namespace mmfx {
 
@@ -20,7 +21,17 @@ class WarpsModule : public Module {
     bool followMidi = true;    // carrier pitch tracks incoming MIDI notes
     float inputDrive = 0.6f;   // 0..1 (level of the signal being modulated)
     float carrierDrive = 0.6f; // 0..1 (sidechain level when carrier = sidechain)
+    // Hybrid FX/synth: the oscillator as a voice whose volume follows the input.
+    int mode = MODE_CROSSMOD;
+    float attackMs = 5.0f, releaseMs = 150.0f;
+    int noteMode = ScaleWalker::FIXED;
+    int scale = ScaleWalker::PENTA_MINOR;
+    int octaves = 1;
+    float trigThresholdDb = -30.0f;  // also the level where the synth voice opens
+    float trigSensitivity = 0.5f;
+    float trigHoldMs = 60.0f;
   } params;
+  enum Mode { MODE_CROSSMOD = 0, MODE_SYNTH, MODE_BOTH };
 
   WarpsModule();
   ~WarpsModule() override;
@@ -29,10 +40,22 @@ class WarpsModule : public Module {
   int latency() const override { return latency_; }
   void process(float* l, float* r, int n, const ProcessContext& ctx) override;
 
+  OnsetTrigger detector;  // public so the UI can show hits
+
   struct Impl;
  private:
   std::unique_ptr<Impl> impl_;
   int latency_ = 0;
+  void renderSynth(const float* inL, const float* inR, float* outL, float* outR, int n, float root);
+  // Synth voice state.
+  double sr_ = 48000.0;
+  ScaleWalker walker_;
+  float heldNote_ = -1.0f;
+  double phase_ = 0.0;
+  float level_ = 0.0f;   // fast input level follower
+  float gain_ = 0.0f;    // voice volume (attack / release)
+  Smoother wX_, wS_;     // cross-mod / synth crossfade weights
+  StereoDelay synthDelay_;  // keeps the voice aligned with the cross-mod path
 };
 
 // ---------------------------------------------------------------- Rings ----
@@ -51,7 +74,16 @@ class RingsModule : public Module {
     float pitch = 48.0f;      // MIDI note (C3), used when not following MIDI
     bool followMidi = true;
     float inputGain = 0.5f;   // 0..1  (-24 .. +12 dB)
+    // Hybrid FX/synth: what strikes the resonator, and which notes it plays.
+    int trigger = TRIG_MIDI;
+    int noteMode = ScaleWalker::FIXED;
+    int scale = ScaleWalker::PENTA_MINOR;
+    int octaves = 1;              // 1..3 note range for scale modes
+    float trigThresholdDb = -30.0f;
+    float trigSensitivity = 0.5f; // 0..1
+    float trigHoldMs = 60.0f;
   } params;
+  enum Trigger { TRIG_MIDI = 0, TRIG_AUDIO, TRIG_BOTH };
 
   RingsModule();
   ~RingsModule() override;
@@ -60,10 +92,14 @@ class RingsModule : public Module {
   int latency() const override { return latency_; }
   void process(float* l, float* r, int n, const ProcessContext& ctx) override;
 
+  OnsetTrigger detector;  // public so the UI can show hits
+
   struct Impl;
  private:
   std::unique_ptr<Impl> impl_;
   int latency_ = 0;
+  ScaleWalker walker_;
+  float heldNote_ = -1.0f;  // note chosen by the last audio hit (-1 = none yet)
 };
 
 }  // namespace mmfx

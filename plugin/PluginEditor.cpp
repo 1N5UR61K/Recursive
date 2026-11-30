@@ -24,8 +24,8 @@ const char* blurb(int moduleId) {
   switch (moduleId) {
     case 0: return "DRIVE  -  Saturation and destruction. Tube and Tape are smooth and warm, the digital types are not.";
     case 1: return "FILTER  -  MS-20 (screams), Polivoks (gritty), Ladder (creamy 24 dB), Diode (rubbery, 303-ish) or Comb (pitched). Env Amount opens the filter when the input rises above the threshold.";
-    case 2: return "CROSS-MODULATION  -  Modulates your sound with an internal oscillator (play it via MIDI) or the sidechain. Algorithm: crossfade > fold > ring mod > XOR > compare > spectral > vocoder.";
-    case 3: return "RESONATOR  -  Whatever comes in rings like strings, bells or plates. Play it with MIDI, or set Exciter to Internal for a MIDI synth voice.";
+    case 2: return "CROSS-MODULATION / SYNTH  -  Cross-mod combines your sound with an oscillator or the sidechain (crossfade > fold > ring mod > XOR > compare > spectral > vocoder). Synth mode turns the oscillator into a voice played by your audio's loudness.";
+    case 3: return "RESONATOR  -  Whatever comes in rings like strings, bells or plates. Exciter = Internal makes it a synth voice: play it with MIDI, or set Played By = Audio and your beat plays it (Notes = Scale for melodies).";
     case 4: return "GLITCH SLICER  -  Chops the input into tempo-synced cuts: Stutter (repeats and end-of-phrase bursts), Warp (speeding/slowing rolls) or Pusher (drum'n'bass fills). Tempo: DAW follows your project, Free uses the Free BPM knob.";
     default: return "";
   }
@@ -279,12 +279,45 @@ ModulePage::ModulePage(GrimoireProcessor& p, int id) : proc(p), moduleId(id), bl
     addAndMakeVisible(tempoInfo);
   }
 
-  startTimerHz(10);
+  if (id == mmfx::MODULE_RINGS) detector = &chain.rings.detector;
+  if (id == mmfx::MODULE_WARPS) detector = &chain.warps.detector;
+  if (detector) lastHits = detector->hits.load();
+
+  startTimerHz(20);
   timerCallback();
 }
 
 void ModulePage::timerCallback() {
   auto& apv = proc.apvts;
+  auto val = [&apv](const char* id) { return juce::roundToInt(apv.getRawParameterValue(id)->load()); };
+  auto dim = [this](std::function<bool(const juce::String&)> active) {
+    for (auto& c : controls) {
+      float a = active(c->id) ? 1.0f : 0.3f;
+      if (c->slider) c->slider->setAlpha(a);
+      if (c->combo) c->combo->setAlpha(a);
+      if (c->label) c->label->setAlpha(a);
+    }
+  };
+  if (moduleId == mmfx::MODULE_RINGS) {
+    const int trig = val("rng_trig"), notes = val("rng_notes");
+    hitActive = trig != 0;
+    dim([&](const juce::String& id) {
+      if (id == "rng_notes") return trig != 0;
+      if (id == "rng_scale") return trig != 0 && notes != 0;
+      return params::crystalKnobActive(id, trig, notes);
+    });
+  }
+  if (moduleId == mmfx::MODULE_WARPS) {
+    const int mode = val("wrp_mode"), notes = val("wrp_notes"), carrier = val("wrp_carrier");
+    hitActive = mode != 0;
+    dim([&](const juce::String& id) { return params::metamorphActive(id, mode, notes, carrier); });
+  }
+  if (detector != nullptr) {
+    const int h = detector->hits.load();
+    if (h != lastHits) { lastHits = h; hitGlow = 1.0f; }
+    else hitGlow *= 0.7f;
+    repaint(hitLightArea());
+  }
   if (moduleId == mmfx::MODULE_FILTER) {
     int model = juce::roundToInt(apv.getRawParameterValue("flt_model")->load());
     if (model != shownModel) {
@@ -324,6 +357,18 @@ void ModulePage::paint(juce::Graphics& g) {
   g.fillRoundedRectangle(r.withWidth(5.0f).reduced(0.0f, 12.0f), 2.0f);
   g.setFont(juce::FontOptions(22.0f, juce::Font::bold));
   g.drawText(juce::String(Chain::moduleName(moduleId)).toUpperCase(), 22, 10, 200, 28, juce::Justification::left);
+  if (detector != nullptr) {  // HIT light: flashes on every detected audio hit
+    auto light = hitLightArea().toFloat();
+    auto col = accent(moduleId);
+    auto dot = light.removeFromLeft(14.0f).withSizeKeepingCentre(12.0f, 12.0f);
+    g.setColour(kPanel2.interpolatedWith(col.interpolatedWith(juce::Colours::white, 0.25f), hitGlow));
+    g.fillEllipse(dot);
+    g.setColour(col.withAlpha(0.6f));
+    g.drawEllipse(dot, 1.0f);
+    g.setColour(hitActive ? kText : kDim.withAlpha(0.5f));
+    g.setFont(juce::FontOptions(12.0f, juce::Font::bold));
+    g.drawText(hitActive ? "AUDIO HIT" : "AUDIO HIT (off)", light.withTrimmedLeft(6.0f), juce::Justification::centredLeft);
+  }
   g.setColour(kDim);
   g.setFont(juce::FontOptions(12.5f));
   g.drawFittedText(blurb, 22, 38, getWidth() - 44, 32, juce::Justification::topLeft, 2);
@@ -332,8 +377,12 @@ void ModulePage::paint(juce::Graphics& g) {
 void ModulePage::resized() {
   auto area = getLocalBounds().reduced(22, 0).withTrimmedTop(76).withTrimmedBottom(14);
 
-  // Visual strip.
-  auto strip = area.removeFromTop(150);
+  int nChoices = 0;
+  for (auto& c : controls) if (c->kind == params::Ctl::Choice) ++nChoices;
+  const int choiceRows = nChoices > 4 ? 2 : 1;
+
+  // Visual strip (a bit shorter on busy pages).
+  auto strip = area.removeFromTop(choiceRows > 1 ? 118 : 150);
   area.removeFromTop(12);
   float totalW = 0.0f;
   for (float w : visualWeights) totalW += w;
@@ -345,14 +394,17 @@ void ModulePage::resized() {
     strip.removeFromLeft(gap);
   }
 
-  // Row 1: choice boxes.
+  // Choice boxes: up to 4 per row.
   auto row = area.removeFromTop(48);
+  int ci = 0;
   for (auto& c : controls) {
     if (c->kind != params::Ctl::Choice) continue;
+    if (ci == 4) { area.removeFromTop(4); row = area.removeFromTop(48); }
     auto cell = row.removeFromLeft(200).reduced(0, 0);
     row.removeFromLeft(14);
     c->label->setBounds(cell.removeFromTop(18));
     c->combo->setBounds(cell.removeFromTop(26));
+    ++ci;
   }
   if (moduleId == mmfx::MODULE_GLITCH) tempoInfo.setBounds(row.withTrimmedTop(18).withHeight(26));
   area.removeFromTop(8);

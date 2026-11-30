@@ -16,6 +16,7 @@ struct RingsEngine : BlockEngine {
   std::vector<uint16_t> reverb;
   RingsModule::Params p;
   bool pendingStrum = false;
+  bool audioTriggered = false;  // our hit detector strums, not the engine's own
   bool midiNote = false;    // pitch comes from MIDI
   float midiPitch = 48.0f;
   int model = -1, poly = -1;
@@ -57,7 +58,8 @@ struct RingsEngine : BlockEngine {
     } else {
       // Audio onsets (or note changes) trigger the resonator by themselves.
       // With the internal exciter only MIDI notes strike the resonator.
-      ps.internal_strum = !ps.internal_exciter;
+      // When "Played by" includes Audio, only our detector strikes.
+      ps.internal_strum = !ps.internal_exciter && !audioTriggered;
       ps.strum = false;
     }
 
@@ -83,19 +85,56 @@ void RingsModule::prepare(double sr, int maxBlock) {
   impl_->eng.init();
   impl_->ad.prepare(sr, kRingsRate, kRingsBlock, maxBlock);
   latency_ = measureAdapterLatency(sr, kRingsRate, kRingsBlock);
+  detector.prepare(sr);
+  walker_.reset();
+  heldNote_ = -1.0f;
 }
 
-void RingsModule::reset() { impl_->eng.init(); impl_->ad.reset(); }
+void RingsModule::reset() {
+  impl_->eng.init(); impl_->ad.reset();
+  detector.reset(); walker_.reset(); heldNote_ = -1.0f;
+}
 
 void RingsModule::process(float* l, float* r, int n, const ProcessContext& ctx) {
   RingsEngine& E = impl_->eng;
   E.p = params;
   E.p.polyphony = params.polyphony >= 4 ? 4 : (params.polyphony >= 2 ? 2 : 1);
   E.p.model = std::max(0, std::min(int(MODEL_COUNT) - 1, params.model));
-  E.midiNote = params.followMidi && ctx.midiActive;
-  E.midiPitch = ctx.note + (params.pitch - 48.0f);
-  if (params.followMidi && ctx.noteOn) E.pendingStrum = true;
-  impl_->ad.process(E, l, r, n);
+
+  const bool midiStrikes = params.trigger != TRIG_AUDIO;
+  const bool audioStrikes = params.trigger != TRIG_MIDI;
+  const bool useMidiPitch = params.followMidi && ctx.midiActive;
+  const float root = useMidiPitch ? ctx.note + (params.pitch - 48.0f) : params.pitch;
+
+  if (params.followMidi && ctx.noteOn && midiStrikes) { E.pendingStrum = true; heldNote_ = -1.0f; }
+  E.audioTriggered = audioStrikes;
+
+  if (!audioStrikes) {  // original behaviour
+    E.midiNote = useMidiPitch;
+    E.midiPitch = root;
+    impl_->ad.process(E, l, r, n);
+    return;
+  }
+
+  // Audio triggering: scan in short chunks so hits land within ~1 ms.
+  constexpr int kChunk = 32;
+  for (int off = 0; off < n; off += kChunk) {
+    const int len = std::min(kChunk, n - off);
+    float vel = 0.0f;
+    if (detector.process(l + off, r + off, len, params.trigThresholdDb, params.trigSensitivity,
+                         params.trigHoldMs, vel) >= 0) {
+      heldNote_ = walker_.next(params.noteMode, params.scale, root, params.octaves);
+      E.pendingStrum = true;
+    }
+    if (params.noteMode != ScaleWalker::FIXED && heldNote_ >= 0.0f) {
+      E.midiNote = true;
+      E.midiPitch = heldNote_;
+    } else {
+      E.midiNote = useMidiPitch;
+      E.midiPitch = root;
+    }
+    impl_->ad.process(E, l + off, r + off, len);
+  }
 }
 
 }  // namespace mmfx

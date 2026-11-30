@@ -58,7 +58,8 @@ static void makeInput(std::vector<float>& l, std::vector<float>& r, int sr, doub
 struct Result { float peak, rms; bool nan; double cpu; };
 
 static Result run(const char* name, int sr, int block, std::function<void(Chain&)> setup,
-                  std::function<void(ProcessContext&, double)> midi = nullptr, double seconds = 8.0) {
+                  std::function<void(ProcessContext&, double)> midi = nullptr, double seconds = 8.0,
+                  std::function<void(Chain&)> report = nullptr) {
   std::vector<float> l, r;
   makeInput(l, r, sr, seconds);
   Chain* chain = new Chain();
@@ -88,11 +89,39 @@ static Result run(const char* name, int sr, int block, std::function<void(Chain&
   writeWav(std::string("out_") + name + ".wav", l, r, sr);
   printf("%-28s latency %4d  peak %.3f  rms %6.1f dB  %s  cpu %.1f%%\n", name, chain->latency(),
          res.peak, res.rms, res.nan ? "NaN!" : "ok", res.cpu);
+  if (report) report(*chain);
   delete chain;
   return res;
 }
 
+// Diagnostic: largest "jump" the hit detector sees (in dB) near kicks, hats and
+// in between, with maximum sensitivity and no hold.
+static void diagTrigger(int sr) {
+  std::vector<float> l, r; makeInput(l, r, sr, 4.0);
+  OnsetTrigger t;
+  const double cfg[][3] = { {3, 20, 0}, {5, 60, 5}, {5, 100, 5}, {8, 100, 8}, {10, 150, 10}, {4, 150, 6} };
+  for (auto& c : cfg) {
+  t.prepare(sr, c[0], c[1], c[2]);
+  printf("short %.0f ms, look-back %.0f ms, skip %.0f ms\n", c[0], c[1], c[2]);
+  // Find the smallest rise (dB) that still fires, per region, by sweeping.
+  for (float rise : { 3.0f, 4.0f, 5.0f, 6.0f, 8.0f, 10.0f, 12.0f }) {
+    t.reset();
+    int kicks = 0, hats = 0, other = 0;
+    const float sens = (12.0f - rise) / 9.0f;
+    for (int o = 0; o < int(l.size()); o += 32) {
+      float v;
+      int h = t.process(&l[o], &r[o], std::min(32, int(l.size()) - o), -60.0f, sens, 40.0f, v);
+      if (h < 0) continue;
+      double ph = std::fmod(double(o + h) / sr, 0.5);
+      if (ph < 0.03) ++kicks; else if (ph > 0.25 && ph < 0.28) ++hats; else ++other;
+    }
+    printf("  rise %4.1f dB: kicks %2d/8  hats %2d/8  false %d\n", rise, kicks, hats, other);
+  }
+  }
+}
+
 int main(int argc, char** argv) {
+  if (argc > 1 && std::string(argv[1]) == "diag") { diagTrigger(48000); return 0; }
   int sr = argc > 1 ? atoi(argv[1]) : 48000;
   int block = argc > 2 ? atoi(argv[2]) : 256;
   printf("Sample rate %d, block %d\n", sr, block);
@@ -150,6 +179,79 @@ int main(int argc, char** argv) {
     c.setOrder({MODULE_GLITCH, MODULE_RINGS, MODULE_FILTER, MODULE_WARPS, MODULE_DRIVE});
     c.slot[MODULE_WARPS].mix = 0.3f; c.slot[MODULE_RINGS].mix = 0.6f;
   });
+
+  // Hybrid FX/synth: audio hits play Crystal. The input has 16 kicks + 16 hats in 8 s.
+  auto crystalHits = [](Chain& c) {
+    printf("    -> %d audio hits detected (input has 16 kicks + 16 hats)\n", c.rings.detector.hits.load());
+  };
+  run("24_crystal_audio_fixed", sr, block, [](Chain& c) {
+    c.slot[MODULE_RINGS].enabled = true; auto& p = c.rings.params;
+    p.exciter = 1; p.trigger = 1; p.model = 2; p.followMidi = false; p.pitch = 45;
+  }, nullptr, 8.0, crystalHits);
+  run("25_crystal_audio_scale_rnd", sr, block, [](Chain& c) {
+    c.slot[MODULE_RINGS].enabled = true; auto& p = c.rings.params;
+    p.exciter = 1; p.trigger = 1; p.model = 0; p.polyphony = 4; p.noteMode = 2; p.scale = 3; p.octaves = 2;
+    p.followMidi = false; p.pitch = 57;
+  }, nullptr, 8.0, crystalHits);
+  run("26_crystal_input_scale_up", sr, block, [](Chain& c) {
+    c.slot[MODULE_RINGS].enabled = true; auto& p = c.rings.params;
+    p.exciter = 0; p.trigger = 1; p.model = 1; p.noteMode = 1; p.scale = 1; p.followMidi = false;
+    p.trigThresholdDb = -20.0f; p.trigSensitivity = 0.3f;  // only the kicks
+  }, nullptr, 8.0, crystalHits);
+  run("27_crystal_midi_plus_audio", sr, block, [](Chain& c) {
+    c.slot[MODULE_RINGS].enabled = true; auto& p = c.rings.params;
+    p.exciter = 1; p.trigger = 2; p.noteMode = 1; p.polyphony = 2;
+  }, midiSeq, 8.0, crystalHits);
+
+  run("28_crystal_audio_sensitive", sr, block, [](Chain& c) {
+    c.slot[MODULE_RINGS].enabled = true; auto& p = c.rings.params;
+    p.exciter = 1; p.trigger = 1; p.noteMode = 1; p.trigSensitivity = 0.95f; p.trigThresholdDb = -40.0f;
+  }, nullptr, 8.0, crystalHits);
+
+  auto morphHits = [](Chain& c) {
+    printf("    -> %d audio hits detected\n", c.warps.detector.hits.load());
+  };
+  run("29_metamorph_synth_sub", sr, block, [](Chain& c) {
+    c.slot[MODULE_WARPS].enabled = true; auto& p = c.warps.params;
+    p.mode = WarpsModule::MODE_SYNTH; p.carrier = 0; p.followMidi = false; p.pitch = 33; p.timbre = 0.0f;
+    p.attackMs = 2.0f; p.releaseMs = 250.0f;
+  }, nullptr, 8.0, morphHits);
+  run("30_metamorph_synth_scale", sr, block, [](Chain& c) {
+    c.slot[MODULE_WARPS].enabled = true; auto& p = c.warps.params;
+    p.mode = WarpsModule::MODE_SYNTH; p.carrier = 2; p.followMidi = false; p.pitch = 45; p.timbre = 0.4f;
+    p.noteMode = 2; p.scale = 3; p.octaves = 2;
+  }, nullptr, 8.0, morphHits);
+  run("31_metamorph_both_midi", sr, block, [](Chain& c) {
+    c.slot[MODULE_WARPS].enabled = true; auto& p = c.warps.params;
+    p.mode = WarpsModule::MODE_BOTH; p.carrier = 1; p.algorithm = 0.35f; p.noteMode = 1;
+  }, midiSeq, 8.0, morphHits);
+  // Switching mode while playing must not click: the largest jump between
+  // neighbouring samples should stay in the same range as without switching.
+  {
+    // Smooth input (a soft sine) so any click would stand out.
+    std::vector<float> l(sr * 4), r;
+    for (size_t i = 0; i < l.size(); ++i) l[i] = 0.3f * float(std::sin(2 * M_PI * 110.0 * double(i) / sr));
+    r = l;
+    auto maxStep = [&](int fixedMode) {  // fixedMode < 0 = keep switching
+      std::vector<float> L = l, R = r;
+      Chain* c = new Chain(); for (auto& s : c->slot) s.enabled = false;
+      c->slot[MODULE_WARPS].enabled = true; auto& p = c->warps.params;
+      p.followMidi = false; p.pitch = 45; p.algorithm = 0.0f; p.timbre = 0.0f;  // crossfade: smooth
+      p.mode = fixedMode < 0 ? 0 : fixedMode;
+      c->prepare(sr, block);
+      ProcessContext ctx; float worst = 0, prev = 0;
+      for (int o = 0; o + block <= int(L.size()); o += block) {
+        if (fixedMode < 0) p.mode = (o / block / 20) % 3;  // change mode every 20 blocks
+        c->process(&L[o], &R[o], block, ctx);
+        for (int i = o; i < o + block; ++i) { worst = std::max(worst, std::fabs(L[i] - prev)); prev = L[i]; }
+      }
+      delete c; return worst;
+    };
+    const float steady = std::max(maxStep(0), std::max(maxStep(1), maxStep(2)));
+    const float sw = maxStep(-1);
+    printf("Metamorph mode-switch click check: max step %.4f steady, %.4f while switching  %s\n",
+           steady, sw, sw < steady * 1.5f + 0.005f ? "ok" : "CLICK!");
+  }
 
   // Latency alignment check: with mix = 0.5 on a linear setting, the dry and
   // wet paths must line up (no comb filtering) -> impulse stays one spike.

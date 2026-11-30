@@ -101,6 +101,12 @@ int main() {
   };
   ed->setVisible(true);
   ed->setSize(1300, 1079);  // resized window: everything should scale
+  // Show the new hybrid modes in the screenshots.
+  proc.apvts.getParameter("wrp_mode")->setValueNotifyingHost(0.5f);   // Synth
+  proc.apvts.getParameter("wrp_notes")->setValueNotifyingHost(1.0f);  // Scale Random
+  proc.apvts.getParameter("rng_exciter")->setValueNotifyingHost(1.0f);
+  proc.apvts.getParameter("rng_trig")->setValueNotifyingHost(0.5f);   // Audio
+  proc.apvts.getParameter("rng_notes")->setValueNotifyingHost(0.5f);  // Scale Up
   for (int m = 0; m < 5; ++m) {
     se->select(m);
     feed(160);

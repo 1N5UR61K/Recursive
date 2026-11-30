@@ -3,6 +3,7 @@
 #include <juce_audio_processors/juce_audio_processors.h>
 #include "PluginProcessor.h"
 #include "Visualizers.h"
+#include "common/trigger.h"
 
 class GrimoireView;
 
@@ -71,6 +72,12 @@ class ModulePage : public juce::Component, private juce::Timer {
   int shownModel = -1, shownStyle = -1;
   juce::String blurb;
   juce::Label tempoInfo;  // Sediment: which tempo is in use
+  // Audio-trigger light (Crystal, Metamorph).
+  mmfx::OnsetTrigger* detector = nullptr;
+  int lastHits = 0;
+  float hitGlow = 0.0f;
+  bool hitActive = false;
+  juce::Rectangle<int> hitLightArea() const { return { getWidth() - 160, 14, 140, 20 }; }
 };
 
 // The whole interface, laid out at a fixed design size (kWidth x kHeight).

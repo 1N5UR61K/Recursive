@@ -237,7 +237,7 @@ void CutView::draw(juce::Graphics& g, juce::Rectangle<float> a) {
       auto cell = juce::Rectangle<float>(phrase.getX() + u * w, phrase.getY(), std::max(1.0f, w - 1.0f), phrase.getHeight());
       g.setColour(u < done ? colour.withAlpha(active ? 0.8f : 0.3f) : kGrid);
       g.fillRect(cell);
-      if (u % sub == 0) { g.setColour(juce::Colours::white.withAlpha(0.5f)); g.fillRect(cell.withWidth(1.5f)); }
+      if (u % sub == 0) { g.setColour(colour.interpolatedWith(juce::Colours::white, 0.4f).withAlpha(0.45f)); g.fillRect(cell.withWidth(1.5f)); }
     }
   }
   a.removeFromTop(8.0f);
@@ -249,7 +249,9 @@ void CutView::draw(juce::Graphics& g, juce::Rectangle<float> a) {
     float w = cuts.getWidth() * disp.cutSize[i];
     float h = cuts.getHeight() * juce::jlimit(0.15f, 1.0f, disp.cutAmp[i]);
     auto r = juce::Rectangle<float>(x, cuts.getBottom() - h, std::max(1.0f, w - 1.5f), h);
-    g.setColour(i == cur && active ? juce::Colours::white : colour.withAlpha(i < cur ? 0.35f : 0.75f));
+    // Playing cut: a lighter, softer shade of the module colour (plain white flashed too hard).
+    g.setColour(i == cur && active ? colour.interpolatedWith(juce::Colours::white, 0.3f).withMultipliedSaturation(0.85f)
+                                   : colour.withAlpha(i < cur ? 0.35f : 0.75f));
     g.fillRect(r);
     x += w;
   }

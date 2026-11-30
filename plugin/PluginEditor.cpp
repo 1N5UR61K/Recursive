@@ -216,6 +216,11 @@ ModulePage::ModulePage(GrimoireProcessor& p, int id) : proc(p), moduleId(id), bl
       addAndMakeVisible(*c->toggle);
       c->aB = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(p.apvts, item.id, *c->toggle);
     }
+    const juce::String tip = params::tooltip(item.id);
+    if (c->slider) c->slider->setTooltip(tip);
+    if (c->combo) c->combo->setTooltip(tip);
+    if (c->toggle) c->toggle->setTooltip(tip);
+    if (c->label) c->label->setTooltip(tip);
     controls.push_back(std::move(c));
   }
   // Visual feedback.
@@ -405,6 +410,9 @@ GrimoireView::GrimoireView(GrimoireProcessor& p) : proc(p) {
   aOut = setupGain(outGain, outLabel, "out_gain", "OUT");
   inGain.setDoubleClickReturnValue(true, 0.0);
   outGain.setDoubleClickReturnValue(true, 0.0);
+  inGain.setTooltip(params::tooltip("in_gain"));
+  outGain.setTooltip(params::tooltip("out_gain"));
+  resetOrder.setTooltip("Put the modules back in the default order: Magma > Erosion > Metamorph > Crystal > Sediment.");
 
   info.setColour(juce::Label::textColourId, kDim);
   info.setJustificationType(juce::Justification::centred);

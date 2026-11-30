@@ -482,6 +482,17 @@ GrimoireView::GrimoireView(GrimoireProcessor& p) : proc(p) {
   };
   addAndMakeVisible(sizeBox);
 
+  // Input source + sample player.
+  if (auto* srcParam = dynamic_cast<juce::AudioParameterChoice*>(p.apvts.getParameter("in_src")))
+    sourceBox.addItemList(srcParam->choices, 1);
+  sourceBox.setTooltip(params::tooltip("in_src"));
+  aSource = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment>(p.apvts, "in_src", sourceBox);
+  addAndMakeVisible(sourceBox);
+  sampleButton.onClick = [this] { showSampleMenu(); };
+  addAndMakeVisible(sampleButton);
+  sampleError = p.lastSampleError;
+  updateSampleButton();
+
   setSize(kWidth, kHeight);
   select(selected);
   startTimerHz(30);
@@ -512,6 +523,89 @@ void GrimoireView::paint(juce::Graphics& g) {
     arrow.addArrow({ x0, y, x1, y }, 1.5f, 7.0f, 5.0f);
     g.fillPath(arrow);
   }
+
+  // Sample playback position under the sample button.
+  auto bar = sampleBarArea();
+  if (!shownSample.isEmpty()) {
+    g.setColour(kDim.withAlpha(0.35f));
+    g.fillRect(bar);
+    g.setColour(kText.withAlpha(0.75f));
+    g.fillRect(bar.withWidth(juce::jmax(1, juce::roundToInt(bar.getWidth() * shownSamplePos))));
+  }
+  if (dropHover) {
+    g.setColour(kText.withAlpha(0.8f));
+    g.drawRect(getLocalBounds().reduced(3), 3);
+    g.setFont(juce::FontOptions(14.0f, juce::Font::bold));
+    g.drawText("Drop to load as sample", sampleButton.getBounds().translated(0, -30).expanded(60, 0),
+               juce::Justification::centred);
+  }
+}
+
+juce::Rectangle<int> GrimoireView::sampleBarArea() const {
+  auto b = sampleButton.getBounds();
+  return { b.getX() + 2, b.getBottom() + 2, b.getWidth() - 4, 3 };
+}
+
+void GrimoireView::updateSampleButton() {
+  shownSample = proc.getSampleName();
+  juce::String text = shownSample.isEmpty() ? "Load sample..." : shownSample;
+  sampleButton.setButtonText(text);
+  juce::String tip = shownSample.isEmpty()
+      ? "Load an audio file (WAV, AIFF, FLAC, OGG, MP3) to use as the input. You can also drag a file onto the window."
+      : "Loaded: " + shownSample + ". Click to load another or remove it. Set the source menu to Sample to hear it.";
+  if (sampleError.isNotEmpty()) tip = sampleError + "\n" + tip;
+  sampleButton.setTooltip(tip);
+  sampleButton.setColour(juce::TextButton::textColourOffId, sampleError.isNotEmpty() ? juce::Colour(0xffff7a6a) : kText);
+  repaint();
+}
+
+void GrimoireView::loadSampleFile(const juce::File& f) {
+  juce::String err;
+  if (proc.loadSample(f, err)) {
+    sampleError = {};
+    // Picking a sample while on "Live Input" almost always means "play it".
+    if (auto* sp = proc.apvts.getParameter("in_src"))
+      if (juce::roundToInt(sp->convertFrom0to1(sp->getValue())) == 0)
+        sp->setValueNotifyingHost(sp->convertTo0to1(1.0f));
+  } else {
+    sampleError = err;
+  }
+  updateSampleButton();
+}
+
+void GrimoireView::showSampleMenu() {
+  auto openChooser = [this] {
+    chooser = std::make_unique<juce::FileChooser>("Load a sample", juce::File(), GrimoireProcessor::sampleFormats());
+    chooser->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+                         [this](const juce::FileChooser& fc) {
+                           auto f = fc.getResult();
+                           if (f.existsAsFile()) loadSampleFile(f);
+                         });
+  };
+  if (proc.getSampleName().isEmpty()) { openChooser(); return; }
+  juce::PopupMenu m;
+  m.addItem(1, "Load another sample...");
+  m.addItem(2, "Remove sample");
+  m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&sampleButton),
+                  [this, openChooser](int r) {
+                    if (r == 1) openChooser();
+                    if (r == 2) { proc.clearSample(); sampleError = {}; updateSampleButton(); }
+                  });
+}
+
+bool GrimoireView::isInterestedInFileDrag(const juce::StringArray& files) {
+  for (auto& f : files)
+    if (juce::File(f).hasFileExtension(GrimoireProcessor::sampleFormats().removeCharacters("*"))) return true;
+  return false;
+}
+
+void GrimoireView::filesDropped(const juce::StringArray& files, int, int) {
+  dropHover = false;
+  for (auto& f : files) {
+    juce::File file(f);
+    if (file.hasFileExtension(GrimoireProcessor::sampleFormats().removeCharacters("*"))) { loadSampleFile(file); break; }
+  }
+  repaint();
 }
 
 void GrimoireView::resized() {
@@ -529,6 +623,10 @@ void GrimoireView::resized() {
   footer.removeFromLeft(16);
   outLabel.setBounds(footer.removeFromLeft(40));
   outGain.setBounds(footer.removeFromLeft(130));
+  footer.removeFromLeft(18);
+  sourceBox.setBounds(footer.removeFromLeft(168).reduced(0, 4));
+  footer.removeFromLeft(8);
+  sampleButton.setBounds(footer.removeFromLeft(190).reduced(0, 4));
   resetOrder.setBounds(footer.removeFromRight(130).reduced(0, 4));
   info.setBounds(footer);
   layoutCards();
@@ -589,7 +687,14 @@ void GrimoireView::timerCallback() {
   }
   if (proc.getOrder() != shownOrder) layoutCards();  // e.g. state restored by the host
   float ms = 1000.0f * float(proc.latencySamples.load()) / float(std::max(1.0, proc.getSampleRate()));
-  info.setText("latency " + juce::String(ms, 1) + " ms (compensated by your DAW)", juce::dontSendNotification);
+  info.setText("latency " + juce::String(ms, 1) + " ms", juce::dontSendNotification);
+  info.setTooltip("Grimoire's processing delay. Your DAW compensates for it automatically.");
+  if (proc.getSampleName() != shownSample) updateSampleButton();  // e.g. a project was loaded
+  const float sp = proc.samplePosition.load();
+  if (!shownSample.isEmpty() && std::abs(sp - shownSamplePos) > 0.001f) {
+    shownSamplePos = sp;
+    repaint(sampleBarArea());
+  }
 }
 
 // ---- Resizable window ------------------------------------------------------

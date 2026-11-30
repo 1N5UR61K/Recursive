@@ -45,9 +45,34 @@ class GrimoireProcessor : public juce::AudioProcessor {
   std::atomic<float> hostBpm { 0.0f };       // last tempo the DAW reported
   std::atomic<bool> hostHasTempo { false };  // does the DAW report a tempo?
 
+  // Sample player: a loaded audio file that can replace or join the live input
+  // (parameter "in_src"). Load/clear from the message thread only.
+  bool loadSample(const juce::File& file, juce::String& error);
+  void clearSample();
+  juce::String getSampleName() const;  // "" = none loaded
+  std::atomic<float> samplePosition { 0.0f };  // 0..1, for the UI
+  static juce::String sampleFormats();         // "*.wav;*.aif;..." for file choosers
+  juce::String lastSampleError;                // set when a project's sample can't be found
+
  private:
   void pullParameters();
   void loadOrderFromState();
+  void renderSample(float* outL, float* outR, int n, bool run);
+
+  struct LoadedSample {
+    juce::AudioBuffer<float> audio;
+    double rate = 44100.0;
+    juce::String path;
+  };
+  std::unique_ptr<LoadedSample> sampleOwned_, sampleRetired_;  // message thread keeps them alive
+  std::atomic<LoadedSample*> sample_ { nullptr };              // what the audio thread plays
+  juce::CriticalSection sampleLoadLock_;                       // message-thread side only
+  LoadedSample* playing_ = nullptr;  // audio thread: last sample seen
+  double playPos_ = 0.0, hostRate_ = 44100.0;
+  float runGain_ = 0.0f, liveW_ = 1.0f, smpW_ = 0.0f, scW_ = 0.0f;
+  bool wasPlaying_ = false;
+  int source_ = 0;
+  std::vector<float> smpL, smpR, sc2R;
 
   mmfx::Chain chain;
   std::array<std::atomic<int>, mmfx::Chain::kSlots> order_;

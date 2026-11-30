@@ -25,6 +25,10 @@ Hybrid FX/synth: `core/common/trigger.h` has `OnsetTrigger` (hit detector: 5 ms 
 
 Default order: Magma → Erosion → Metamorph → Crystal → Sediment.
 
+Input source (`in_src`, footer): Live Input / Sample / Live + Sample / Sample as Sidechain. The sample player lives in
+`PluginProcessor` (load on the message thread, atomic pointer swap, old buffer kept alive; loops, follows DAW
+play/stop, free-running in standalone). Only the file path is saved in the project (`samplePath`), not the audio.
+
 ## Rules that must not be broken
 - **Never show Mutable Instruments product names** (Warps, Rings, Beads…) in the UI or parameter names. Keep the
   MIT copyright notice in `third_party/mi/MI_LICENSE.txt` and the README credits.

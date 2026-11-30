@@ -2,6 +2,7 @@
 // save/restore, and renders the editor to PNG files for a visual check.
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_gui_basics/juce_gui_basics.h>
+#include <juce_audio_formats/juce_audio_formats.h>
 #include "../../plugin/PluginProcessor.h"
 #include "../../plugin/PluginEditor.h"
 
@@ -38,6 +39,77 @@ int main() {
   GrimoireProcessor proc2; proc2.setStateInformation(state.getData(), int(state.getSize()));
   auto o = proc2.getOrder();
   printf("restored order: %d %d %d %d %d\n", o[0], o[1], o[2], o[3], o[4]);
+
+  // --- Sample player: write a test WAV (48 kHz, plays in a 44.1 kHz session).
+  juce::File wav = juce::File::getCurrentWorkingDirectory().getChildFile("test_sample.wav");
+  {
+    wav.deleteFile();
+    juce::AudioBuffer<float> sb(2, 48000);
+    for (int i = 0; i < 48000; ++i) {
+      float t = i / 48000.0f;
+      float env = std::exp(-std::fmod(t, 0.25f) * 18.0f);  // 4 hits
+      float v = 0.5f * env * std::sin(2.0f * 3.14159f * 80.0f * t);
+      sb.setSample(0, i, v); sb.setSample(1, i, v);
+    }
+    juce::WavAudioFormat fmt;
+    std::unique_ptr<juce::AudioFormatWriter> w(fmt.createWriterFor(new juce::FileOutputStream(wav), 48000.0, 2, 24, {}, 0));
+    w->writeFromAudioSampleBuffer(sb, 0, sb.getNumSamples());
+  }
+  {
+    auto spp = std::make_unique<GrimoireProcessor>();
+    auto& sp = *spp;
+    sp.setPlayConfigDetails(2, 2, 44100.0, 512);
+    sp.prepareToPlay(44100.0, 512);
+    for (int m = 0; m < 5; ++m) sp.apvts.getParameter(juce::String(params::slotPrefix(m)) + "_on")->setValueNotifyingHost(0.0f);
+    juce::String err;
+    bool ok = sp.loadSample(wav, err);
+    printf("sample load: %s %s\n", ok ? "ok" : "FAILED", err.toRawUTF8());
+    juce::AudioBuffer<float> b2(2, 512); juce::MidiBuffer mm;
+    auto runBlocks = [&](int blocks, double& pk, double& step, bool& bad) {
+      float prev = 0.0f;
+      for (int b = 0; b < blocks; ++b) {
+        b2.clear();
+        sp.processBlock(b2, mm);
+        for (int i = 0; i < 512; ++i) {
+          float v = b2.getSample(0, i);
+          if (!std::isfinite(v)) bad = true;
+          pk = std::max(pk, (double)std::fabs(v));
+          step = std::max(step, (double)std::fabs(v - prev));
+          prev = v;
+        }
+      }
+    };
+    double pk = 0, st = 0; bool bad = false;
+    runBlocks(20, pk, st, bad);
+    printf("source Live, silent input: peak %.3f (expect 0)\n", pk);
+    sp.apvts.getParameter("in_src")->setValueNotifyingHost(sp.apvts.getParameter("in_src")->convertTo0to1(1.0f));
+    pk = 0; st = 0; runBlocks(200, pk, st, bad);
+    printf("source Sample: peak %.3f (expect ~0.5), max step %.4f, %s\n", pk, st, bad ? "NaN!" : "ok");
+    // Sidechain: Metamorph with sidechain carrier, fully wet.
+    sp.apvts.getParameter("wrp_on")->setValueNotifyingHost(1.0f);
+    sp.apvts.getParameter("wrp_mix")->setValueNotifyingHost(1.0f);
+    sp.apvts.getParameter("wrp_carrier")->setValueNotifyingHost(1.0f);  // Sidechain
+    sp.apvts.getParameter("in_src")->setValueNotifyingHost(1.0f);       // Sample as Sidechain
+    pk = 0; st = 0; runBlocks(200, pk, st, bad);
+    printf("sample as sidechain, silent input: peak %.3f, %s\n", pk, bad ? "NaN!" : "ok");
+    // DAW stopped: the sample should fade out and stay silent.
+    struct Stopped : juce::AudioPlayHead {
+      juce::Optional<PositionInfo> getPosition() const override { PositionInfo p; p.setIsPlaying(false); return p; }
+    } stopped;
+    for (int m = 0; m < 5; ++m) sp.apvts.getParameter(juce::String(params::slotPrefix(m)) + "_on")->setValueNotifyingHost(0.0f);
+    sp.apvts.getParameter("in_src")->setValueNotifyingHost(sp.apvts.getParameter("in_src")->convertTo0to1(1.0f));
+    sp.setPlayHead(&stopped);
+    pk = 0; st = 0; runBlocks(5, pk, st, bad);
+    pk = 0; runBlocks(20, pk, st, bad);
+    printf("DAW stopped: peak %.4f (expect 0)\n", pk);
+    sp.setPlayHead(nullptr);
+    // Project save / reload keeps the sample.
+    juce::MemoryBlock st2; sp.getStateInformation(st2);
+    auto rp = std::make_unique<GrimoireProcessor>();
+    rp->setStateInformation(st2.getData(), int(st2.getSize()));
+    printf("restored sample: '%s'\n", rp->getSampleName().toRawUTF8());
+  }
+  { juce::String e; proc.loadSample(wav, e); }  // so the screenshots show a loaded sample
 
   // --- Tempo sync: a fake DAW at 140 BPM.
   struct FakeHost : juce::AudioPlayHead {

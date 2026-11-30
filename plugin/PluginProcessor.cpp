@@ -1,5 +1,6 @@
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
+#include <juce_audio_formats/juce_audio_formats.h>
 
 using APF = juce::AudioParameterFloat;
 using APB = juce::AudioParameterBool;
@@ -55,6 +56,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout params::createLayout() {
   // Global
   dbp("in_gain", "Input Gain", -24.0f, 24.0f, 0.0f);
   dbp("out_gain", "Output Gain", -24.0f, 24.0f, 0.0f);
+  choice("in_src", "Input Source", { "Live Input", "Sample", "Live + Sample", "Sample as Sidechain" }, 0);
 
   // Slots: on/off + mix
   const bool defOn[] = { true, true, false, false, true };
@@ -199,6 +201,10 @@ void GrimoireProcessor::prepareToPlay(double sampleRate, int samplesPerBlock) {
   chain.prepare(sampleRate, maxBlock_);
   scL.assign(maxBlock_, 0.0f);
   scR.assign(maxBlock_, 0.0f);
+  smpL.assign(maxBlock_, 0.0f);
+  smpR.assign(maxBlock_, 0.0f);
+  sc2R.assign(maxBlock_, 0.0f);
+  hostRate_ = sampleRate > 0 ? sampleRate : 44100.0;
   latencySamples = chain.latency();
   setLatencySamples(chain.latency());
   notesHeld_ = 0;
@@ -219,6 +225,7 @@ void GrimoireProcessor::pullParameters() {
   auto& s = apvts;
   chain.inputGainDb = getF(s, "in_gain");
   chain.outputGainDb = getF(s, "out_gain");
+  source_ = getI(s, "in_src");
   for (int m = 0; m < Chain::kSlots; ++m) {
     juce::String pre = params::slotPrefix(m);
     chain.slot[m].enabled = s.getRawParameterValue(pre + "_on")->load() > 0.5f;
@@ -333,8 +340,10 @@ void GrimoireProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
   ctx.bpm = freeBpm_;
   ctx.playing = false;
   bool hostTempo = false;
+  bool sampleRun = true;  // no transport (e.g. standalone): the sample loops freely
   if (auto* ph = getPlayHead()) {
     if (auto pos = ph->getPosition()) {
+      sampleRun = pos->getIsPlaying();  // in a DAW: play with the transport
       if (auto bpm = pos->getBpm()) {
         hostBpm.store(float(*bpm));
         hostTempo = true;
@@ -373,6 +382,15 @@ void GrimoireProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
     }
   }
 
+  // Restart the sample when the DAW starts playing.
+  if (sampleRun && !wasPlaying_) playPos_ = 0.0;
+  wasPlaying_ = sampleRun;
+  const bool useSample = source_ != 0 || smpW_ > 1e-4f || scW_ > 1e-4f;
+  const float tLive = (source_ == 1) ? 0.0f : 1.0f;
+  const float tSmp = (source_ == 1 || source_ == 2) ? 1.0f : 0.0f;
+  const float tSc = (source_ == 3) ? 1.0f : 0.0f;
+  const float k = 1.0f - std::exp(-1.0f / (0.01f * float(hostRate_)));  // 10 ms crossfades
+
   for (int off = 0; off < n; off += maxBlock_) {
     const int len = std::min(maxBlock_, n - off);
     float* L = l + off;
@@ -383,14 +401,109 @@ void GrimoireProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
     c.ppq = ctx.ppq + double(off) / getSampleRate() * ctx.bpm / 60.0;
     if (sideL) {
       std::copy(sideL + off, sideL + off + len, scL.data());
+      std::copy(sideR + off, sideR + off + len, sc2R.data());
+    } else if (useSample) {
+      std::fill(scL.begin(), scL.begin() + len, 0.0f);
+      std::fill(sc2R.begin(), sc2R.begin() + len, 0.0f);
+    }
+    if (useSample) {
+      renderSample(smpL.data(), smpR.data(), len, sampleRun);
+      for (int i = 0; i < len; ++i) {
+        liveW_ += k * (tLive - liveW_);
+        smpW_ += k * (tSmp - smpW_);
+        scW_ += k * (tSc - scW_);
+        L[i] = L[i] * liveW_ + smpL[size_t(i)] * smpW_;
+        R[i] = R[i] * liveW_ + smpR[size_t(i)] * smpW_;
+        scL[size_t(i)] = scL[size_t(i)] * (1.0f - scW_) + smpL[size_t(i)] * scW_;
+        sc2R[size_t(i)] = sc2R[size_t(i)] * (1.0f - scW_) + smpR[size_t(i)] * scW_;
+      }
+    } else {
+      liveW_ = 1.0f;
+    }
+    if (sideL || scW_ > 1e-4f) {
       c.sideL = scL.data();
-      c.sideR = sideR + off;
+      c.sideR = sc2R.data();
     }
     chain.process(L, R, len, c);
     if (!r) for (int i = 0; i < len; ++i) L[i] = 0.5f * (L[i] + R[i]);
   }
 
   for (int ch = numCh; ch < buffer.getNumChannels(); ++ch) buffer.clear(ch, 0, n);
+}
+
+// ---- Sample player -----------------------------------------------------------
+
+// Audio thread. Loops the loaded sample (linear interpolation, so any file rate
+// plays at the right speed), with short fades at the loop point and when the
+// transport stops/starts so nothing clicks.
+void GrimoireProcessor::renderSample(float* outL, float* outR, int n, bool run) {
+  auto* s = sample_.load(std::memory_order_acquire);
+  if (s != playing_) { playing_ = s; playPos_ = 0.0; }
+  if (s == nullptr || s->audio.getNumSamples() < 2) {
+    std::fill(outL, outL + n, 0.0f);
+    std::fill(outR, outR + n, 0.0f);
+    samplePosition.store(0.0f);
+    return;
+  }
+  const int len = s->audio.getNumSamples();
+  const float* a = s->audio.getReadPointer(0);
+  const float* b = s->audio.getReadPointer(s->audio.getNumChannels() > 1 ? 1 : 0);
+  const double step = s->rate / hostRate_;
+  const double fade = std::max(1.0, std::min(0.003 * s->rate, len / 4.0));
+  const float k = 1.0f - std::exp(-1.0f / (0.005f * float(hostRate_)));
+  const float target = run ? 1.0f : 0.0f;
+  for (int i = 0; i < n; ++i) {
+    runGain_ += k * (target - runGain_);
+    if (!run && runGain_ < 1e-4f) { runGain_ = 0.0f; outL[i] = outR[i] = 0.0f; continue; }
+    const int i0 = int(playPos_);
+    const int i1 = (i0 + 1 < len) ? i0 + 1 : 0;
+    const float fr = float(playPos_ - i0);
+    const double edge = std::min(playPos_, double(len) - playPos_);
+    const float g = runGain_ * float(std::min(1.0, edge / fade));
+    outL[i] = (a[i0] + fr * (a[i1] - a[i0])) * g;
+    outR[i] = (b[i0] + fr * (b[i1] - b[i0])) * g;
+    playPos_ += step;
+    if (playPos_ >= double(len)) playPos_ -= double(len);
+  }
+  samplePosition.store(float(playPos_ / double(len)));
+}
+
+juce::String GrimoireProcessor::sampleFormats() { return "*.wav;*.aif;*.aiff;*.flac;*.ogg;*.mp3"; }
+
+bool GrimoireProcessor::loadSample(const juce::File& file, juce::String& error) {
+  juce::AudioFormatManager fm;
+  fm.registerBasicFormats();
+  std::unique_ptr<juce::AudioFormatReader> reader(fm.createReaderFor(file));
+  if (reader == nullptr) { error = "Can't read " + file.getFileName() + " (try WAV, AIFF or FLAC)."; return false; }
+  const double rate = reader->sampleRate > 0 ? reader->sampleRate : 44100.0;
+  const juce::int64 maxLen = juce::int64(rate * 600.0);  // 10 minutes is plenty
+  const int len = int(std::min<juce::int64>(reader->lengthInSamples, maxLen));
+  if (len < 16) { error = file.getFileName() + " is empty."; return false; }
+  auto s = std::make_unique<LoadedSample>();
+  const int ch = reader->numChannels > 1 ? 2 : 1;
+  s->audio.setSize(ch, len);
+  reader->read(&s->audio, 0, len, 0, true, ch > 1);
+  s->rate = rate;
+  s->path = file.getFullPathName();
+
+  const juce::ScopedLock sl(sampleLoadLock_);
+  sampleRetired_ = std::move(sampleOwned_);  // kept alive in case the audio thread still reads it
+  sampleOwned_ = std::move(s);
+  sample_.store(sampleOwned_.get(), std::memory_order_release);
+  apvts.state.setProperty("samplePath", file.getFullPathName(), nullptr);
+  return true;
+}
+
+void GrimoireProcessor::clearSample() {
+  const juce::ScopedLock sl(sampleLoadLock_);
+  sample_.store(nullptr, std::memory_order_release);
+  sampleRetired_ = std::move(sampleOwned_);
+  apvts.state.setProperty("samplePath", "", nullptr);
+}
+
+juce::String GrimoireProcessor::getSampleName() const {
+  auto* s = sample_.load();
+  return s ? juce::File(s->path).getFileName() : juce::String();
 }
 
 // -----------------------------------------------------------------------------
@@ -431,6 +544,17 @@ void GrimoireProcessor::setStateInformation(const void* data, int size) {
     if (xml->hasTagName(apvts.state.getType())) {
       apvts.replaceState(juce::ValueTree::fromXml(*xml));
       loadOrderFromState();
+      // Reload the sample this project used (the path is saved, not the audio).
+      const juce::String path = apvts.state.getProperty("samplePath").toString();
+      auto* cur = sample_.load();
+      if (path.isEmpty()) {
+        if (cur != nullptr) clearSample();
+      } else if (cur == nullptr || cur->path != path) {
+        juce::String err;
+        juce::File f(path);
+        if (f.existsAsFile()) loadSample(f, err);
+        lastSampleError = f.existsAsFile() ? err : "Sample not found: " + path;
+      }
     }
   }
 }

@@ -83,6 +83,7 @@ class ModulePage : public juce::Component, private juce::Timer {
 // The whole interface, laid out at a fixed design size (kWidth x kHeight).
 class GrimoireView : public juce::Component,
                    public juce::DragAndDropContainer,
+                   public juce::FileDragAndDropTarget,
                    private juce::Timer {
  public:
   static constexpr int kWidth = 1000, kHeight = 830;
@@ -97,9 +98,18 @@ class GrimoireView : public juce::Component,
   std::function<void(int)> onSizeChoice;
   void showSize(int chosenPercent, int actualPercent);  // chosen 0 = Auto
 
+  // Drop an audio file anywhere on the window to load it as the sample.
+  bool isInterestedInFileDrag(const juce::StringArray& files) override;
+  void filesDropped(const juce::StringArray& files, int, int) override;
+  void fileDragEnter(const juce::StringArray&, int, int) override { dropHover = true; repaint(); }
+  void fileDragExit(const juce::StringArray&) override { dropHover = false; repaint(); }
+  void loadSampleFile(const juce::File& f);  // also used by the test app
+
  private:
   void timerCallback() override;
   void layoutCards();
+  void showSampleMenu();
+  void updateSampleButton();
 
   GrimoireProcessor& proc;
   GrimoireLook look;
@@ -110,6 +120,14 @@ class GrimoireView : public juce::Component,
   juce::Label inLabel, outLabel, info;
   juce::TextButton resetOrder { "Default order" };
   juce::ComboBox sizeBox;
+  juce::ComboBox sourceBox;
+  juce::TextButton sampleButton;
+  std::unique_ptr<juce::FileChooser> chooser;
+  std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> aSource;
+  juce::String shownSample, sampleError;
+  float shownSamplePos = -1.0f;
+  bool dropHover = false;
+  juce::Rectangle<int> sampleBarArea() const;
   std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> aIn, aOut;
   std::array<int, mmfx::Chain::kSlots> shownOrder {};
   juce::Rectangle<int> stripArea, pageArea;

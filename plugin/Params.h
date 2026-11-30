@@ -101,6 +101,8 @@ inline const char* tooltip(const juce::String& id) {
   static const std::map<juce::String, const char*> tips = {
     { "in_gain", "Level going into the chain. Push it to hit the modules harder." },
     { "out_gain", "Final output level after all modules." },
+    { "in_src", "What goes into the chain: your live input, a loaded sample (loops; follows the DAW's "
+                "play/stop), both together, or the sample as the sidechain (for Metamorph's Sidechain carrier)." },
     // Magma
     { "drv_algo", "Kind of distortion. Tube and Tape are warm and smooth; Hard Clip, Wavefold, Bitcrush and Decimate are digital and harsh." },
     { "drv_drive", "How hard the signal is pushed into the distortion." },

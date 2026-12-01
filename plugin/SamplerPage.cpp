@@ -200,6 +200,267 @@ void SliceView::mouseUp(const juce::MouseEvent&) {
   repaint();
 }
 
+// ---- Rolling resampler strip --------------------------------------------------------
+
+namespace {
+juce::String mmss(double seconds) {
+  const int s = juce::roundToInt(std::floor(seconds));
+  return juce::String(s / 60) + ":" + juce::String(s % 60).paddedLeft('0', 2);
+}
+}  // namespace
+
+ResampleStrip::ResampleStrip(SamplerPage& p) : page(p) {
+  auto& apv = page.proc.apvts;
+  auto fill = [&apv](juce::ComboBox& b, const char* id) {
+    if (auto* prm = dynamic_cast<juce::AudioParameterChoice*>(apv.getParameter(id))) b.addItemList(prm->choices, 1);
+    b.setTooltip(params::tooltip(id));
+  };
+  fill(lenBox, "rs_len");
+  fill(srcBox, "rs_src");
+  aLen = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment>(apv, "rs_len", lenBox);
+  aSrc = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment>(apv, "rs_src", srcBox);
+  for (juce::Component* c : { (juce::Component*)&recBtn, (juce::Component*)&saveBtn, (juce::Component*)&loadBtn,
+                              (juce::Component*)&lenBox, (juce::Component*)&srcBox })
+    addAndMakeVisible(*c);
+  recBtn.setClickingTogglesState(false);
+  recBtn.onClick = [this] { toggleRecord(); };
+  saveBtn.onClick = [this] { saveAs(); };
+  loadBtn.onClick = [this] { loadIntoSampler(); };
+  recBtn.setTooltip("Rolling resampler. ON: Recursive keeps recording the last stretch of audio (length menu), "
+                    "so you can grab something that already happened. OFF: the recording is kept and highlighted, "
+                    "ready to drag out, save or load into the sampler.");
+  saveBtn.setTooltip("Save the highlighted part of the recording as a WAV file.");
+  loadBtn.setTooltip("Load the highlighted part into the sampler (also saved in Documents\\Recursive\\Resamples).");
+  livePeaks.assign(mmfx::RetroRecorder::kBins, 0.0f);
+  startTimerHz(20);
+  timerCallback();
+}
+
+ResampleStrip::~ResampleStrip() = default;
+
+void ResampleStrip::toggleRecord() {
+  auto& proc = page.proc;
+  if (proc.isResampling()) {
+    proc.setResampling(false);
+    capFor = nullptr;  // rebuild the overview
+    double rate = 0;
+    if (auto* cap = proc.getCapture(rate)) { selA = 0; selB = cap->getNumSamples(); }
+  } else {
+    proc.setResampling(true);
+  }
+  timerCallback();
+  repaint();
+}
+
+void ResampleStrip::buildCapturePeaks() {
+  double rate = 0;
+  auto* cap = page.proc.getCapture(rate);
+  capFor = cap;
+  capLen = cap ? cap->getNumSamples() : 0;
+  capPeaks.clear();
+  if (!cap || capLen <= 0) return;
+  const int cols = 1200;
+  capPeaks.assign(cols, 0.0f);
+  const float* l = cap->getReadPointer(0);
+  const float* r = cap->getReadPointer(1);
+  for (int c = 0; c < cols; ++c) {
+    const int a = int(juce::int64(c) * capLen / cols), b = std::max(a + 1, int(juce::int64(c + 1) * capLen / cols));
+    float m = 0;
+    for (int i = a; i < std::min(b, capLen); ++i) m = std::max(m, std::max(std::abs(l[i]), std::abs(r[i])));
+    capPeaks[size_t(c)] = m;
+  }
+}
+
+void ResampleStrip::timerCallback() {
+  auto& proc = page.proc;
+  const bool rec = proc.isResampling();
+  // Length changed while recording: start a fresh buffer of the new length.
+  if (rec) {
+    const double sr = proc.getSampleRate() > 0 ? proc.getSampleRate() : 44100.0;
+    if (proc.getRecorder().capacity() != int(sr * proc.resampleSeconds())) proc.setResampling(true);
+  }
+  recBtn.setToggleState(rec, juce::dontSendNotification);
+  recBtn.setButtonText(rec ? "Stop + keep" : "Resample");
+  recBtn.setColour(juce::TextButton::textColourOffId, rec ? theme::warn : theme::text);
+  recBtn.setColour(juce::TextButton::textColourOnId, theme::warn.brighter(0.3f));
+  double rate = 0;
+  auto* cap = proc.getCapture(rate);
+  if (cap != capFor || (cap && cap->getNumSamples() != capLen)) {
+    buildCapturePeaks();
+    if (cap) { selA = juce::jlimit(0, capLen, selA); selB = juce::jlimit(selA, capLen, selB == 0 ? capLen : selB); }
+  }
+  const bool haveCap = !rec && cap && cap->getNumSamples() > 0 && selB - selA > 16;
+  saveBtn.setEnabled(haveCap);
+  loadBtn.setEnabled(haveCap);
+  if (rec) {
+    auto& r = proc.getRecorder();
+    liveValid = r.peaks(livePeaks.data());
+    const double sr = proc.getSampleRate() > 0 ? proc.getSampleRate() : 44100.0;
+    status = "REC   " + mmss(r.recorded() / sr) + " of " + mmss(r.capacity() / sr) +
+             "   -  keeps rolling; press Stop + keep to grab it";
+  } else if (cap && cap->getNumSamples() > 0) {
+    status = "captured " + mmss(cap->getNumSamples() / rate) + "   -  highlight " + mmss((selB - selA) / rate) +
+             "   -  drag the highlight out, onto the slices, or drag across to choose a part";
+  } else {
+    status = "Resampler off. Press Resample: it keeps the last " + lenBox.getText() + " of " +
+             (srcBox.getSelectedItemIndex() == 1 ? "the input." : "what Recursive plays.");
+  }
+  repaint(wave.expanded(2));
+}
+
+int ResampleStrip::frameAt(float x) const {
+  if (capLen <= 0 || wave.getWidth() <= 0) return 0;
+  const float f = juce::jlimit(0.0f, 1.0f, (x - float(wave.getX())) / float(wave.getWidth()));
+  return int(f * float(capLen));
+}
+
+float ResampleStrip::xOf(int frame) const {
+  if (capLen <= 0) return float(wave.getX());
+  return float(wave.getX()) + float(wave.getWidth()) * float(frame) / float(capLen);
+}
+
+bool ResampleStrip::overHighlight(float x) const { return x >= xOf(selA) && x <= xOf(selB) && selB > selA; }
+
+void ResampleStrip::paint(juce::Graphics& g) {
+  const bool rec = page.proc.isResampling();
+  g.setColour(theme::brass);
+  g.setFont(juce::FontOptions(11.5f, juce::Font::bold));
+  g.drawText("RECORDS", juce::Rectangle<int>(0, srcBox.getY(), 108, srcBox.getHeight()), juce::Justification::centredRight);
+  auto w = wave.toFloat();
+  g.setColour(theme::screen);
+  g.fillRoundedRectangle(w, 5.0f);
+  const float mid = w.getCentreY() + 6.0f, hh = w.getHeight() * 0.36f;
+  if (rec) {
+    const auto col = theme::warn;
+    const int n = int(livePeaks.size());
+    for (int i = 0; i < n; ++i) {
+      const float x0 = w.getX() + w.getWidth() * float(i) / float(n);
+      const float x1 = w.getX() + w.getWidth() * float(i + 1) / float(n);
+      const float v = std::min(1.0f, std::sqrt(livePeaks[size_t(i)])) * hh;
+      g.setColour(col.withAlpha(i >= n - liveValid ? 0.85f : 0.2f));
+      g.fillRect(juce::Rectangle<float>(x0, mid - v, std::max(1.0f, x1 - x0 - 0.3f), v * 2.0f + 1.0f));
+    }
+    // Pulsing record light.
+    const float pulse = 0.55f + 0.45f * std::sin(float(juce::Time::getMillisecondCounter()) * 0.006f);
+    g.setColour(col.withAlpha(pulse));
+    g.fillEllipse(w.getRight() - 16.0f, w.getY() + 5.0f, 9.0f, 9.0f);
+  } else if (!capPeaks.empty()) {
+    const auto acc = theme::accent(5);
+    const float hx0 = xOf(selA), hx1 = xOf(selB);
+    g.setColour(theme::brass.withAlpha(0.16f));
+    g.fillRect(juce::Rectangle<float>(hx0, w.getY() + 1.0f, std::max(1.0f, hx1 - hx0), w.getHeight() - 2.0f));
+    const int n = int(capPeaks.size());
+    for (int x = int(w.getX()); x < int(w.getRight()); ++x) {
+      const int c0 = int((float(x) - w.getX()) / w.getWidth() * n);
+      const int c1 = std::max(c0 + 1, int((float(x + 1) - w.getX()) / w.getWidth() * n));
+      float m = 0;
+      for (int c = c0; c < std::min(c1, n); ++c) m = std::max(m, capPeaks[size_t(c)]);
+      const float v = std::min(1.0f, std::sqrt(m)) * hh;
+      const bool in = float(x) >= hx0 && float(x) < hx1;
+      g.setColour(in ? acc : theme::phosphorDim);
+      g.drawVerticalLine(x, mid - v, mid + v + 1.0f);
+    }
+    g.setColour(theme::brass);
+    g.drawVerticalLine(int(hx0), w.getY() + 1.0f, w.getBottom() - 1.0f);
+    g.drawVerticalLine(int(hx1) - 1, w.getY() + 1.0f, w.getBottom() - 1.0f);
+  }
+  g.setColour(rec ? theme::warn : theme::dim);
+  g.setFont(juce::FontOptions(11.5f));
+  g.drawText(status, w.reduced(8.0f, 3.0f).removeFromTop(14.0f), juce::Justification::left, true);
+  g.setColour(rec ? theme::warn.withAlpha(0.7f) : theme::line);
+  g.drawRoundedRectangle(w.reduced(0.5f), 5.0f, 1.0f);
+}
+
+void ResampleStrip::resized() {
+  auto r = getLocalBounds();
+  auto left = r.removeFromLeft(220);
+  auto row1 = left.removeFromTop(26), row2 = left.withTrimmedTop(left.getHeight() - 26);
+  recBtn.setBounds(row1.removeFromLeft(112));
+  row1.removeFromLeft(6);
+  lenBox.setBounds(row1);
+  srcBox.setBounds(row2.withTrimmedLeft(118));
+  auto right = r.removeFromRight(118);
+  saveBtn.setBounds(right.removeFromTop(26));
+  loadBtn.setBounds(right.withTrimmedTop(right.getHeight() - 26));
+  wave = r.reduced(10, 0);
+}
+
+void ResampleStrip::mouseMove(const juce::MouseEvent& e) {
+  const bool inWave = wave.contains(e.getPosition());
+  const bool ready = !page.proc.isResampling() && capLen > 0;
+  setMouseCursor(inWave && ready ? (overHighlight(float(e.x)) ? juce::MouseCursor::DraggingHandCursor
+                                                               : juce::MouseCursor::IBeamCursor)
+                                 : juce::MouseCursor::NormalCursor);
+  setTooltip(inWave && ready ? "Drag across to highlight a part. Drag the highlight out of the window into your DAW, "
+                               "or onto the slices above to load it into the sampler. Double-click = highlight everything."
+                             : juce::String());
+}
+
+void ResampleStrip::mouseDown(const juce::MouseEvent& e) {
+  dragMode = 0;
+  exported = false;
+  if (page.proc.isResampling() || capLen <= 0 || !wave.contains(e.getPosition())) return;
+  if (overHighlight(float(e.x))) {
+    dragMode = 2;
+  } else {
+    dragMode = 1;
+    anchor = frameAt(float(e.x));
+    selA = selB = anchor;
+    repaint();
+  }
+}
+
+void ResampleStrip::mouseDrag(const juce::MouseEvent& e) {
+  if (dragMode == 1) {
+    const int f = frameAt(float(e.x));
+    selA = std::min(anchor, f);
+    selB = std::max(anchor, f);
+    timerCallback();
+  } else if (dragMode == 2 && !exported && e.getDistanceFromDragStart() > 6) {
+    if (auto* top = getTopLevelComponent()) {
+      const auto pt = e.getEventRelativeTo(top).getPosition();
+      if (!top->getLocalBounds().contains(pt)) {
+        exported = true;
+        auto file = page.proc.writeCapture(selA, selB);
+        if (file.existsAsFile())
+          juce::DragAndDropContainer::performExternalDragDropOfFiles({ file.getFullPathName() }, false, this);
+      }
+    }
+  }
+}
+
+void ResampleStrip::mouseUp(const juce::MouseEvent& e) {
+  if (dragMode == 1 && selB - selA < 64) { selA = 0; selB = capLen; }  // a click = everything
+  if (dragMode == 2 && !exported && e.getDistanceFromDragStart() > 6) {
+    auto& sv = page.sliceView();
+    const auto pt = e.getEventRelativeTo(&sv).getPosition();
+    if (sv.getLocalBounds().contains(pt)) loadIntoSampler();
+  }
+  dragMode = 0;
+  timerCallback();
+}
+
+void ResampleStrip::mouseDoubleClick(const juce::MouseEvent&) {
+  if (capLen > 0) { selA = 0; selB = capLen; timerCallback(); }
+}
+
+void ResampleStrip::loadIntoSampler() {
+  auto file = page.proc.writeCapture(selA, selB);
+  if (file.existsAsFile()) page.loadFile(file);
+}
+
+void ResampleStrip::saveAs() {
+  const auto start = GrimoireProcessor::resampleFolder();
+  start.createDirectory();
+  chooser = std::make_unique<juce::FileChooser>("Save the resample", start.getChildFile("Resample.wav"), "*.wav");
+  chooser->launchAsync(juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::warnAboutOverwriting,
+                       [this](const juce::FileChooser& fc) {
+                         auto f = fc.getResult();
+                         if (f == juce::File()) return;
+                         page.proc.writeCapture(selA, selB, f.withFileExtension(".wav"));
+                       });
+}
+
 // ---- Page ------------------------------------------------------------------------
 
 SamplerPage::Labeled* SamplerPage::combo(const char* id, const char* label) {
@@ -244,6 +505,7 @@ SamplerPage::Labeled* SamplerPage::knob(const char* id, const char* label) {
 
 SamplerPage::SamplerPage(GrimoireProcessor& p) : proc(p), view(*this) {
   addAndMakeVisible(view);
+  addAndMakeVisible(resampler);
   for (auto* b : { &loadBtn, &removeBtn, &sliceBtn, &shuffleBtn, &resetOrderBtn, &allBtn, &noneBtn, &reverseBtn,
                    &retrigBtn, &clearBtn, &randomBtn })
     addAndMakeVisible(*b);
@@ -526,8 +788,10 @@ void SamplerPage::resized() {
   loadBtn.setBounds(head.removeFromRight(140).reduced(0, 2));
   info.setBounds(r.removeFromTop(22).withTrimmedLeft(2));
   r.removeFromTop(4);
-  view.setBounds(r.removeFromTop(250));
-  r.removeFromTop(12);
+  view.setBounds(r.removeFromTop(196));
+  r.removeFromTop(10);
+  resampler.setBounds(r.removeFromTop(58));
+  r.removeFromTop(10);
 
   const int gap = 10;
   const int w = (r.getWidth() - 3 * gap) / 4;

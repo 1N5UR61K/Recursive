@@ -34,6 +34,48 @@ class SliceView : public juce::Component, public juce::SettableTooltipClient, pr
   float phase = 0.0f;
 };
 
+// The rolling resampler: Record button, length/source menus, a small live
+// overview of the buffer and, once stopped, the captured audio with a highlight
+// that can be dragged out of the window, dropped on the slice view, saved, or
+// loaded into the sampler.
+class ResampleStrip : public juce::Component, public juce::SettableTooltipClient, private juce::Timer {
+ public:
+  explicit ResampleStrip(SamplerPage& page);
+  ~ResampleStrip() override;
+  void paint(juce::Graphics&) override;
+  void resized() override;
+  void mouseDown(const juce::MouseEvent&) override;
+  void mouseDrag(const juce::MouseEvent&) override;
+  void mouseUp(const juce::MouseEvent&) override;
+  void mouseDoubleClick(const juce::MouseEvent&) override;
+  void mouseMove(const juce::MouseEvent&) override;
+
+ private:
+  void timerCallback() override;
+  void toggleRecord();
+  void loadIntoSampler();
+  void saveAs();
+  void buildCapturePeaks();
+  int frameAt(float x) const;
+  float xOf(int frame) const;
+  bool overHighlight(float x) const;
+  SamplerPage& page;
+  juce::TextButton recBtn { "Resample" }, saveBtn { "Save..." }, loadBtn { "To sampler" };
+  juce::ComboBox lenBox, srcBox;
+  std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> aLen, aSrc;
+  std::unique_ptr<juce::FileChooser> chooser;
+  juce::Rectangle<int> wave;
+  std::vector<float> livePeaks, capPeaks;
+  int liveValid = 0;
+  const void* capFor = nullptr;
+  int capLen = -1;
+  int selA = 0, selB = 0;      // highlighted frames
+  int dragMode = 0;            // 0 none, 1 selecting, 2 moving the highlight out
+  int anchor = 0;
+  bool exported = false;
+  juce::String status;
+};
+
 class SamplerPage : public juce::Component, private juce::Timer {
  public:
   explicit SamplerPage(GrimoireProcessor& p);
@@ -46,6 +88,7 @@ class SamplerPage : public juce::Component, private juce::Timer {
   void loadFile(const juce::File& f);
   // Positions the tools act on: the selection, or every slot when nothing is selected.
   std::vector<int> targets() const;
+  SliceView& sliceView() { return view; }
 
  private:
   void timerCallback() override;
@@ -67,6 +110,7 @@ class SamplerPage : public juce::Component, private juce::Timer {
   std::map<juce::String, Labeled*> byId;
 
   SliceView view;
+  ResampleStrip resampler { *this };
   juce::TextButton loadBtn { "Load sample..." }, removeBtn { "Remove" };
   juce::TextButton sliceBtn { "Slice" }, shuffleBtn { "Shuffle" }, resetOrderBtn { "Reset order" };
   juce::TextButton allBtn { "All" }, noneBtn { "None" };

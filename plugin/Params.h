@@ -170,7 +170,9 @@ inline const char* tooltip(const juce::String& id) {
     { "smp_evolve", "Generative: every time a slice plays it may get a new pitch from the scale (Chance and Range below). Nothing is stored; the loop keeps evolving." },
     { "smp_genamt", "Chance that a slice is repitched (by Randomize pitch or Evolve)." },
     { "smp_genrng", "How far (in semitones, up or down) the generative pitches can go." },
-    { "smp_scale", "Scale for the generative pitches (relative to the sample's own pitch)." },    // Sediment
+    { "smp_scale", "Scale for the generative pitches (relative to the sample's own pitch)." },
+    { "rs_len", "How much the resampler remembers: it always keeps the last 11 seconds .. 11 minutes. Changing it while recording starts a fresh recording." },
+    { "rs_src", "What the resampler records: Output = everything Recursive plays (all modules and the sampler), Input = what comes in, before any processing." },    // Sediment
     { "sed_style", "Stutter = repeats and end-of-phrase bursts. Warp = rolls that speed up or slow down. Pusher = drum'n'bass style fills." },
     { "sed_subdiv", "Grid of the cuts: how many slices per bar (16 = 16th notes)." },
     { "sed_sync", "DAW = follow your project's tempo. Free = use the Free BPM knob." },

@@ -27,7 +27,8 @@ const char* blurb(int moduleId) {
 // ---- Look and feel ---------------------------------------------------------
 
 GrimoireLook::GrimoireLook() {
-  setDefaultSansSerifTypefaceName("Bahnschrift");  // DIN-like, ships with Windows 10/11
+  // Default system sans font (Verdana on Windows): Bahnschrift rendered blank in
+  // the real window on the owner's PC.
   setColour(juce::ResizableWindow::backgroundColourId, kBg);
   setColour(juce::Label::textColourId, kText);
   setColour(juce::Slider::textBoxTextColourId, kText);
@@ -639,10 +640,7 @@ void GrimoireView::paint(juce::Graphics& g) {
   theme::sigil(g, { 42.0f, 27.0f }, 17.0f, theme::phosphor, 1.1f, 3);
   g.setColour(kText);
   g.setFont(juce::FontOptions(26.0f, juce::Font::plain).withKerningFactor(0.32f));
-  g.drawText("RECURSIVE", 70, 9, 320, 30, juce::Justification::left);
-  g.setColour(theme::brass.withAlpha(0.8f));
-  g.setFont(juce::FontOptions(10.5f).withKerningFactor(0.4f));
-  g.drawText("SOURCERY AUDIO", 72, 36, 200, 12, juce::Justification::left);
+  g.drawText("RECURSIVE", 70, 12, 320, 30, juce::Justification::left);
 
   g.setColour(kDim);
   g.setFont(juce::FontOptions(12.5f));
@@ -679,7 +677,7 @@ void GrimoireView::paint(juce::Graphics& g) {
     g.setColour(theme::phosphor.withAlpha(0.8f));
     g.drawRect(getLocalBounds().reduced(3), 2);
     g.setFont(juce::FontOptions(15.0f, juce::Font::bold));
-    g.drawText("Drop to load as sample", sampleButton.getBounds().translated(0, -30).expanded(60, 0),
+    g.drawText("Drop to load into the sampler", sampleButton.getBounds().translated(0, -30).expanded(60, 0),
                juce::Justification::centred);
   }
 }
@@ -718,6 +716,24 @@ void GrimoireView::filesDropped(const juce::StringArray& files, int, int) {
     juce::File file(f);
     if (file.hasFileExtension(GrimoireProcessor::sampleFormats().removeCharacters("*"))) { loadSampleFile(file); break; }
   }
+  repaint();
+}
+
+juce::File GrimoireView::audioFileFromText(const juce::String& text) {
+  for (auto line : juce::StringArray::fromLines(text)) {
+    line = line.trim().unquoted();
+    if (line.startsWithIgnoreCase("file:")) line = juce::URL(line).getLocalFile().getFullPathName();
+    if (!juce::File::isAbsolutePath(line)) continue;
+    juce::File f(line);
+    if (f.existsAsFile() && f.hasFileExtension(GrimoireProcessor::sampleFormats().removeCharacters("*"))) return f;
+  }
+  return {};
+}
+
+void GrimoireView::textDropped(const juce::String& text, int, int) {
+  dropHover = false;
+  auto f = audioFileFromText(text);
+  if (f.existsAsFile()) loadSampleFile(f);
   repaint();
 }
 
@@ -871,7 +887,19 @@ void GrimoireEditor::applySizeChoice(int pct) {
   view.showSize(isAuto ? 0 : currentPercent(), currentPercent());
 }
 
+// JUCE 8 paints Windows windows with Direct2D by default. With our look (text on
+// semi-transparent panels inside a scaled view) that dropped most text and turned
+// panels black on the owner's PC, so the window always uses the software painter:
+// exactly the renderer our test screenshots use.
+void GrimoireEditor::useSoftwareRenderer() {
+  if (auto* peer = getPeer()) {
+    const int idx = peer->getAvailableRenderingEngines().indexOf("Software Renderer");
+    if (idx >= 0 && peer->getCurrentRenderingEngine() != idx) peer->setCurrentRenderingEngine(idx);
+  }
+}
+
 void GrimoireEditor::resized() {
+  useSoftwareRenderer();
   const float s = float(getWidth()) / float(GrimoireView::kWidth);
   view.setTransform(juce::AffineTransform::scale(s));
   // Remember sizes the user drags to (not the ones we set while opening).

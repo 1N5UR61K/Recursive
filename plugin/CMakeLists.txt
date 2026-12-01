@@ -6,7 +6,7 @@ FetchContent_Declare(JUCE
 FetchContent_MakeAvailable(JUCE)
 
 juce_add_plugin(Recursive
-  COMPANY_NAME "Sourcery Audio"
+  COMPANY_NAME "Recursive"  # no brand name for now (shown as the vendor in DAWs)
   BUNDLE_ID com.sourcery-audio.grimoire
   PLUGIN_MANUFACTURER_CODE Srcy
   PLUGIN_CODE Grmr

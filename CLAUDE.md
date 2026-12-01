@@ -8,7 +8,9 @@
 
 ## What this is
 **Recursive** (formerly "Grimoire", before that "Strata FX"; renamed to avoid clashes with other products): a
-multi-module effects plugin (VST3 + Standalone, later AU and Linux) by "Sourcery Audio". It will later become the FX
+multi-module effects plugin (VST3 + Standalone, later AU and Linux). **No company/brand name anywhere** for now
+("Sourcery Audio" was dropped: clashes with an existing audio brand; vendor shown in DAWs = "Recursive"; the hidden
+manufacturer code `Srcy` and bundle id stay so sessions still load). It will later become the FX
 section of **Sourcerer** (possible new name: "Sourceweaver"), the owner's 64×64 grid sample sequencer (a separate
 project). Version 0.6. The plugin code `Grmr` and bundle id were kept, so old DAW sessions still find it.
 Internal C++ class names still say `Grimoire*` (not visible to users; fine to leave).
@@ -43,6 +45,17 @@ knob `*_nvar` shapes the last five). Planned: an instrument version.
   the audio thread copies the latest at block start. Every edit goes through `editSlices`/`commitSliceEdit` (undo).
 - Slice edits are saved in the project (`SLICES` child of the state). Only the sample *path* is saved, not audio.
 - Drag a slice outside the window = `exportSlot()` renders it to a temp WAV and starts an OS file drag.
+- Drag audio INTO the window (files, or text paths / file:// links some DAWs send) = load it into the sampler.
+- **Rolling resampler** (`core/sampler/retro_recorder.h`, `ResampleStrip` in `SamplerPage.*`): while on, keeps the
+  last `rs_len` (11 s..11 min) of the output or input (`rs_src`) in a ring buffer allocated on the message thread
+  (up to ~250 MB). Stop = copy to `capture_`, free the ring. The highlight can be dragged out of the window, dropped
+  on the slice view (loads it), saved, or sent "To sampler" (written to Documents\Recursive\Resamples first).
+
+### Rendering (important)
+The editor forces JUCE's **software renderer** (`GrimoireEditor::useSoftwareRenderer`). JUCE 8's default Direct2D
+renderer dropped most text and blackened panels on the owner's PC (with the Bahnschrift font), while the test
+screenshots (software) looked fine. Font = JUCE default sans (Verdana on Windows). `RecursiveTest` checks the
+real window's renderer ("window renderer: Software Renderer").
 
 ### Undo / redo
 `GrimoireProcessor::undoManager`. Every knob/menu/button **gesture** from the UI becomes one step (parameter
@@ -50,7 +63,7 @@ listener `parameterGestureChanged`), plus module re-orders (`changeOrder`) and s
 recorded. Header buttons + Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z (keys only when the plugin window has focus).
 
 ### Look
-`plugin/Theme.h`: charcoal/concrete backdrop, aged brass, phosphor green glow, recursive sigil. Font: Bahnschrift.
+`plugin/Theme.h`: charcoal/concrete backdrop, aged brass, phosphor green glow, recursive sigil. Font: system default sans (see Rendering).
 Based on the owner's mood board (dark concrete, brass, phosphor CRT, occult geometry).
 
 ## Rules that must not be broken

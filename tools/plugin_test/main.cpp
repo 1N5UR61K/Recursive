@@ -219,14 +219,43 @@ int main() {
   for (int m = 0; m < 6; ++m) {
     se->select(m);
     if (auto* spg = dynamic_cast<SamplerPage*>(se->getPage())) { spg->selection = { 1, 2 }; spg->selectionChanged(); }
+    auto shot = [&](const juce::String& name) {
+      auto img = ed->createComponentSnapshot(ed->getLocalBounds(), true, 1.0f);
+      juce::File f(juce::File::getCurrentWorkingDirectory().getChildFile(name));
+      f.deleteFile();
+      juce::FileOutputStream os(f);
+      juce::PNGImageFormat().writeImageToStream(img, os);
+    };
+    if (m == 5) {  // rolling resampler: record, screenshot while recording, stop and keep
+      proc.apvts.getParameter("rs_len")->setValueNotifyingHost(0.0f);  // 11 s
+      proc.setResampling(true);
+      feed(400);
+      printf("resampler: recording %d of %d frames\n", proc.getRecorder().recorded(), proc.getRecorder().capacity());
+      shot("ui_5_rec.png");
+      feed(800);  // > 11 s: the buffer must wrap and keep only the last 11 s
+      proc.setResampling(false);
+      double cr = 0;
+      auto* cap = proc.getCapture(cr);
+      float pk = 0; bool nan = false;
+      for (int c = 0; c < 2 && cap; ++c)
+        for (int i = 0; i < cap->getNumSamples(); ++i) { float v = cap->getSample(c, i); nan |= !std::isfinite(v); pk = std::max(pk, std::abs(v)); }
+      printf("resampler: captured %d frames (%.2f s at %.0f Hz), peak %.3f, NaN %s\n", cap ? cap->getNumSamples() : 0,
+             cap ? cap->getNumSamples() / cr : 0.0, cr, pk, nan ? "YES" : "no");
+      auto wf = proc.writeCapture(1000, 1000 + 44100);
+      printf("resampler: wrote %s (%lld bytes)\n", wf.getFullPathName().toRawUTF8(), (long long)wf.getSize());
+      wf.deleteFile();
+    }
     feed(160);
-    auto img = ed->createComponentSnapshot(ed->getLocalBounds(), true, 1.0f);
-    juce::File f(juce::File::getCurrentWorkingDirectory().getChildFile("ui_" + juce::String(m) + ".png"));
-    f.deleteFile();
-    juce::FileOutputStream os(f);
-    juce::PNGImageFormat().writeImageToStream(img, os);
+    shot("ui_" + juce::String(m) + ".png");
   }
   printf("snapshots written\n");
+  // Real desktop window: must be painted by the software renderer (Direct2D lost text).
+  ed->addToDesktop(juce::ComponentPeer::windowHasTitleBar);
+  juce::MessageManager::getInstance()->runDispatchLoopUntil(200);
+  if (auto* peer = ed->getPeer())
+    printf("window renderer: %s\n", peer->getAvailableRenderingEngines()[peer->getCurrentRenderingEngine()].toRawUTF8());
+  ed->removeFromDesktop();
+  printf("text drop parse: %s\n", GrimoireView::audioFileFromText("file:///" + wav.getFullPathName().replaceCharacter('\\', '/')).existsAsFile() ? "ok" : "FAILED");
   ed.reset();
   proc.setPlayHead(nullptr);
   return 0;

@@ -92,6 +92,7 @@ class ModulePage : public juce::Component, private juce::Timer {
 class GrimoireView : public juce::Component,
                    public juce::DragAndDropContainer,
                    public juce::FileDragAndDropTarget,
+                   public juce::TextDragAndDropTarget,
                    private juce::Timer {
  public:
   static constexpr int kWidth = 1000, kHeight = 830;
@@ -111,6 +112,12 @@ class GrimoireView : public juce::Component,
   void filesDropped(const juce::StringArray& files, int, int) override;
   void fileDragEnter(const juce::StringArray&, int, int) override { dropHover = true; repaint(); }
   void fileDragExit(const juce::StringArray&) override { dropHover = false; repaint(); }
+  // Some hosts drag clips as text (a path or file:// link) instead of files.
+  bool isInterestedInTextDrag(const juce::String& text) override { return audioFileFromText(text).existsAsFile(); }
+  void textDropped(const juce::String& text, int, int) override;
+  void textDragEnter(const juce::String&, int, int) override { dropHover = true; repaint(); }
+  void textDragExit(const juce::String&) override { dropHover = false; repaint(); }
+  static juce::File audioFileFromText(const juce::String& text);
   void loadSampleFile(const juce::File& f);  // also used by the test app
   bool keyPressed(const juce::KeyPress&) override;  // Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z
   juce::Component* getPage() { return page.get(); }
@@ -158,7 +165,10 @@ class GrimoireEditor : public juce::AudioProcessorEditor {
   void applySizeChoice(int percent);  // 0 = Auto (fit the screen)
   int currentPercent() const;
   static int autoPercent();
+  void parentHierarchyChanged() override { useSoftwareRenderer(); }
+  void visibilityChanged() override { useSoftwareRenderer(); }
  private:
+  void useSoftwareRenderer();
   GrimoireProcessor& proc;
   GrimoireView view;
   bool ready = false, choosing = false;

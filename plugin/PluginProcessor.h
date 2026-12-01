@@ -4,6 +4,7 @@
 #include <juce_audio_processors/juce_audio_processors.h>
 #include "chain.h"
 #include "sampler/sample_player.h"
+#include "sampler/retro_recorder.h"
 #include "Params.h"
 
 class GrimoireProcessor : public juce::AudioProcessor, private juce::AudioProcessorParameter::Listener {
@@ -72,6 +73,19 @@ class GrimoireProcessor : public juce::AudioProcessor, private juce::AudioProces
   juce::File exportSlot(int position);            // renders a slot to a temp WAV (for drag & drop)
   mmfx::SamplePlayer& getPlayer() { return player_; }
 
+  // Rolling resampler (message thread). While on it keeps the last rs_len of the
+  // output (or input); turning it off keeps that audio as the "capture".
+  void setResampling(bool on);
+  bool isResampling() const { return recorder_.isArmed(); }
+  mmfx::RetroRecorder& getRecorder() { return recorder_; }
+  const juce::AudioBuffer<float>* getCapture(double& rate) const { rate = captureRate_; return capture_.getNumSamples() > 0 ? &capture_ : nullptr; }
+  void clearCapture() { capture_.setSize(2, 0); }
+  // Writes capture frames [start, end) to a WAV. No target = a new file in
+  // Documents/Recursive/Resamples. Returns the file ({} on failure).
+  juce::File writeCapture(int start, int end, juce::File target = {});
+  static juce::File resampleFolder();
+  int resampleSeconds() const;
+
  private:
   void pullParameters();
   void loadOrderFromState();
@@ -83,6 +97,10 @@ class GrimoireProcessor : public juce::AudioProcessor, private juce::AudioProces
   bool undoing_ = false;
 
   mmfx::SamplePlayer player_;
+  mmfx::RetroRecorder recorder_;
+  int rsSrc_ = 0;
+  juce::AudioBuffer<float> capture_ { 2, 0 };
+  double captureRate_ = 44100.0;
   std::unique_ptr<mmfx::SliceMapBox> mapBoxPtr_ = std::make_unique<mmfx::SliceMapBox>();
   mmfx::SliceMapBox& mapBox_ = *mapBoxPtr_;
   std::unique_ptr<mmfx::SliceMap> editMap_ = std::make_unique<mmfx::SliceMap>();

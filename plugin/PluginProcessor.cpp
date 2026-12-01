@@ -193,6 +193,9 @@ juce::AudioProcessorValueTreeState::ParameterLayout params::createLayout() {
   pct("smp_genamt", "Sampler Pitch Chance", 0.5f);
   num("smp_genrng", "Sampler Pitch Range", 1.0f, 24.0f, 12.0f, 1.0f, " st");
   choice("smp_scale", "Sampler Scale", scaleNames(), 3);
+  // Rolling resampler (keeps the last N seconds).
+  choice("rs_len", "Resample Length", { "11 s", "30 s", "1 min", "2 min", "5 min", "11 min" }, 2);
+  choice("rs_src", "Resample Source", { "Output", "Input" }, 0);
 
   return { p.begin(), p.end() };
 }
@@ -354,6 +357,7 @@ void GrimoireProcessor::pullParameters() {
   sp.evolveRange = getI(s, "smp_genrng");
   sp.scale = getI(s, "smp_scale");
   smpSync_ = getI(s, "smp_sync") == 0;
+  rsSrc_ = getI(s, "rs_src");
 
   chain.setOrder(getOrder());
 }
@@ -454,6 +458,7 @@ void GrimoireProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
     float* L = l + off;
     float* R = r ? r + off : nullptr;
     if (!R) { std::copy(L, L + len, scR.data()); R = scR.data(); }
+    if (rsSrc_ == 1) recorder_.write(L, R, len);  // resampler: the input, before anything
     mmfx::ProcessContext c = ctx;
     if (off > 0) c.noteOn = false;
     c.ppq = ctx.ppq + double(off) / getSampleRate() * ctx.bpm / 60.0;
@@ -485,6 +490,7 @@ void GrimoireProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
       c.sideR = sc2R.data();
     }
     chain.process(L, R, len, c);
+    if (rsSrc_ != 1) recorder_.write(L, R, len);  // resampler: what Recursive plays
     if (!r) for (int i = 0; i < len; ++i) L[i] = 0.5f * (L[i] + R[i]);
   }
 
@@ -695,6 +701,56 @@ juce::File GrimoireProcessor::exportSlot(int position) {
   return {};
 }
 
+// ---- Rolling resampler -------------------------------------------------------------
+
+int GrimoireProcessor::resampleSeconds() const {
+  static const int secs[] = { 11, 30, 60, 120, 300, 660 };
+  return secs[juce::jlimit(0, 5, juce::roundToInt(apvts.getRawParameterValue("rs_len")->load()))];
+}
+
+void GrimoireProcessor::setResampling(bool on) {
+  if (on) {
+    if (recorder_.isArmed()) recorder_.stop();
+    const double sr = getSampleRate() > 0 ? getSampleRate() : 44100.0;
+    recorder_.allocate(int(sr * resampleSeconds()));  // up to ~250 MB for 11 min at 48 kHz
+    captureRate_ = sr;
+    recorder_.start();
+    return;
+  }
+  if (!recorder_.isArmed()) return;
+  recorder_.stop();
+  const int n = recorder_.recorded();
+  capture_.setSize(2, n);
+  if (n > 0) recorder_.copyOut(capture_.getWritePointer(0), capture_.getWritePointer(1));
+  recorder_.allocate(0);  // give the memory back
+}
+
+juce::File GrimoireProcessor::resampleFolder() {
+  return juce::File::getSpecialLocation(juce::File::userDocumentsDirectory).getChildFile("Recursive").getChildFile("Resamples");
+}
+
+juce::File GrimoireProcessor::writeCapture(int start, int end, juce::File target) {
+  start = juce::jlimit(0, capture_.getNumSamples(), start);
+  end = juce::jlimit(start, capture_.getNumSamples(), end);
+  if (end - start < 16) return {};
+  if (target == juce::File()) {
+    auto dir = resampleFolder();
+    dir.createDirectory();
+    target = dir.getNonexistentChildFile("Resample " + juce::Time::getCurrentTime().formatted("%Y-%m-%d %H-%M-%S"), ".wav", false);
+  }
+  target.deleteFile();
+  juce::WavAudioFormat wav;
+  if (auto stream = std::make_unique<juce::FileOutputStream>(target); stream->openedOk()) {
+    std::unique_ptr<juce::AudioFormatWriter> w(wav.createWriterFor(stream.get(), captureRate_, 2, 24, {}, 0));
+    if (w) {
+      stream.release();
+      w->writeFromAudioSampleBuffer(capture_, start, end - start);
+      return target;
+    }
+  }
+  return {};
+}
+
 juce::String GrimoireProcessor::sampleFormats() { return "*.wav;*.aif;*.aiff;*.flac;*.ogg;*.mp3"; }
 
 bool GrimoireProcessor::loadSample(const juce::File& file, juce::String& error) {
@@ -703,7 +759,7 @@ bool GrimoireProcessor::loadSample(const juce::File& file, juce::String& error) 
   std::unique_ptr<juce::AudioFormatReader> reader(fm.createReaderFor(file));
   if (reader == nullptr) { error = "Can't read " + file.getFileName() + " (try WAV, AIFF or FLAC)."; return false; }
   const double rate = reader->sampleRate > 0 ? reader->sampleRate : 44100.0;
-  const juce::int64 maxLen = juce::int64(rate * 600.0);  // 10 minutes is plenty
+  const juce::int64 maxLen = juce::int64(rate * 720.0);  // 12 minutes (fits an 11-minute resample)
   const int len = int(std::min<juce::int64>(reader->lengthInSamples, maxLen));
   if (len < 16) { error = file.getFileName() + " is empty."; return false; }
   auto s = std::make_unique<LoadedSample>();

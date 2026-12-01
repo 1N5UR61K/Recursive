@@ -5,6 +5,7 @@
 #include <juce_audio_formats/juce_audio_formats.h>
 #include "../../plugin/PluginProcessor.h"
 #include "../../plugin/PluginEditor.h"
+#include "../../plugin/SamplerPage.h"
 
 int main() {
   juce::ScopedJuceInitialiser_GUI gui;
@@ -85,7 +86,7 @@ int main() {
     sp.apvts.getParameter("in_src")->setValueNotifyingHost(sp.apvts.getParameter("in_src")->convertTo0to1(1.0f));
     pk = 0; st = 0; runBlocks(200, pk, st, bad);
     printf("source Sample: peak %.3f (expect ~0.5), max step %.4f, %s\n", pk, st, bad ? "NaN!" : "ok");
-    // Sidechain: Metamorph with sidechain carrier, fully wet.
+    // Sidechain: Morphic with sidechain carrier, fully wet.
     sp.apvts.getParameter("wrp_on")->setValueNotifyingHost(1.0f);
     sp.apvts.getParameter("wrp_mix")->setValueNotifyingHost(1.0f);
     sp.apvts.getParameter("wrp_carrier")->setValueNotifyingHost(1.0f);  // Sidechain
@@ -94,7 +95,9 @@ int main() {
     printf("sample as sidechain, silent input: peak %.3f, %s\n", pk, bad ? "NaN!" : "ok");
     // DAW stopped: the sample should fade out and stay silent.
     struct Stopped : juce::AudioPlayHead {
-      juce::Optional<PositionInfo> getPosition() const override { PositionInfo p; p.setIsPlaying(false); return p; }
+      juce::Optional<PositionInfo> getPosition() const override {
+        PositionInfo p; p.setIsPlaying(false); p.setBpm(120.0); p.setPpqPosition(0.0); return p;
+      }
     } stopped;
     for (int m = 0; m < 5; ++m) sp.apvts.getParameter(juce::String(params::slotPrefix(m)) + "_on")->setValueNotifyingHost(0.0f);
     sp.apvts.getParameter("in_src")->setValueNotifyingHost(sp.apvts.getParameter("in_src")->convertTo0to1(1.0f));
@@ -103,13 +106,47 @@ int main() {
     pk = 0; runBlocks(20, pk, st, bad);
     printf("DAW stopped: peak %.4f (expect 0)\n", pk);
     sp.setPlayHead(nullptr);
-    // Project save / reload keeps the sample.
+    printf("slices after load: %d\n", sp.getSliceMap().count);
+
+    // --- Undo / redo.
+    auto* drv = sp.apvts.getParameter("drv_drive");
+    const float v0 = drv->getValue();
+    drv->beginChangeGesture(); drv->setValueNotifyingHost(0.9f); drv->endChangeGesture();
+    sp.undo();
+    printf("undo knob:   %.3f (expect %.3f)\n", drv->getValue(), v0);
+    sp.redo();
+    printf("redo knob:   %.3f (expect 0.900)\n", drv->getValue());
+    auto o0 = sp.getOrder();
+    sp.changeOrder({ 4, 3, 2, 1, 0 });
+    sp.undo();
+    printf("undo order:  %s\n", sp.getOrder() == o0 ? "ok" : "FAILED");
+    const int ord0 = sp.getSliceMap().order[0];
+    sp.editSlices("test", [](mmfx::SliceMap& m) { std::swap(m.order[0], m.order[1]); m.reverse[m.order[0]] = true; });
+    const int ord1 = sp.getSliceMap().order[0];
+    sp.undo();
+    printf("undo slices: order[0] %d -> %d -> %d (expect back to %d)\n", ord0, ord1, sp.getSliceMap().order[0], ord0);
+    for (int i = 0; i < 40; ++i) { drv->beginChangeGesture(); drv->setValueNotifyingHost(i / 40.0f); drv->endChangeGesture(); }
+    int steps = 0;
+    while (sp.undo()) ++steps;
+    printf("undo depth:  %d steps undone\n", steps);
+
+    // --- Drag-out export of a slice.
+    auto exported = sp.exportSlot(1);
+    printf("export slot 1: %s (%lld bytes)\n", exported.getFileName().toRawUTF8(), (long long)exported.getSize());
+
+    // Project save / reload keeps the sample and the slice edits.
+    sp.editSlices("rev", [](mmfx::SliceMap& m) { m.reverse[1] = true; m.pitch[2] = 5.0f; });
     juce::MemoryBlock st2; sp.getStateInformation(st2);
     auto rp = std::make_unique<GrimoireProcessor>();
     rp->setStateInformation(st2.getData(), int(st2.getSize()));
-    printf("restored sample: '%s'\n", rp->getSampleName().toRawUTF8());
+    printf("restored sample: '%s', %d slices, reverse[1]=%d pitch[2]=%.0f\n", rp->getSampleName().toRawUTF8(),
+           rp->getSliceMap().count, int(rp->getSliceMap().reverse[1]), rp->getSliceMap().pitch[2]);
   }
   { juce::String e; proc.loadSample(wav, e); }  // so the screenshots show a loaded sample
+  proc.editSlices("demo", [](mmfx::SliceMap& m) {
+    if (m.count > 3) { m.reverse[1] = true; m.pitch[2] = 7.0f; m.retrig[3] = 0.25f; std::swap(m.order[0], m.order[2]); }
+  });
+  proc.apvts.getParameter("in_src")->setValueNotifyingHost(proc.apvts.getParameter("in_src")->convertTo0to1(2.0f));
 
   // --- Tempo sync: a fake DAW at 140 BPM.
   struct FakeHost : juce::AudioPlayHead {
@@ -179,8 +216,9 @@ int main() {
   proc.apvts.getParameter("rng_exciter")->setValueNotifyingHost(1.0f);
   proc.apvts.getParameter("rng_trig")->setValueNotifyingHost(0.5f);   // Audio
   proc.apvts.getParameter("rng_notes")->setValueNotifyingHost(0.5f);  // Scale Up
-  for (int m = 0; m < 5; ++m) {
+  for (int m = 0; m < 6; ++m) {
     se->select(m);
+    if (auto* spg = dynamic_cast<SamplerPage*>(se->getPage())) { spg->selection = { 1, 2 }; spg->selectionChanged(); }
     feed(160);
     auto img = ed->createComponentSnapshot(ed->getLocalBounds(), true, 1.0f);
     juce::File f(juce::File::getCurrentWorkingDirectory().getChildFile("ui_" + juce::String(m) + ".png"));

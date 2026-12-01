@@ -14,10 +14,16 @@ juce::String noteName(float v) {
 }
 juce::String percent(float v) { return juce::String(juce::roundToInt(v * 100.0f)) + "%"; }
 juce::String db(float v) { return juce::String(v, 1) + " dB"; }
-// Must match mmfx::ScaleWalker::Scale.
+// From the core tables (append-only, so saved projects keep their choice).
 juce::StringArray scaleNames() {
-  return { "Major", "Minor", "Pentatonic Major", "Pentatonic Minor", "Dorian", "Phrygian",
-           "Harmonic Minor", "Chromatic", "Root + Fifth" };
+  juce::StringArray s;
+  for (int i = 0; i < mmfx::Scales::count(); ++i) s.add(mmfx::Scales::name(i));
+  return s;
+}
+juce::StringArray noteModeNames() {
+  juce::StringArray s;
+  for (int i = 0; i < mmfx::ScaleWalker::MODE_COUNT; ++i) s.add(mmfx::ScaleWalker::modeName(i));
+  return s;
 }
 }  // namespace
 
@@ -70,73 +76,75 @@ juce::AudioProcessorValueTreeState::ParameterLayout params::createLayout() {
                                       attr([](float v) { return percent(v); })));
   }
 
-  // Magma (drive)
-  choice("drv_algo", "Magma Type", { "Tube", "Tape", "Hard Clip", "Wavefold", "Bitcrush", "Decimate" }, 0);
-  dbp("drv_drive", "Magma Drive", 0.0f, 36.0f, 9.0f);
-  pct("drv_char", "Magma Character", 0.3f);
-  pct("drv_tone", "Magma Tone", 1.0f);
-  dbp("drv_out", "Magma Output", -24.0f, 12.0f, 0.0f);
+  // Erosion (drive)
+  choice("drv_algo", "Erosion Type", { "Tube", "Tape", "Hard Clip", "Wavefold", "Bitcrush", "Decimate" }, 0);
+  dbp("drv_drive", "Erosion Drive", 0.0f, 36.0f, 9.0f);
+  pct("drv_char", "Erosion Character", 0.3f);
+  pct("drv_tone", "Erosion Tone", 1.0f);
+  dbp("drv_out", "Erosion Output", -24.0f, 12.0f, 0.0f);
 
-  // Erosion (filter)
-  choice("flt_model", "Erosion Model", { "MS-20", "Polivoks", "Ladder", "Diode", "Comb" }, 0);
-  choice("flt_mode", "Erosion Mode", { "Low-pass", "Band-pass", "High-pass", "Notch" }, 0);
+  // Magma (filter)
+  choice("flt_model", "Magma Model", { "MS-20", "Polivoks", "Ladder", "Diode", "Comb" }, 0);
+  choice("flt_mode", "Magma Mode", { "Low-pass", "Band-pass", "High-pass", "Notch" }, 0);
   {
     Range r(20.0f, 20000.0f, 0.01f);
     r.setSkewForCentre(632.0f);
-    p.push_back(std::make_unique<APF>(juce::ParameterID { "flt_cutoff", 1 }, "Erosion Cutoff", r, 8000.0f,
+    p.push_back(std::make_unique<APF>(juce::ParameterID { "flt_cutoff", 1 }, "Magma Cutoff", r, 8000.0f,
         attr([](float v) { return v < 1000.0f ? juce::String(juce::roundToInt(v)) + " Hz"
                                               : juce::String(v / 1000.0f, 2) + " kHz"; })));
   }
-  pct("flt_res", "Erosion Resonance", 0.2f);
-  pct("flt_drive", "Erosion Drive", 0.2f);
-  pct("flt_env", "Erosion Env Amount", 0.0f, -1.0f, 1.0f);
-  dbp("flt_thresh", "Erosion Env Threshold", -60.0f, 0.0f, -40.0f);
+  pct("flt_res", "Magma Resonance", 0.2f);
+  pct("flt_drive", "Magma Drive", 0.2f);
+  pct("flt_env", "Magma Env Amount", 0.0f, -1.0f, 1.0f);
+  dbp("flt_thresh", "Magma Env Threshold", -60.0f, 0.0f, -40.0f);
   {
     Range r(5.0f, 1000.0f, 0.1f);
     r.setSkewForCentre(120.0f);
-    p.push_back(std::make_unique<APF>(juce::ParameterID { "flt_release", 1 }, "Erosion Env Release", r, 120.0f,
+    p.push_back(std::make_unique<APF>(juce::ParameterID { "flt_release", 1 }, "Magma Env Release", r, 120.0f,
         attr([](float v) { return juce::String(juce::roundToInt(v)) + " ms"; })));
   }
 
-  // Metamorph (cross-modulation, Warps DSP)
-  choice("wrp_carrier", "Metamorph Carrier", { "Sine", "Triangle", "Saw", "Sidechain" }, 0);
-  pct("wrp_algo", "Metamorph Algorithm", 0.3f);
-  pct("wrp_timbre", "Metamorph Timbre", 0.5f);
-  note("wrp_pitch", "Metamorph Pitch", 24.0f, 96.0f, 48.0f);
-  pct("wrp_level", "Metamorph Input Level", 0.6f);
-  pct("wrp_sclevel", "Metamorph Sidechain Level", 0.6f);
-  toggle("wrp_midi", "Metamorph MIDI Pitch", true);
-  choice("wrp_mode", "Metamorph Mode", { "Cross-mod", "Synth", "Cross-mod + Synth" }, 0);
-  msKnob("wrp_atk", "Metamorph Synth Attack", 0.5f, 500.0f, 20.0f, 5.0f);
-  msKnob("wrp_rel", "Metamorph Synth Release", 5.0f, 2000.0f, 200.0f, 150.0f);
-  choice("wrp_notes", "Metamorph Notes", { "Fixed", "Scale Up", "Scale Random" }, 0);
-  choice("wrp_scale", "Metamorph Scale", scaleNames(), 3);
-  p.push_back(std::make_unique<APF>(juce::ParameterID { "wrp_range", 1 }, "Metamorph Note Range",
+  // Morphic (cross-modulation, Warps DSP)
+  choice("wrp_carrier", "Morphic Carrier", { "Sine", "Triangle", "Saw", "Sidechain" }, 0);
+  pct("wrp_algo", "Morphic Algorithm", 0.3f);
+  pct("wrp_timbre", "Morphic Timbre", 0.5f);
+  note("wrp_pitch", "Morphic Pitch", 24.0f, 96.0f, 48.0f);
+  pct("wrp_level", "Morphic Input Level", 0.6f);
+  pct("wrp_sclevel", "Morphic Sidechain Level", 0.6f);
+  toggle("wrp_midi", "Morphic MIDI Pitch", true);
+  choice("wrp_mode", "Morphic Mode", { "Cross-mod", "Synth", "Cross-mod + Synth" }, 0);
+  msKnob("wrp_atk", "Morphic Synth Attack", 0.5f, 500.0f, 20.0f, 5.0f);
+  msKnob("wrp_rel", "Morphic Synth Release", 5.0f, 2000.0f, 200.0f, 150.0f);
+  choice("wrp_notes", "Morphic Notes", noteModeNames(), 0);
+  pct("wrp_nvar", "Morphic Pattern", 0.5f);
+  choice("wrp_scale", "Morphic Scale", scaleNames(), 3);
+  p.push_back(std::make_unique<APF>(juce::ParameterID { "wrp_range", 1 }, "Morphic Note Range",
       Range(1.0f, 3.0f, 1.0f), 1.0f, attr([](float v) { return juce::String(juce::roundToInt(v)) + " oct"; })));
-  dbp("wrp_tthr", "Metamorph Threshold", -60.0f, 0.0f, -30.0f);
-  pct("wrp_tsens", "Metamorph Trigger Sensitivity", 0.5f);
-  holdMs("wrp_thold", "Metamorph Trigger Hold");
+  dbp("wrp_tthr", "Morphic Threshold", -60.0f, 0.0f, -30.0f);
+  pct("wrp_tsens", "Morphic Trigger Sensitivity", 0.5f);
+  holdMs("wrp_thold", "Morphic Trigger Hold");
 
-  // Crystal (resonator, Rings DSP)
-  choice("rng_model", "Crystal Model", { "Modal", "Sympathetic Strings", "String", "FM Voice",
+  // Plangent (resonator, Rings DSP)
+  choice("rng_model", "Plangent Model", { "Modal", "Sympathetic Strings", "String", "FM Voice",
                                        "Sympathetic Quantized", "String + Reverb" }, 0);
-  choice("rng_poly", "Crystal Polyphony", { "1", "2", "4" }, 0);
-  choice("rng_exciter", "Crystal Exciter", { "Audio Input", "Internal (MIDI)" }, 0);
-  pct("rng_struct", "Crystal Structure", 0.4f);
-  pct("rng_bright", "Crystal Brightness", 0.5f);
-  pct("rng_damp", "Crystal Damping", 0.6f);
-  pct("rng_pos", "Crystal Position", 0.3f);
-  note("rng_pitch", "Crystal Pitch", 24.0f, 84.0f, 48.0f);
-  pct("rng_in", "Crystal Input Gain", 0.5f);
-  toggle("rng_midi", "Crystal MIDI Pitch", true);
-  choice("rng_trig", "Crystal Played By", { "MIDI", "Audio", "MIDI + Audio" }, 0);
-  choice("rng_notes", "Crystal Notes", { "Fixed", "Scale Up", "Scale Random" }, 0);
-  choice("rng_scale", "Crystal Scale", scaleNames(), 3);
-  p.push_back(std::make_unique<APF>(juce::ParameterID { "rng_range", 1 }, "Crystal Note Range",
+  choice("rng_poly", "Plangent Polyphony", { "1", "2", "4" }, 0);
+  choice("rng_exciter", "Plangent Exciter", { "Audio Input", "Internal (MIDI)" }, 0);
+  pct("rng_struct", "Plangent Structure", 0.4f);
+  pct("rng_bright", "Plangent Brightness", 0.5f);
+  pct("rng_damp", "Plangent Damping", 0.6f);
+  pct("rng_pos", "Plangent Position", 0.3f);
+  note("rng_pitch", "Plangent Pitch", 24.0f, 84.0f, 48.0f);
+  pct("rng_in", "Plangent Input Gain", 0.5f);
+  toggle("rng_midi", "Plangent MIDI Pitch", true);
+  choice("rng_trig", "Plangent Played By", { "MIDI", "Audio", "MIDI + Audio" }, 0);
+  choice("rng_notes", "Plangent Notes", noteModeNames(), 0);
+  pct("rng_nvar", "Plangent Pattern", 0.5f);
+  choice("rng_scale", "Plangent Scale", scaleNames(), 3);
+  p.push_back(std::make_unique<APF>(juce::ParameterID { "rng_range", 1 }, "Plangent Note Range",
       Range(1.0f, 3.0f, 1.0f), 1.0f, attr([](float v) { return juce::String(juce::roundToInt(v)) + " oct"; })));
-  dbp("rng_tthr", "Crystal Trigger Threshold", -60.0f, 0.0f, -30.0f);
-  pct("rng_tsens", "Crystal Trigger Sensitivity", 0.5f);
-  holdMs("rng_thold", "Crystal Trigger Hold");
+  dbp("rng_tthr", "Plangent Trigger Threshold", -60.0f, 0.0f, -30.0f);
+  pct("rng_tsens", "Plangent Trigger Sensitivity", 0.5f);
+  holdMs("rng_thold", "Plangent Trigger Hold");
 
   // Sediment (glitch slicer)
   auto num = [&](const char* id, const char* name, float lo, float hi, float def, float step, const char* suffix) {
@@ -166,6 +174,26 @@ juce::AudioProcessorValueTreeState::ParameterLayout params::createLayout() {
   num("sed_bpm", "Sediment Free BPM", 40.0f, 240.0f, 120.0f, 0.1f, " bpm");
   choice("sed_sync", "Sediment Tempo", { "DAW", "Free" }, 0);
 
+  // Sample player / slicer
+  {
+    juce::StringArray q;
+    for (int i = 0; i < mmfx::Quantize::kCount; ++i) q.add(mmfx::Quantize::name(i));
+    choice("smp_quant", "Sampler Quantize", q, 11);
+  }
+  choice("smp_sync", "Sampler Sync", { "DAW", "Free" }, 0);
+  choice("smp_len", "Sampler Loop Length", { "Auto", "1 beat", "2 beats", "1 bar", "2 bars", "4 bars", "8 bars",
+                                              "16 bars", "32 bars" }, 0);
+  choice("smp_algo", "Sampler Stretch", { "Off", "Tape", "Granular", "Elastic" }, 3);
+  pct("smp_density", "Sampler Density", 1.0f);
+  dbp("smp_level", "Sampler Level", -24.0f, 12.0f, 0.0f);
+  choice("smp_slmode", "Sampler Slice Mode", { "Hitpoints", "Grid" }, 0);
+  pct("smp_slsens", "Sampler Slice Sensitivity", 0.5f);
+  pct("smp_var", "Sampler Shuffle Variation", 0.5f);
+  toggle("smp_evolve", "Sampler Evolve Pitch", false);
+  pct("smp_genamt", "Sampler Pitch Chance", 0.5f);
+  num("smp_genrng", "Sampler Pitch Range", 1.0f, 24.0f, 12.0f, 1.0f, " st");
+  choice("smp_scale", "Sampler Scale", scaleNames(), 3);
+
   return { p.begin(), p.end() };
 }
 
@@ -180,6 +208,11 @@ GrimoireProcessor::GrimoireProcessor()
   auto def = Chain::defaultOrder();
   for (int i = 0; i < Chain::kSlots; ++i) order_[i].store(def[i]);
   apvts.state.setProperty("order", "0,1,2,3,4", nullptr);
+  for (auto* prm : getParameters()) prm->addListener(this);
+}
+
+GrimoireProcessor::~GrimoireProcessor() {
+  for (auto* prm : getParameters()) prm->removeListener(this);
 }
 
 bool GrimoireProcessor::isBusesLayoutSupported(const BusesLayout& layouts) const {
@@ -205,6 +238,7 @@ void GrimoireProcessor::prepareToPlay(double sampleRate, int samplesPerBlock) {
   smpR.assign(maxBlock_, 0.0f);
   sc2R.assign(maxBlock_, 0.0f);
   hostRate_ = sampleRate > 0 ? sampleRate : 44100.0;
+  player_.prepare(hostRate_);
   latencySamples = chain.latency();
   setLatencySamples(chain.latency());
   notesHeld_ = 0;
@@ -262,6 +296,7 @@ void GrimoireProcessor::pullParameters() {
   w.noteMode = getI(s, "wrp_notes");
   w.scale = getI(s, "wrp_scale");
   w.octaves = getI(s, "wrp_range");
+  w.variation = getF(s, "wrp_nvar");
   w.trigThresholdDb = getF(s, "wrp_tthr");
   w.trigSensitivity = getF(s, "wrp_tsens");
   w.trigHoldMs = getF(s, "wrp_thold");
@@ -282,6 +317,7 @@ void GrimoireProcessor::pullParameters() {
   r.noteMode = getI(s, "rng_notes");
   r.scale = getI(s, "rng_scale");
   r.octaves = getI(s, "rng_range");
+  r.variation = getF(s, "rng_nvar");
   r.trigThresholdDb = getF(s, "rng_tthr");
   r.trigSensitivity = getF(s, "rng_tsens");
   r.trigHoldMs = getF(s, "rng_thold");
@@ -306,6 +342,18 @@ void GrimoireProcessor::pullParameters() {
   g.comb = getF(s, "sed_comb");
   freeBpm_ = getF(s, "sed_bpm");
   forceFree_ = getI(s, "sed_sync") == 1;
+
+  auto& sp = player_.params;
+  static const double lens[] = { 0, 1, 2, 4, 8, 16, 32, 64, 128 };
+  sp.beats = lens[juce::jlimit(0, 8, getI(s, "smp_len"))];
+  sp.algo = getI(s, "smp_algo");
+  sp.density = getF(s, "smp_density");
+  sp.level = juce::Decibels::decibelsToGain(getF(s, "smp_level"));
+  sp.evolve = getB(s, "smp_evolve");
+  sp.evolveChance = getF(s, "smp_genamt");
+  sp.evolveRange = getI(s, "smp_genrng");
+  sp.scale = getI(s, "smp_scale");
+  smpSync_ = getI(s, "smp_sync") == 0;
 
   chain.setOrder(getOrder());
 }
@@ -340,10 +388,13 @@ void GrimoireProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
   ctx.bpm = freeBpm_;
   ctx.playing = false;
   bool hostTempo = false;
-  bool sampleRun = true;  // no transport (e.g. standalone): the sample loops freely
+  mmfx::SamplePlayer::Transport st;  // sample player: synced to the DAW when it can be
+  bool hostPpq = false;
   if (auto* ph = getPlayHead()) {
     if (auto pos = ph->getPosition()) {
-      sampleRun = pos->getIsPlaying();  // in a DAW: play with the transport
+      st.playing = pos->getIsPlaying();
+      if (auto ppq = pos->getPpqPosition()) { st.ppq = *ppq; hostPpq = true; }
+      if (auto bpm = pos->getBpm()) st.bpm = *bpm;
       if (auto bpm = pos->getBpm()) {
         hostBpm.store(float(*bpm));
         hostTempo = true;
@@ -368,7 +419,7 @@ void GrimoireProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
   float* r = numCh > 1 ? mainOut.getWritePointer(1) : nullptr;
   juce::ignoreUnused(mainIn);
 
-  // Optional sidechain (only used by Metamorph when its carrier is "Sidechain").
+  // Optional sidechain (only used by Morphic when its carrier is "Sidechain").
   const float* sideL = nullptr;
   const float* sideR = nullptr;
   if (getBusCount(true) > 1) {
@@ -382,9 +433,16 @@ void GrimoireProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
     }
   }
 
-  // Restart the sample when the DAW starts playing.
-  if (sampleRun && !wasPlaying_) playPos_ = 0.0;
-  wasPlaying_ = sampleRun;
+  // Sample player: DAW sync needs tempo + position; otherwise (standalone, or
+  // Sync = Free) it loops at the sample's own tempo.
+  st.synced = smpSync_ && hostTempo && hostPpq;
+  if (!st.synced) st.playing = true;
+  if (auto* s = sample_.load(std::memory_order_acquire); s != playing_) {
+    playing_ = s;
+    if (s) player_.setSample(s->audio.getReadPointer(0), s->audio.getReadPointer(s->audio.getNumChannels() > 1 ? 1 : 0),
+                             s->audio.getNumSamples(), s->rate, s);
+    else player_.setSample(nullptr, nullptr, 0, 44100.0, nullptr);
+  }
   const bool useSample = source_ != 0 || smpW_ > 1e-4f || scW_ > 1e-4f;
   const float tLive = (source_ == 1) ? 0.0f : 1.0f;
   const float tSmp = (source_ == 1 || source_ == 2) ? 1.0f : 0.0f;
@@ -407,7 +465,9 @@ void GrimoireProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
       std::fill(sc2R.begin(), sc2R.begin() + len, 0.0f);
     }
     if (useSample) {
-      renderSample(smpL.data(), smpR.data(), len, sampleRun);
+      mmfx::SamplePlayer::Transport tc = st;
+      tc.ppq = st.ppq + double(off) / hostRate_ * st.bpm / 60.0;
+      player_.process(smpL.data(), smpR.data(), len, tc, mapBox_);
       for (int i = 0; i < len; ++i) {
         liveW_ += k * (tLive - liveW_);
         smpW_ += k * (tSmp - smpW_);
@@ -431,41 +491,208 @@ void GrimoireProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
   for (int ch = numCh; ch < buffer.getNumChannels(); ++ch) buffer.clear(ch, 0, n);
 }
 
-// ---- Sample player -----------------------------------------------------------
+// ---- Undo / redo ----------------------------------------------------------------
+// Every knob/menu/button change made by hand (a "gesture") becomes one undo step,
+// as do module re-orders and every slice edit. DAW automation is not recorded.
 
-// Audio thread. Loops the loaded sample (linear interpolation, so any file rate
-// plays at the right speed), with short fades at the loop point and when the
-// transport stops/starts so nothing clicks.
-void GrimoireProcessor::renderSample(float* outL, float* outR, int n, bool run) {
-  auto* s = sample_.load(std::memory_order_acquire);
-  if (s != playing_) { playing_ = s; playPos_ = 0.0; }
-  if (s == nullptr || s->audio.getNumSamples() < 2) {
-    std::fill(outL, outL + n, 0.0f);
-    std::fill(outR, outR + n, 0.0f);
-    samplePosition.store(0.0f);
-    return;
-  }
+namespace {
+struct ParamAction : juce::UndoableAction {
+  ParamAction(juce::RangedAudioParameter& p, float from, float to) : prm(p), a(from), b(to) {}
+  bool perform() override { set(b); return true; }
+  bool undo() override { set(a); return true; }
+  void set(float v) { prm.beginChangeGesture(); prm.setValueNotifyingHost(v); prm.endChangeGesture(); }
+  int getSizeInUnits() override { return 1; }
+  juce::RangedAudioParameter& prm;
+  float a, b;
+};
+struct OrderAction : juce::UndoableAction {
+  using O = std::array<int, Chain::kSlots>;
+  OrderAction(GrimoireProcessor& p, O from, O to) : proc(p), a(from), b(to) {}
+  bool perform() override { proc.setOrder(b); return true; }
+  bool undo() override { proc.setOrder(a); return true; }
+  int getSizeInUnits() override { return 1; }
+  GrimoireProcessor& proc;
+  O a, b;
+};
+struct SliceAction : juce::UndoableAction {
+  SliceAction(GrimoireProcessor& p, const mmfx::SliceMap& from, const mmfx::SliceMap& to)
+      : proc(p), a(std::make_unique<mmfx::SliceMap>(from)), b(std::make_unique<mmfx::SliceMap>(to)) {}
+  bool perform() override { proc.setSliceMap(*b); return true; }
+  bool undo() override { proc.setSliceMap(*a); return true; }
+  int getSizeInUnits() override { return 20; }
+  GrimoireProcessor& proc;
+  std::unique_ptr<mmfx::SliceMap> a, b;
+};
+}  // namespace
+
+void GrimoireProcessor::parameterGestureChanged(int index, bool starting) {
+  if (!juce::MessageManager::existsAndIsCurrentThread() || undoing_) return;
+  auto* p = dynamic_cast<juce::RangedAudioParameter*>(getParameters()[index]);
+  if (p == nullptr) return;
+  if (starting) { gestureStart_[index] = p->getValue(); return; }
+  auto it = gestureStart_.find(index);
+  if (it == gestureStart_.end()) return;
+  const float from = it->second, to = p->getValue();
+  gestureStart_.erase(it);
+  if (std::abs(from - to) < 1e-6f) return;
+  undoManager.beginNewTransaction(p->getName(64));
+  undoManager.perform(new ParamAction(*p, from, to));
+}
+
+void GrimoireProcessor::changeOrder(const std::array<int, Chain::kSlots>& order) {
+  auto before = getOrder();
+  if (before == order) return;
+  undoManager.beginNewTransaction("Module order");
+  undoManager.perform(new OrderAction(*this, before, order));
+}
+
+bool GrimoireProcessor::undo() { const juce::ScopedValueSetter<bool> s(undoing_, true); return undoManager.undo(); }
+bool GrimoireProcessor::redo() { const juce::ScopedValueSetter<bool> s(undoing_, true); return undoManager.redo(); }
+
+// ---- Sample player: slices --------------------------------------------------------
+
+void GrimoireProcessor::setSliceMap(const mmfx::SliceMap& m) {
+  *editMap_ = m;
+  mapBox_.publish(*editMap_);
+  writeSlicesToState();
+}
+
+void GrimoireProcessor::previewSliceMap(const mmfx::SliceMap& m) { setSliceMap(m); }
+
+void GrimoireProcessor::commitSliceEdit(const mmfx::SliceMap& before, const mmfx::SliceMap& after,
+                                        const juce::String& name) {
+  undoManager.beginNewTransaction(name);
+  undoManager.perform(new SliceAction(*this, before, after));
+}
+
+void GrimoireProcessor::editSlices(const juce::String& name, const std::function<void(mmfx::SliceMap&)>& fn) {
+  auto before = std::make_unique<mmfx::SliceMap>(*editMap_);
+  auto after = std::make_unique<mmfx::SliceMap>(*editMap_);
+  fn(*after);
+  commitSliceEdit(*before, *after, name);
+}
+
+void GrimoireProcessor::reslice() {
+  auto* s = sampleOwned_.get();
+  if (s == nullptr) return;
   const int len = s->audio.getNumSamples();
-  const float* a = s->audio.getReadPointer(0);
-  const float* b = s->audio.getReadPointer(s->audio.getNumChannels() > 1 ? 1 : 0);
-  const double step = s->rate / hostRate_;
-  const double fade = std::max(1.0, std::min(0.003 * s->rate, len / 4.0));
-  const float k = 1.0f - std::exp(-1.0f / (0.005f * float(hostRate_)));
-  const float target = run ? 1.0f : 0.0f;
-  for (int i = 0; i < n; ++i) {
-    runGain_ += k * (target - runGain_);
-    if (!run && runGain_ < 1e-4f) { runGain_ = 0.0f; outL[i] = outR[i] = 0.0f; continue; }
-    const int i0 = int(playPos_);
-    const int i1 = (i0 + 1 < len) ? i0 + 1 : 0;
-    const float fr = float(playPos_ - i0);
-    const double edge = std::min(playPos_, double(len) - playPos_);
-    const float g = runGain_ * float(std::min(1.0, edge / fade));
-    outL[i] = (a[i0] + fr * (a[i1] - a[i0])) * g;
-    outR[i] = (b[i0] + fr * (b[i1] - b[i0])) * g;
-    playPos_ += step;
-    if (playPos_ >= double(len)) playPos_ -= double(len);
+  editSlices("Slice", [&](mmfx::SliceMap& m) {
+    if (getI(apvts, "smp_slmode") == 1)
+      mmfx::SamplePlayer::sliceGrid(len, currentBeats(), mmfx::Quantize::beats(getI(apvts, "smp_quant")), m);
+    else
+      mmfx::SamplePlayer::sliceHitpoints(s->audio.getReadPointer(0),
+                                         s->audio.getReadPointer(s->audio.getNumChannels() > 1 ? 1 : 0), len, s->rate,
+                                         getF(apvts, "smp_slsens"), m);
+    m.sampleId = s;
+  });
+}
+
+double GrimoireProcessor::currentBeats() const {
+  static const double lens[] = { 0, 1, 2, 4, 8, 16, 32, 64, 128 };
+  const int li = juce::jlimit(0, 8, juce::roundToInt(apvts.getRawParameterValue("smp_len")->load()));
+  if (lens[li] > 0) return lens[li];
+  auto* s = sampleOwned_.get();
+  return s ? mmfx::SamplePlayer::autoBeats(s->audio.getNumSamples(), s->rate) : 4.0;
+}
+
+const juce::AudioBuffer<float>* GrimoireProcessor::getSampleAudio(double& rate) const {
+  auto* s = sampleOwned_.get();
+  if (!s) return nullptr;
+  rate = s->rate;
+  return &s->audio;
+}
+
+void GrimoireProcessor::writeSlicesToState() {
+  auto tree = apvts.state.getOrCreateChildWithName("SLICES", nullptr);
+  const auto& m = *editMap_;
+  juce::StringArray st, ord, rev, pit, str, ret;
+  for (int i = 0; i < m.count; ++i) {
+    st.add(juce::String(m.start[i])); ord.add(juce::String(m.order[i])); rev.add(m.reverse[i] ? "1" : "0");
+    pit.add(juce::String(m.pitch[i], 2)); str.add(juce::String(m.stretch[i], 3)); ret.add(juce::String(m.retrig[i], 5));
   }
-  samplePosition.store(float(playPos_ / double(len)));
+  tree.setProperty("length", m.length, nullptr);
+  tree.setProperty("start", st.joinIntoString(","), nullptr);
+  tree.setProperty("order", ord.joinIntoString(","), nullptr);
+  tree.setProperty("reverse", rev.joinIntoString(","), nullptr);
+  tree.setProperty("pitch", pit.joinIntoString(","), nullptr);
+  tree.setProperty("stretch", str.joinIntoString(","), nullptr);
+  tree.setProperty("retrig", ret.joinIntoString(","), nullptr);
+}
+
+bool GrimoireProcessor::readSlicesFromState(const juce::ValueTree& tree) {
+  auto* s = sampleOwned_.get();
+  if (!s || !tree.isValid() || int(tree.getProperty("length")) != s->audio.getNumSamples()) return false;
+  auto list = [&](const char* id) { return juce::StringArray::fromTokens(tree.getProperty(id).toString(), ",", ""); };
+  auto st = list("start"), ord = list("order"), rev = list("reverse"), pit = list("pitch"), str = list("stretch"),
+       ret = list("retrig");
+  const int n = st.size();
+  if (n < 1 || n > mmfx::SliceMap::kMax || ord.size() != n) return false;
+  auto m = std::make_unique<mmfx::SliceMap>();
+  m->resetEdits();
+  m->sampleId = s;
+  m->length = s->audio.getNumSamples();
+  m->count = n;
+  for (int i = 0; i < n; ++i) {
+    m->start[i] = juce::jlimit(0, m->length - 1, st[i].getIntValue());
+    m->order[i] = juce::jlimit(0, n - 1, ord[i].getIntValue());
+    m->reverse[i] = rev[i] == "1";
+    m->pitch[i] = juce::jlimit(-24.0f, 24.0f, pit[i].getFloatValue());
+    m->stretch[i] = str[i].isEmpty() ? 1.0f : juce::jlimit(0.25f, 4.0f, str[i].getFloatValue());
+    m->retrig[i] = juce::jmax(0.0f, ret[i].getFloatValue());
+  }
+  m->start[n] = m->length;
+  setSliceMap(*m);
+  return true;
+}
+
+juce::File GrimoireProcessor::exportSlot(int position) {
+  auto* s = sampleOwned_.get();
+  if (!s || position < 0 || position >= editMap_->count) return {};
+  const double sr = getSampleRate() > 0 ? getSampleRate() : 44100.0;
+  auto player = std::make_unique<mmfx::SamplePlayer>();
+  auto box = std::make_unique<mmfx::SliceMapBox>();
+  box->publish(*editMap_);
+  player->prepare(sr);
+  player->params = player_.params;
+  player->params.density = 1.0f;
+  player->params.evolve = false;
+  player->setSample(s->audio.getReadPointer(0), s->audio.getReadPointer(s->audio.getNumChannels() > 1 ? 1 : 0),
+                    s->audio.getNumSamples(), s->rate, s);
+  const double beats = currentBeats();
+  const double b0 = editMap_->slotBeat(position, beats), b1 = editMap_->slotBeat(position + 1, beats);
+  mmfx::SamplePlayer::Transport t;
+  t.synced = true; t.playing = true;
+  // Rendered at the tempo it plays at now (the DAW's when synced, else the sample's own).
+  const double natural = beats * 60.0 / (s->audio.getNumSamples() / s->rate);
+  t.bpm = (smpSync_ && hostHasTempo.load()) ? double(hostBpm.load()) : natural;
+  const int body = juce::jmax(32, int((b1 - b0) * 60.0 / t.bpm * sr));
+  const int total = body + int(0.004 * sr);  // + the release fade
+  juce::AudioBuffer<float> out(2, total);
+  const int block = 512;
+  int off = 0;
+  while (off < total) {
+    int n = std::min(block, total - off);
+    if (off < body && off + n > body) n = body - off;  // stop exactly at the slot end
+    t.ppq = b0 + double(off) / sr * t.bpm / 60.0;
+    t.playing = off < body;
+    player->process(out.getWritePointer(0, off), out.getWritePointer(1, off), n, t, *box);
+    off += n;
+  }
+  auto dir = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("Recursive Slices");
+  dir.createDirectory();
+  const int slice = editMap_->order[position];
+  auto file = dir.getNonexistentChildFile(juce::File(s->path).getFileNameWithoutExtension() + " slice " +
+                                              juce::String(slice + 1), ".wav", false);
+  juce::WavAudioFormat wav;
+  if (auto stream = std::make_unique<juce::FileOutputStream>(file); stream->openedOk()) {
+    std::unique_ptr<juce::AudioFormatWriter> w(wav.createWriterFor(stream.get(), sr, 2, 24, {}, 0));
+    if (w) {
+      stream.release();
+      w->writeFromAudioSampleBuffer(out, 0, total);
+      return file;
+    }
+  }
+  return {};
 }
 
 juce::String GrimoireProcessor::sampleFormats() { return "*.wav;*.aif;*.aiff;*.flac;*.ogg;*.mp3"; }
@@ -491,6 +718,14 @@ bool GrimoireProcessor::loadSample(const juce::File& file, juce::String& error) 
   sampleOwned_ = std::move(s);
   sample_.store(sampleOwned_.get(), std::memory_order_release);
   apvts.state.setProperty("samplePath", file.getFullPathName(), nullptr);
+  lastSampleError = {};
+  // Fresh hit-point slices (not undoable: the old slices belonged to the old sample).
+  auto m = std::make_unique<mmfx::SliceMap>();
+  auto* ls = sampleOwned_.get();
+  mmfx::SamplePlayer::sliceHitpoints(ls->audio.getReadPointer(0), ls->audio.getReadPointer(ch > 1 ? 1 : 0), len,
+                                     rate, getF(apvts, "smp_slsens"), *m);
+  m->sampleId = ls;
+  setSliceMap(*m);
   return true;
 }
 
@@ -499,6 +734,8 @@ void GrimoireProcessor::clearSample() {
   sample_.store(nullptr, std::memory_order_release);
   sampleRetired_ = std::move(sampleOwned_);
   apvts.state.setProperty("samplePath", "", nullptr);
+  auto m = std::make_unique<mmfx::SliceMap>();
+  setSliceMap(*m);
 }
 
 juce::String GrimoireProcessor::getSampleName() const {
@@ -543,6 +780,7 @@ void GrimoireProcessor::setStateInformation(const void* data, int size) {
   if (auto xml = getXmlFromBinary(data, size)) {
     if (xml->hasTagName(apvts.state.getType())) {
       apvts.replaceState(juce::ValueTree::fromXml(*xml));
+      const auto savedSlices = apvts.state.getChildWithName("SLICES").createCopy();
       loadOrderFromState();
       // Reload the sample this project used (the path is saved, not the audio).
       const juce::String path = apvts.state.getProperty("samplePath").toString();
@@ -555,6 +793,8 @@ void GrimoireProcessor::setStateInformation(const void* data, int size) {
         if (f.existsAsFile()) loadSample(f, err);
         lastSampleError = f.existsAsFile() ? err : "Sample not found: " + path;
       }
+      readSlicesFromState(savedSlices);  // the project's slice edits (if they match the sample)
+      undoManager.clearUndoHistory();
     }
   }
 }

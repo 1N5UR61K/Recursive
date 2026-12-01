@@ -1,4 +1,4 @@
-# Grimoire: notes for Claude Code (read at the start of every session)
+# Recursive: notes for Claude Code (read at the start of every session)
 
 ## About the owner
 - Music producer and sound designer with **no programming background**. Uses Windows, GitHub Desktop and a DAW.
@@ -7,27 +7,51 @@
 - Build and test before saying something works. Say honestly what you couldn't test (Claude can't hear audio).
 
 ## What this is
-**Grimoire** (formerly "Strata FX"): a multi-module effects plugin (VST3 + Standalone, later AU and Linux) by
-"Sourcery Audio". It will later become the FX section of **Sourcerer**, the owner's 64×64 grid sample sequencer
-(a separate project). Version 0.5.
+**Recursive** (formerly "Grimoire", before that "Strata FX"; renamed to avoid clashes with other products): a
+multi-module effects plugin (VST3 + Standalone, later AU and Linux) by "Sourcery Audio". It will later become the FX
+section of **Sourcerer** (possible new name: "Sourceweaver"), the owner's 64×64 grid sample sequencer (a separate
+project). Version 0.6. The plugin code `Grmr` and bundle id were kept, so old DAW sessions still find it.
+Internal C++ class names still say `Grimoire*` (not visible to users; fine to leave).
 
 Five modules in a reorderable chain (drag the cards or use `<` `>`), each with on/off and dry/wet:
 | UI name | Type | Code |
 |---|---|---|
-| Magma | Drive: Tube, Tape, Hard Clip, Wavefold (4x oversampled), Bitcrush, Decimate | `core/modules/drive.*` |
-| Erosion | Filter: MS-20, Polivoks, Ladder, Diode, Comb × LP/BP/HP/Notch, envelope follower (amount, threshold, release) | `core/modules/filter.*` |
-| Metamorph | Cross-modulation (Mutable Instruments Warps DSP, MIT), internal osc or sidechain carrier. Mode: Cross-mod / Synth (our own osc whose volume follows the input) / both | `core/modules/warps_module.cpp` |
-| Crystal | Resonator (Mutable Instruments Rings DSP, MIT), played by MIDI, audio hits, or both | `core/modules/rings_module.cpp` |
+| Erosion | Drive: Tube, Tape, Hard Clip, Wavefold (4x oversampled), Bitcrush, Decimate | `core/modules/drive.*` (`drv_*`) |
+| Magma | Filter: MS-20, Polivoks, Ladder, Diode, Comb × LP/BP/HP/Notch, envelope follower | `core/modules/filter.*` (`flt_*`) |
+| Morphic | Cross-modulation (Mutable Instruments Warps DSP, MIT) + Synth mode (our osc following the input level) | `core/modules/warps_module.cpp` (`wrp_*`) |
+| Plangent | Resonator (Mutable Instruments Rings DSP, MIT), played by MIDI, audio hits, or both | `core/modules/rings_module.cpp` (`rng_*`) |
+| Sediment | Tempo-synced glitch slicer: Stutter / Warp / Pusher styles | `core/modules/glitch.*` (`sed_*`) |
+
+(v0.6 renamed: Magma↔Erosion swapped, Metamorph→Morphic, Crystal→Plangent. Parameter IDs unchanged.)
+Default order: Erosion → Magma → Morphic → Plangent → Sediment.
 
 Hybrid FX/synth: `core/common/trigger.h` has `OnsetTrigger` (hit detector: 5 ms power vs 60 ms average, tuned with
-`mmfx_render diag`) and `ScaleWalker` (Fixed / Scale Up / Scale Random notes). Planned: an instrument version.
-| Sediment | Tempo-synced glitch slicer: Stutter / Warp / Pusher styles | `core/modules/glitch.*` |
+`mmfx_render diag`), `Scales` (38 scales, **append-only** list) and `ScaleWalker` (10 note modes, append-only:
+Fixed, Up, Random, Down, Up/Down, Walk, Euclidean, Fibonacci, Cellular Automaton, Game of Life; the "Pattern"
+knob `*_nvar` shapes the last five). Planned: an instrument version.
 
-Default order: Magma → Erosion → Metamorph → Crystal → Sediment.
+### Sampler (sample player / slicer / mangler)
+- Footer: `in_src` = Live Input / Sample / Live + Sample / Sample as Sidechain; the "SAMPLER" button opens its page
+  (page id 5 in `GrimoireView::select`). Files can be dropped anywhere on the window.
+- Engine: `core/sampler/sample_player.*` (JUCE-free). A loop is cut into slices (`SliceMap`: starts, order,
+  per-slice reverse / pitch / stretch / retrigger). Slot k = the original position of slice k; `order[k]` = which
+  slice plays there. Playback is locked to DAW ppq (Sync = DAW) or runs at the sample's own tempo (Free /
+  standalone). Loop length auto-guessed (`autoBeats`) or set by `smp_len`. Stretch: Off / Tape / Granular / Elastic
+  (WSOLA). Density = chance a slot plays; Evolve = random scale pitch per play. Quantize list: `Quantize`
+  (1/1..1/128 incl. dotted/triplet).
+- UI edits a master `SliceMap` on the message thread and publishes copies through `SliceMapBox` (lock-free ring);
+  the audio thread copies the latest at block start. Every edit goes through `editSlices`/`commitSliceEdit` (undo).
+- Slice edits are saved in the project (`SLICES` child of the state). Only the sample *path* is saved, not audio.
+- Drag a slice outside the window = `exportSlot()` renders it to a temp WAV and starts an OS file drag.
 
-Input source (`in_src`, footer): Live Input / Sample / Live + Sample / Sample as Sidechain. The sample player lives in
-`PluginProcessor` (load on the message thread, atomic pointer swap, old buffer kept alive; loops, follows DAW
-play/stop, free-running in standalone). Only the file path is saved in the project (`samplePath`), not the audio.
+### Undo / redo
+`GrimoireProcessor::undoManager`. Every knob/menu/button **gesture** from the UI becomes one step (parameter
+listener `parameterGestureChanged`), plus module re-orders (`changeOrder`) and slice edits. DAW automation is not
+recorded. Header buttons + Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z (keys only when the plugin window has focus).
+
+### Look
+`plugin/Theme.h`: charcoal/concrete backdrop, aged brass, phosphor green glow, recursive sigil. Font: Bahnschrift.
+Based on the owner's mood board (dark concrete, brass, phosphor CRT, occult geometry).
 
 ## Rules that must not be broken
 - **Never show Mutable Instruments product names** (Warps, Rings, Beads…) in the UI or parameter names. Keep the
@@ -35,42 +59,42 @@ play/stop, free-running in standalone). Only the file path is saved in the proje
 - **Never copy code from Livecut / LiveCut** (it's GPL). Sediment is our own implementation inspired by it.
 - **No memory allocation, locks or file access on the audio thread.** Anti-click fades on every switch.
 - The `core/` library stays **JUCE-free** (portable C++), so it can be reused in Sourcerer and on hardware.
-- Parameter IDs (`drv_*`, `flt_*`, `wrp_*`, `rng_*`, `sed_*`) must not be renamed, or saved DAW sessions break.
-  Add new parameters freely.
+- Parameter IDs (`drv_*`, `flt_*`, `wrp_*`, `rng_*`, `sed_*`, `smp_*`, `in_*`) must not be renamed, or saved DAW
+  sessions break. Add new parameters freely. Choice lists (scales, note modes) may only grow at the end.
 - Latency must stay constant whatever the order or bypass state (the chain reports it to the DAW).
 
 ## Project layout
 - `core/`: DSP. `chain.*` (order, bypass, mix, latency alignment, per-slot tempo-position shift), `modules/`,
-  and `common/` (resampler/RateAdapter for the Mutable engines, oversampler, ScopeTap for visuals).
+  `sampler/` (slice player), and `common/` (resampler/RateAdapter, oversampler, ScopeTap, trigger/scales).
 - `third_party/mi/`: the Warps/Rings/stmlib sources (compiled with `TEST` defined).
-- `plugin/`: JUCE plugin. `Params.h` (parameter list + page layouts), `PluginProcessor.*`, `PluginEditor.*`
-  (the view is laid out at 1000×830 and scaled by a transform; window resizable 60–300%), and `Visualizers.*`
-  (scope, spectrum, transfer curve, history, Sediment cut view).
+- `plugin/`: JUCE plugin. `Params.h` (parameter pages + tooltips), `PluginProcessor.*` (params, sample loading,
+  slices, undo), `PluginEditor.*` (the view is laid out at 1000×830 and scaled; window resizable 60–300%),
+  `SamplerPage.*`, `Visualizers.*`, `Theme.h`.
 - `tools/render.cpp`: **offline audio test**. Renders WAVs through every module and reports peak / RMS / NaN /
-  CPU / latency. Run it after any DSP change.
-- `tools/plugin_test/`: a headless app that processes audio and MIDI, checks state save/restore, and saves PNG
-  screenshots of every page (enable with `-DMMFX_BUILD_PLUGIN_TEST=ON`). Use it to look at UI changes.
+  CPU / latency. Run it after any DSP change. `mmfx_render sampler` tests the slicer (identity at the loop's own
+  tempo must be exact: "diff vs original -31 dB" is only the loop wrap), stretch modes and note modes.
+- `tools/plugin_test/`: headless app `RecursiveTest`: audio/MIDI, sample player, undo, slice export, state
+  save/restore, and PNG screenshots of every page incl. the sampler (`ui_0..5.png`). Enable with
+  `-DMMFX_BUILD_PLUGIN_TEST=ON`.
 - `.github/workflows/build.yml`: GitHub Actions build. **Windows only for now.** Mac/Linux entries are commented out.
 
 ## Building on this PC (Windows)
 - Needs Visual Studio with *Desktop development with C++* and *C++ Clang tools for Windows*, plus CMake and Git.
 - Configure: `cmake -B build -A x64 -T ClangCL` (ClangCL is **required**, because the Mutable code uses
   variable-length arrays). **Never pin a Visual Studio version** (no `-G "Visual Studio 17 2022"`).
-- Build: `cmake --build build --config Release --target Grimoire_VST3 Grimoire_Standalone mmfx_render`
-- Results land in `build/plugin/Grimoire_artefacts/Release/`. To test in the DAW, copy `Grimoire.vst3` to
-  `C:\Program Files\Common Files\VST3` (ask the owner to approve the admin prompt), then rescan.
+- Build: `cmake --build build --config Release --target Recursive_VST3 Recursive_Standalone mmfx_render`
+- Results land in `build/plugin/Recursive_artefacts/Release/`. To test in the DAW, copy `Recursive.vst3` to
+  `C:\Program Files\Common Files\VST3` (ask the owner to approve the admin prompt), then rescan. The old
+  `Grimoire.vst3` there can be deleted (same plugin id).
 
 ## Open items / next steps
-1. **Window size: fixed, awaiting owner confirmation in standalone + DAW.** Cause was `setResizeLimits()` clamping
-   the empty editor to the 60% minimum, and `resized()` saving that as `uiWidth`, which was then read back. Now the
-   size is chosen before the limits are set, stored as `uiScale` (percent; old `uiWidth` ignored), defaults to
-   "Auto" (~78% of usable screen height), and a "Size" menu sits in the header. Sediment also got a `sed_sync`
-   (Tempo: DAW / Free) parameter with a live tempo readout.
-2. The owner is testing v0.5 and will send feedback. Pay special attention to: filter resonance feel
-   (Diode/Ladder), level balance between modules, clicks when reordering or toggling, and Sediment staying on the
-   beat in their DAW.
+1. Owner is testing v0.6 (sampler, undo, new names, new look, scales/note modes) together with Sourcerer.
+   Watch for: sampler staying on the beat in their DAW, slice drag-out into their DAW, Elastic/Granular quality,
+   clicks at slice edges, undo inside their DAW (some DAWs grab Ctrl+Z: the header buttons always work).
+2. Window size fix (v0.5) still awaiting owner confirmation in standalone + DAW.
 3. Re-enable the Mac (VST3 + AU, universal) and Linux builds in CI once Windows is stable.
-4. Later: integrate Grimoire into Sourcerer (master insert first, then per-row sends). See Sourcerer's PLAN.md.
+4. Later: integrate Recursive into Sourcerer (master insert first, then per-row sends). See Sourcerer's PLAN.md.
+   The sampler engine in `core/sampler` is reusable there.
 
 ## Working style
 - Small, safe steps. After each working step, tell the owner what to commit in GitHub Desktop (summary text)

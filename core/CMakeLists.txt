@@ -8,6 +8,7 @@ add_library(mmfx_core STATIC
   modules/warps_module.cpp
   modules/rings_module.cpp
   modules/glitch.cpp
+  sampler/sample_player.cpp
   # Mutable Instruments sources (MIT)
   ${MI}/rings/dsp/fm_voice.cc
   ${MI}/rings/dsp/part.cc

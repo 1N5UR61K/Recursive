@@ -1,0 +1,85 @@
+// The sample player / slicer page: slice view (select, drag to swap, drag out of
+// the window to export a slice) and the Playback / Slice / Edit / Generate tools.
+#pragma once
+#include <set>
+#include <juce_gui_basics/juce_gui_basics.h>
+#include <juce_audio_processors/juce_audio_processors.h>
+#include "PluginProcessor.h"
+
+class SamplerPage;
+
+class SliceView : public juce::Component, public juce::SettableTooltipClient, private juce::Timer {
+ public:
+  explicit SliceView(SamplerPage& page);
+  void paint(juce::Graphics&) override;
+  void resized() override { peaksDirty = true; }
+  void mouseDown(const juce::MouseEvent&) override;
+  void mouseDrag(const juce::MouseEvent&) override;
+  void mouseUp(const juce::MouseEvent&) override;
+  void mouseMove(const juce::MouseEvent&) override;
+  void mouseExit(const juce::MouseEvent&) override { hoverSlot = -1; repaint(); }
+  int slotAt(float x) const;
+  juce::Rectangle<float> slotBounds(int k) const;
+
+ private:
+  void timerCallback() override;
+  void buildPeaks();
+  SamplerPage& page;
+  std::vector<float> peakLo, peakHi;  // whole sample, one pair per column
+  const void* peaksFor = nullptr;
+  bool peaksDirty = true;
+  int dragFrom = -1, dropTarget = -1, hoverSlot = -1;
+  bool dragging = false, exported = false;
+  int playing = -1;
+  float phase = 0.0f;
+};
+
+class SamplerPage : public juce::Component, private juce::Timer {
+ public:
+  explicit SamplerPage(GrimoireProcessor& p);
+  void paint(juce::Graphics&) override;
+  void resized() override;
+
+  GrimoireProcessor& proc;
+  std::set<int> selection;  // selected positions (slots)
+  void selectionChanged();
+  void loadFile(const juce::File& f);
+  // Positions the tools act on: the selection, or every slot when nothing is selected.
+  std::vector<int> targets() const;
+
+ private:
+  void timerCallback() override;
+  void openChooser();
+  void shuffle();
+  void refreshEditKnobs();
+  void layoutColumn(juce::Rectangle<int> r, const juce::String& caption, std::vector<juce::Component*> rows);
+
+  struct Labeled {
+    juce::Label label;
+    std::unique_ptr<juce::ComboBox> combo;
+    std::unique_ptr<juce::Slider> knob;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> aC;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> aS;
+  };
+  Labeled* combo(const char* id, const char* label);
+  Labeled* knob(const char* id, const char* label);
+  std::vector<std::unique_ptr<Labeled>> ctrls;
+  std::map<juce::String, Labeled*> byId;
+
+  SliceView view;
+  juce::TextButton loadBtn { "Load sample..." }, removeBtn { "Remove" };
+  juce::TextButton sliceBtn { "Slice" }, shuffleBtn { "Shuffle" }, resetOrderBtn { "Reset order" };
+  juce::TextButton allBtn { "All" }, noneBtn { "None" };
+  juce::TextButton reverseBtn { "Reverse" }, retrigBtn { "Retrigger" }, clearBtn { "Clear edits" };
+  juce::TextButton randomBtn { "Randomize pitch" };
+  juce::ToggleButton evolveBtn { "Evolve" };
+  std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> aEvolve;
+  juce::Slider pitchKnob, stretchKnob;
+  juce::Label pitchLabel, stretchLabel, info, selInfo;
+  std::unique_ptr<juce::FileChooser> chooser;
+  std::unique_ptr<mmfx::SliceMap> dragBefore;  // map before a knob drag (for one undo step)
+  bool knobDragging = false;
+  juce::String shownName;
+  juce::Rectangle<int> colArea[4];
+  juce::String colCaption[4];
+};

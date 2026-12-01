@@ -1,4 +1,4 @@
-# Building Grimoire with GitHub Desktop
+# Building Recursive with GitHub Desktop
 
 You only need to do the first part once. After that, every update takes three clicks.
 
@@ -34,8 +34,8 @@ You only need to do the first part once. After that, every update takes three cl
 7. Click the **Actions** tab. You'll see a run called *Build* already going (a yellow dot).
    It takes about 15–25 minutes.
 8. When it shows a **green tick**, click the run and scroll down to **Artifacts**. Download the one for your
-   system: `Grimoire-Windows` (Mac/Linux when switched back on).
-9. Unzip it and copy `Grimoire.vst3` to your plugin folder (see README.md), then rescan plugins in your DAW.
+   system: `Recursive-Windows` (Mac/Linux when switched back on).
+9. Unzip it and copy `Recursive.vst3` to your plugin folder (see README.md), then rescan plugins in your DAW.
    - A **red cross** means a build failed. Click the run, click the failed job (e.g. *Windows*), and copy the
      red error text to Claude.
 

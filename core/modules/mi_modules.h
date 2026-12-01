@@ -27,6 +27,7 @@ class WarpsModule : public Module {
     int noteMode = ScaleWalker::FIXED;
     int scale = ScaleWalker::PENTA_MINOR;
     int octaves = 1;
+    float variation = 0.5f;          // "Pattern": shapes the algorithmic note modes
     float trigThresholdDb = -30.0f;  // also the level where the synth voice opens
     float trigSensitivity = 0.5f;
     float trigHoldMs = 60.0f;
@@ -79,6 +80,7 @@ class RingsModule : public Module {
     int noteMode = ScaleWalker::FIXED;
     int scale = ScaleWalker::PENTA_MINOR;
     int octaves = 1;              // 1..3 note range for scale modes
+    float variation = 0.5f;       // "Pattern": shapes the algorithmic note modes
     float trigThresholdDb = -30.0f;
     float trigSensitivity = 0.5f; // 0..1
     float trigHoldMs = 60.0f;

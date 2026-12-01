@@ -5,13 +5,13 @@ FetchContent_Declare(JUCE
   GIT_SHALLOW TRUE)
 FetchContent_MakeAvailable(JUCE)
 
-juce_add_plugin(Grimoire
+juce_add_plugin(Recursive
   COMPANY_NAME "Sourcery Audio"
   BUNDLE_ID com.sourcery-audio.grimoire
   PLUGIN_MANUFACTURER_CODE Srcy
   PLUGIN_CODE Grmr
   FORMATS VST3 AU Standalone
-  PRODUCT_NAME "Grimoire"
+  PRODUCT_NAME "Recursive"
   IS_SYNTH FALSE
   NEEDS_MIDI_INPUT TRUE
   NEEDS_MIDI_OUTPUT FALSE
@@ -21,19 +21,20 @@ juce_add_plugin(Grimoire
   VST3_CATEGORIES Fx
   AU_MAIN_TYPE kAudioUnitType_MusicEffect)
 
-target_sources(Grimoire PRIVATE
+target_sources(Recursive PRIVATE
   PluginProcessor.cpp
   PluginEditor.cpp
-  Visualizers.cpp)
+  Visualizers.cpp
+  SamplerPage.cpp)
 
-target_compile_definitions(Grimoire PUBLIC
+target_compile_definitions(Recursive PUBLIC
   JUCE_WEB_BROWSER=0
   JUCE_USE_CURL=0
   JUCE_VST3_CAN_REPLACE_VST2=0
   JUCE_USE_MP3AUDIOFORMAT=1
   JUCE_DISPLAY_SPLASH_SCREEN=0)
 
-target_link_libraries(Grimoire
+target_link_libraries(Recursive
   PRIVATE
     mmfx_core
     juce::juce_audio_utils

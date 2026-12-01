@@ -1,37 +1,38 @@
-# Grimoire
+# Recursive
 
 A multi-module effects plugin (VST3 / AU / Standalone) with five modules you can put in any order:
 
 | Module | Type | What it does |
 |---|---|---|
-| **Magma** | Drive | Tube, Tape, Hard Clip, Wavefold, Bitcrush and Decimate, with Character, Tone and Output controls. |
-| **Erosion** | Filter | 5 models (MS-20, Polivoks, Ladder, Diode, Comb) × 4 modes (low-pass, band-pass, high-pass, notch), plus an envelope follower with threshold and release. |
-| **Metamorph** | Cross-modulation | Modulates your sound with an internal oscillator (playable via MIDI) or a sidechain: ring mod, fold, XOR, vocoder… |
-| **Crystal** | Resonator | Turns your sound into strings, bells and plates. Can also be played as a MIDI synth voice (Exciter = Internal). |
+| **Erosion** | Drive | Tube, Tape, Hard Clip, Wavefold, Bitcrush and Decimate, with Character, Tone and Output controls. |
+| **Magma** | Filter | 5 models (MS-20, Polivoks, Ladder, Diode, Comb) × 4 modes (low-pass, band-pass, high-pass, notch), plus an envelope follower with threshold and release. |
+| **Morphic** | Cross-modulation | Modulates your sound with an internal oscillator (playable via MIDI) or a sidechain: ring mod, fold, XOR, vocoder… |
+| **Plangent** | Resonator | Turns your sound into strings, bells and plates. Can also be played as a MIDI synth voice (Exciter = Internal). |
 | **Sediment** | Glitch slicer | Tempo-synced beat slicer: Stutter, Warp (rolls) and Pusher (fills) styles, with per-cut volume/pan/pitch, crush and comb. |
+| **Sampler** | Sample player / slicer | Load a loop (or drop it on the window): it is sliced at its hits or on a grid and plays in sync with your DAW. Rearrange (drag or Shuffle), reverse, repitch (manual or generative, in a scale), time-stretch (Tape / Granular / Elastic), beat-repeat and thin out (Density) the slices, and drag any slice out into your DAW. Use it as the input, mixed with the input, or as the sidechain.
 
-Each module page has live visuals: a transfer curve and scope (Magma), a spectrum with the filter curve (Erosion),
-a scope and spectrum (Metamorph, Crystal), and for Sediment the phrase/cut display plus a 6-second waveform history. Each card also shows an output meter.
+Each module page has live visuals: a transfer curve and scope (Erosion), a spectrum with the filter curve (Magma),
+a scope and spectrum (Morphic, Plangent), and for Sediment the phrase/cut display plus a 6-second waveform history. Each card also shows an output meter.
 
 ## Using it
 - **Reorder:** drag a module card onto another, or use the `<` `>` buttons. **Default order** resets the chain.
 - **LED** on each card switches the module on/off. The bar under it is that module's **dry/wet mix**.
 - Click a card to see its controls. Double-click a knob to reset it.
-- **MIDI** (optional): route a MIDI track to the plugin. Metamorph and Crystal follow the notes (toggle **MIDI Pitch**). Sediment follows your DAW's tempo and bar position (in standalone it uses its Free BPM knob) (**MIDI = Seed**).
-- **Sidechain** (optional): set Metamorph's Carrier to *Sidechain* and route another track into the plugin's sidechain input.
+- **MIDI** (optional): route a MIDI track to the plugin. Morphic and Plangent follow the notes (toggle **MIDI Pitch**). Sediment follows your DAW's tempo and bar position (in standalone it uses its Free BPM knob) (**MIDI = Seed**).
+- **Sidechain** (optional): set Morphic's Carrier to *Sidechain* and route another track into the plugin's sidechain input.
 - The plugin reports its latency (about 6 ms) to your DAW, which compensates for it automatically.
 
 ## Building (no programming needed)
 See **GITHUB_DESKTOP_GUIDE.md** for step-by-step instructions with GitHub Desktop. In short:
 1. Publish this folder to GitHub.
 2. Open the **Actions** tab. The *Build* workflow runs by itself. Wait for the green tick (about 15–25 minutes).
-3. Open the finished run and download **Grimoire-Windows**, **Grimoire-macOS** or **Grimoire-Linux** at the bottom of the page.
-4. Copy `Grimoire.vst3` to your plugin folder:
+3. Open the finished run and download **Recursive-Windows**, **Recursive-macOS** or **Recursive-Linux** at the bottom of the page.
+4. Copy `Recursive.vst3` to your plugin folder:
    - Windows: `C:\Program Files\Common Files\VST3`
-   - macOS: `~/Library/Audio/Plug-Ins/VST3` (and `Grimoire.component` to `~/Library/Audio/Plug-Ins/Components`)
+   - macOS: `~/Library/Audio/Plug-Ins/VST3` (and `Recursive.component` to `~/Library/Audio/Plug-Ins/Components`)
    - Linux: `~/.vst3`
 5. On macOS the plugin isn't signed. If your DAW blocks it, run this once in Terminal:
-   `xattr -dr com.apple.quarantine ~/Library/Audio/Plug-Ins/VST3/Grimoire.vst3`
+   `xattr -dr com.apple.quarantine ~/Library/Audio/Plug-Ins/VST3/Recursive.vst3`
 
 ### Manual build (Linux)
 ```
@@ -44,7 +45,7 @@ Windows must be built with ClangCL (`-T ClangCL`), because the Mutable Instrumen
 ## Project layout
 - `core/`: all the DSP in plain C++, with no plugin framework. It can be reused in the bigger plugin or on hardware.
   - `common/`: resampling (each Mutable engine runs at its original sample rate), oversampling and delay helpers
-  - `modules/`: Magma (drive.*), Erosion (filter.*), and Metamorph / Crystal / Sediment (mi_modules.h, *_module.cpp)
+  - `modules/`: Erosion (drive.*), Magma (filter.*), and Morphic / Plangent / Sediment (mi_modules.h, *_module.cpp)
   - `chain.*`: ordering, on/off, dry/wet and latency alignment
 - `plugin/`: the JUCE plugin (parameters + UI)
 - `plugin/Visualizers.*`: the scopes, spectrum, curve and history displays
@@ -52,7 +53,7 @@ Windows must be built with ClangCL (`-T ClangCL`), because the Mutable Instrumen
 - `third_party/mi/`: Mutable Instruments source code (MIT licence, © Emilie Gillet)
 
 ## Credits & licences
-Metamorph and Crystal are built on open-source DSP code by Emilie Gillet (MIT licence, see
+Morphic and Plangent are built on open-source DSP code by Emilie Gillet (MIT licence, see
 `third_party/mi/MI_LICENSE.txt`). That licence requires keeping the copyright notice, which is why it's credited here.
 Sediment is an original implementation inspired by Livecut (Remy Muller) and Nick Collins' BBCut cutting
 algorithms. It contains no code from those projects.

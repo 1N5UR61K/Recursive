@@ -123,7 +123,7 @@ void RingsModule::process(float* l, float* r, int n, const ProcessContext& ctx) 
     float vel = 0.0f;
     if (detector.process(l + off, r + off, len, params.trigThresholdDb, params.trigSensitivity,
                          params.trigHoldMs, vel) >= 0) {
-      heldNote_ = walker_.next(params.noteMode, params.scale, root, params.octaves);
+      heldNote_ = walker_.next(params.noteMode, params.scale, root, params.octaves, params.variation);
       E.pendingStrum = true;
     }
     if (params.noteMode != ScaleWalker::FIXED && heldNote_ >= 0.0f) {

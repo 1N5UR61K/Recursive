@@ -94,7 +94,7 @@ void WarpsModule::renderSynth(const float* inL, const float* inR, float* outL, f
     const int len = std::min(kChunk, n - off);
     float vel = 0.0f;
     if (detector.process(inL + off, inR + off, len, thr, params.trigSensitivity, params.trigHoldMs, vel) >= 0)
-      heldNote_ = walker_.next(params.noteMode, params.scale, root, params.octaves);
+      heldNote_ = walker_.next(params.noteMode, params.scale, root, params.octaves, params.variation);
     const float note = (params.noteMode != ScaleWalker::FIXED && heldNote_ >= 0.0f) ? heldNote_ : root;
     const double inc = 440.0 * std::pow(2.0, (double(note) - 69.0) / 12.0) / sr_;
     for (int i = off; i < off + len; ++i) {

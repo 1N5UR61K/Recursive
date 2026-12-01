@@ -1,11 +1,12 @@
 #include "Visualizers.h"
+#include "Theme.h"
 
 namespace vis {
 
 namespace {
-const juce::Colour kVisBg(0xff0d0f13);
-const juce::Colour kGrid(0xff232833);
-const juce::Colour kCaption(0xff6c7585);
+const juce::Colour kVisBg = theme::screen;
+const juce::Colour kGrid = theme::grid;
+const juce::Colour kCaption = theme::phosphorDim.brighter(0.5f);
 }  // namespace
 
 void Visual::paint(juce::Graphics& g) {
@@ -16,7 +17,11 @@ void Visual::paint(juce::Graphics& g) {
   g.reduceClipRegion(getLocalBounds().reduced(1));
   draw(g, r.reduced(6.0f, 6.0f));
   g.restoreState();
-  g.setColour(kGrid);
+  // CRT vignette + bezel.
+  g.setGradientFill(juce::ColourGradient(juce::Colours::transparentBlack, r.getCentreX(), r.getCentreY(),
+                                         juce::Colours::black.withAlpha(0.35f), r.getX(), r.getY(), true));
+  g.fillRoundedRectangle(r, 6.0f);
+  g.setColour(theme::brassDark.withAlpha(0.7f));
   g.drawRoundedRectangle(r.reduced(0.5f), 6.0f, 1.0f);
 }
 
@@ -48,8 +53,8 @@ void ScopeView::trace(juce::Graphics& g, juce::Rectangle<float> a, const mmfx::S
     float y = a.getCentreY() - tmp[size_t(start + i)] * scale * a.getHeight() * 0.45f;
     if (i == 0) p.startNewSubPath(x, y); else p.lineTo(x, y);
   }
-  g.setColour(c);
-  g.strokePath(p, juce::PathStrokeType(width, juce::PathStrokeType::curved));
+  if (width > 1.5f) theme::glowStroke(g, p, c, width * 0.8f);
+  else { g.setColour(c); g.strokePath(p, juce::PathStrokeType(width, juce::PathStrokeType::curved)); }
 }
 
 void ScopeView::draw(juce::Graphics& g, juce::Rectangle<float> a) {
@@ -112,10 +117,10 @@ void SpectrumView::draw(juce::Graphics& g, juce::Rectangle<float> a) {
   }
   p.lineTo(a.getRight(), a.getBottom());
   p.closeSubPath();
-  g.setColour(colour.withAlpha(0.25f));
+  g.setGradientFill(juce::ColourGradient(colour.withAlpha(0.28f), 0.0f, a.getY(), colour.withAlpha(0.02f), 0.0f,
+                                         a.getBottom(), false));
   g.fillPath(p);
-  g.setColour(colour.withAlpha(0.8f));
-  g.strokePath(p, juce::PathStrokeType(1.2f));
+  theme::glowStroke(g, p, colour.withAlpha(0.9f), 1.1f);
 
   if (overlay) {
     juce::Path o;
@@ -124,8 +129,7 @@ void SpectrumView::draw(juce::Graphics& g, juce::Rectangle<float> a) {
       float y = a.getY() + a.getHeight() * juce::jlimit(0.0f, 1.0f, 0.35f - overlay(f) / 60.0f);
       if (c == 0) o.startNewSubPath(a.getX(), y); else o.lineTo(a.getX() + float(c), y);
     }
-    g.setColour(juce::Colours::white.withAlpha(0.85f));
-    g.strokePath(o, juce::PathStrokeType(2.0f, juce::PathStrokeType::curved));
+    theme::glowStroke(g, o, theme::brass, 1.6f);
   }
   if (marker) {
     float hz = marker();
@@ -167,8 +171,7 @@ void TransferView::draw(juce::Graphics& g, juce::Rectangle<float> a) {
     auto pt = px(x, curve(x));
     if (i == 0) p.startNewSubPath(pt); else p.lineTo(pt);
   }
-  g.setColour(colour);
-  g.strokePath(p, juce::PathStrokeType(2.0f));
+  theme::glowStroke(g, p, colour, 1.8f);
   // Current input level riding the curve.
   float x = juce::jlimit(0.0f, 1.0f, level);
   auto dot = px(x, curve(x));

@@ -3,6 +3,7 @@
 #include <juce_audio_processors/juce_audio_processors.h>
 #include "PluginProcessor.h"
 #include "Visualizers.h"
+#include "Theme.h"
 #include "common/trigger.h"
 
 class GrimoireView;
@@ -14,6 +15,13 @@ class GrimoireLook : public juce::LookAndFeel_V4 {
   void drawRotarySlider(juce::Graphics&, int x, int y, int w, int h, float pos,
                         float start, float end, juce::Slider&) override;
   void drawToggleButton(juce::Graphics&, juce::ToggleButton&, bool highlighted, bool down) override;
+  void drawButtonBackground(juce::Graphics&, juce::Button&, const juce::Colour&, bool hi, bool down) override;
+  juce::Font getTextButtonFont(juce::TextButton&, int buttonHeight) override;
+  void drawComboBox(juce::Graphics&, int w, int h, bool down, int, int, int, int, juce::ComboBox&) override;
+  juce::Font getComboBoxFont(juce::ComboBox&) override;
+  juce::Font getPopupMenuFont() override;
+  void drawLinearSlider(juce::Graphics&, int x, int y, int w, int h, float pos, float minPos, float maxPos,
+                        juce::Slider::SliderStyle, juce::Slider&) override;
 };
 
 // One module in the chain strip: drag to reorder, click to edit.
@@ -104,17 +112,20 @@ class GrimoireView : public juce::Component,
   void fileDragEnter(const juce::StringArray&, int, int) override { dropHover = true; repaint(); }
   void fileDragExit(const juce::StringArray&) override { dropHover = false; repaint(); }
   void loadSampleFile(const juce::File& f);  // also used by the test app
+  bool keyPressed(const juce::KeyPress&) override;  // Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z
+  juce::Component* getPage() { return page.get(); }
 
  private:
   void timerCallback() override;
   void layoutCards();
-  void showSampleMenu();
   void updateSampleButton();
+  void afterUndo();
+  void updateUndoButtons();
 
   GrimoireProcessor& proc;
   GrimoireLook look;
   std::vector<std::unique_ptr<SlotCard>> cards;  // indexed by module id
-  std::unique_ptr<ModulePage> page;
+  std::unique_ptr<juce::Component> page;  // a ModulePage or the SamplerPage
   int selected = 4;
   juce::Slider inGain, outGain;
   juce::Label inLabel, outLabel, info;
@@ -122,9 +133,10 @@ class GrimoireView : public juce::Component,
   juce::ComboBox sizeBox;
   juce::ComboBox sourceBox;
   juce::TextButton sampleButton;
-  std::unique_ptr<juce::FileChooser> chooser;
+  juce::TextButton undoBtn { "Undo" }, redoBtn { "Redo" };
+  juce::Image backdrop;
   std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> aSource;
-  juce::String shownSample, sampleError;
+  juce::String shownSample;
   float shownSamplePos = -1.0f;
   bool dropHover = false;
   juce::Rectangle<int> sampleBarArea() const;

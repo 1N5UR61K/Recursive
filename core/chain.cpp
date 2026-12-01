@@ -18,10 +18,10 @@ Chain::Chain() : order_(defaultOrder()), pendingOrder_(defaultOrder()) {}
 
 const char* Chain::moduleName(int id) {
   switch (id) {
-    case MODULE_DRIVE: return "Magma";
-    case MODULE_FILTER: return "Erosion";
-    case MODULE_WARPS: return "Metamorph";
-    case MODULE_RINGS: return "Crystal";
+    case MODULE_DRIVE: return "Erosion";
+    case MODULE_FILTER: return "Magma";
+    case MODULE_WARPS: return "Morphic";
+    case MODULE_RINGS: return "Plangent";
     case MODULE_GLITCH: return "Sediment";
     default: return "?";
   }

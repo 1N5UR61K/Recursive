@@ -44,6 +44,7 @@ inline const std::vector<Item>& pageItems(int moduleId) {
     { "wrp_tsens", "Trig Sensitivity", Ctl::Knob },
     { "wrp_thold", "Trig Hold", Ctl::Knob },
     { "wrp_range", "Note Range", Ctl::Knob },
+    { "wrp_nvar", "Pattern", Ctl::Knob },
     { "wrp_midi", "MIDI Pitch", Ctl::Toggle },
   };
   static const std::vector<Item> rings = {
@@ -63,6 +64,7 @@ inline const std::vector<Item>& pageItems(int moduleId) {
     { "rng_tsens", "Trig Sensitivity", Ctl::Knob },
     { "rng_thold", "Trig Hold", Ctl::Knob },
     { "rng_range", "Note Range", Ctl::Knob },
+    { "rng_nvar", "Pattern", Ctl::Knob },
     { "rng_midi", "MIDI Pitch", Ctl::Toggle },
   };
   static const std::vector<Item> sediment = {
@@ -102,14 +104,14 @@ inline const char* tooltip(const juce::String& id) {
     { "in_gain", "Level going into the chain. Push it to hit the modules harder." },
     { "out_gain", "Final output level after all modules." },
     { "in_src", "What goes into the chain: your live input, a loaded sample (loops; follows the DAW's "
-                "play/stop), both together, or the sample as the sidechain (for Metamorph's Sidechain carrier)." },
-    // Magma
+                "play/stop), both together, or the sample as the sidechain (for Morphic's Sidechain carrier)." },
+    // Erosion
     { "drv_algo", "Kind of distortion. Tube and Tape are warm and smooth; Hard Clip, Wavefold, Bitcrush and Decimate are digital and harsh." },
     { "drv_drive", "How hard the signal is pushed into the distortion." },
     { "drv_char", "Shapes the distortion: softness for Tube/Tape, fold depth for Wavefold, bit depth or sample-rate reduction for the digital types." },
     { "drv_tone", "Darkens the distorted sound. Fully up = full brightness." },
-    { "drv_out", "Output level of Magma, to balance the louder distorted signal." },
-    // Erosion
+    { "drv_out", "Output level of Erosion, to balance the louder distorted signal." },
+    // Magma
     { "flt_model", "Filter character: MS-20 screams, Polivoks is gritty, Ladder is creamy, Diode is rubbery (303-ish), Comb is pitched and metallic." },
     { "flt_mode", "Which part of the sound passes: low-pass (darker), band-pass, high-pass (thinner) or notch." },
     { "flt_cutoff", "Filter frequency. For Comb this sets the pitch." },
@@ -118,7 +120,7 @@ inline const char* tooltip(const juce::String& id) {
     { "flt_env", "How much the input's loudness moves the cutoff. Right opens the filter, left closes it." },
     { "flt_thresh", "The envelope only reacts to input louder than this level. Lower = reacts to quieter sounds." },
     { "flt_release", "How quickly the cutoff falls back after the input gets quieter." },
-    // Metamorph
+    // Morphic
     { "wrp_carrier", "The oscillator wave (sine, triangle, saw), or the sidechain input as the cross-mod carrier. In Synth mode, Sidechain plays a sine." },
     { "wrp_algo", "Cross-mod: how the two signals are combined, sweeping through: crossfade, fold, ring mod, digital XOR, compare, spectral, vocoder." },
     { "wrp_timbre", "Cross-mod: fine character of the algorithm. Synth: wavefolding, from pure to buzzy." },
@@ -129,16 +131,17 @@ inline const char* tooltip(const juce::String& id) {
     { "wrp_mode", "Cross-mod = combine your sound with the oscillator. Synth = the oscillator becomes a voice whose volume follows your input (a kick can play a sub, a hat a buzz). Cross-mod + Synth = both." },
     { "wrp_atk", "Synth: how fast the voice rises when the input gets loud." },
     { "wrp_rel", "Synth: how long the voice takes to fade after the input drops. Long = droney tails." },
-    { "wrp_notes", "Synth note per audio hit: Fixed (Pitch knob or MIDI), Scale Up or Scale Random." },
+    { "wrp_notes", "Note for each hit. Fixed = Pitch knob or MIDI. Scale Up / Down / Up-Down step through the scale, Scale Random jumps around, Walk wanders to neighbouring notes, Euclidean climbs on an even rhythmic pattern and drops to the root in between, Fibonacci follows the number sequence, Cellular Automaton and Game of Life grow evolving patterns. The Pattern knob shapes the last five." },
     { "wrp_scale", "Scale used by Scale Up / Scale Random, starting from the Pitch / Root note." },
     { "wrp_range", "How many octaves the scale notes can spread over." },
+    { "wrp_nvar", "Shapes the algorithmic note modes. Walk: chance of leaps. Euclidean: how many of 16 steps climb. Fibonacci: starting offset. Cellular Automaton: which rule (8 rules). Game of Life: how crowded the new worlds are." },
     { "wrp_tthr", "Synth: the voice is silent below this input level and opens fully 24 dB above it. Also the level a hit must reach to step the note." },
     { "wrp_tsens", "How small a jump in loudness counts as a hit (to step the note). Up = more hits." },
     { "wrp_thold", "Minimum time between hits. Raise it to stop fast rolls stepping too many notes." },
-    // Crystal
+    // Plangent
     { "rng_model", "Type of resonating object: modal (bells, plates), sympathetic strings, plucked string, FM voice, tuned strings, or string plus reverb." },
     { "rng_poly", "How many notes can ring at once." },
-    { "rng_exciter", "What makes it ring: your audio input, or an internal pluck triggered by MIDI (turns Crystal into a synth voice)." },
+    { "rng_exciter", "What makes it ring: your audio input, or an internal pluck triggered by MIDI (turns Plangent into a synth voice)." },
     { "rng_struct", "Shape of the resonator: harmonic content, string spacing or chord, depending on the model." },
     { "rng_bright", "How bright the ringing is." },
     { "rng_damp", "How long the ringing lasts. Up = shorter." },
@@ -146,14 +149,28 @@ inline const char* tooltip(const juce::String& id) {
     { "rng_pitch", "Base pitch of the resonator, and the root note of the scale. Follows MIDI notes when MIDI Pitch is on." },
     { "rng_in", "How much input is fed into the resonator." },
     { "rng_midi", "Tune the resonator from incoming MIDI notes." },
-    { "rng_trig", "What strikes the resonator: MIDI notes, hits detected in your audio, or both. With Exciter = Internal and Played By = Audio, your beat plays Crystal like a synth." },
-    { "rng_notes", "Note for each hit: Fixed (Pitch knob or MIDI), Scale Up (steps up the scale) or Scale Random (random notes from the scale)." },
+    { "rng_trig", "What strikes the resonator: MIDI notes, hits detected in your audio, or both. With Exciter = Internal and Played By = Audio, your beat plays Plangent like a synth." },
+    { "rng_notes", "Note for each hit. Fixed = Pitch knob or MIDI. Scale Up / Down / Up-Down step through the scale, Scale Random jumps around, Walk wanders to neighbouring notes, Euclidean climbs on an even rhythmic pattern and drops to the root in between, Fibonacci follows the number sequence, Cellular Automaton and Game of Life grow evolving patterns. The Pattern knob shapes the last five." },
     { "rng_scale", "Scale used by Scale Up / Scale Random, starting from the Pitch / Root note." },
     { "rng_range", "How many octaves the scale notes can spread over." },
+    { "rng_nvar", "Shapes the algorithmic note modes. Walk: chance of leaps. Euclidean: how many of 16 steps climb. Fibonacci: starting offset. Cellular Automaton: which rule (8 rules). Game of Life: how crowded the new worlds are." },
     { "rng_tthr", "Audio hits quieter than this are ignored. Watch the HIT light while you set it." },
     { "rng_tsens", "How small a jump in loudness counts as a hit. Up = more hits (ghost notes, hats); down = only strong hits." },
     { "rng_thold", "Minimum time between hits. Raise it to stop fast flams or rolls re-triggering." },
-    // Sediment
+    // Sampler
+    { "smp_sync", "DAW = the loop follows your project's tempo and bar position (slices land on the beat). Free = it plays at its own tempo, starting when loaded." },
+    { "smp_len", "How long the loop is musically. Auto guesses from the length (assuming 70-180 BPM). Set it if the guess is wrong (e.g. a half-time loop)." },
+    { "smp_quant", "Note value used by Retrigger and by grid slicing: 1/1 to 1/128, with dotted and triplet values. Scroll the mouse wheel over it to change it quickly." },
+    { "smp_algo", "How slices follow the tempo. Off = natural speed (slices are cut or leave gaps, REX-style). Tape = speed changes, so pitch follows the tempo. Granular = textured, grainy stretching. Elastic = clean stretching that keeps the pitch (WSOLA)." },
+    { "smp_density", "Chance that each slice plays. Lower it to make holes in the loop at random, a new pattern every time." },
+    { "smp_level", "Volume of the sample player." },
+    { "smp_slmode", "Hitpoints = cut where the hits are (Sensitivity sets how many). Grid = cut on the Quantize grid. Press Slice to apply." },
+    { "smp_slsens", "Hitpoints: how small a hit still makes a cut. Up = more slices." },
+    { "smp_var", "Shuffle: how many slices move and how far they travel. Low = a few neighbours swap; high = everything gets scrambled." },
+    { "smp_evolve", "Generative: every time a slice plays it may get a new pitch from the scale (Chance and Range below). Nothing is stored; the loop keeps evolving." },
+    { "smp_genamt", "Chance that a slice is repitched (by Randomize pitch or Evolve)." },
+    { "smp_genrng", "How far (in semitones, up or down) the generative pitches can go." },
+    { "smp_scale", "Scale for the generative pitches (relative to the sample's own pitch)." },    // Sediment
     { "sed_style", "Stutter = repeats and end-of-phrase bursts. Warp = rolls that speed up or slow down. Pusher = drum'n'bass style fills." },
     { "sed_subdiv", "Grid of the cuts: how many slices per bar (16 = 16th notes)." },
     { "sed_sync", "DAW = follow your project's tempo. Free = use the Free BPM knob." },
@@ -179,13 +196,14 @@ inline const char* tooltip(const juce::String& id) {
 
 // Per-slot parameters: "<prefix>_on" and "<prefix>_mix".
 // Which knobs matter for the current Sediment style (others are dimmed).
-// Crystal: trigger knobs only matter when audio plays it; range only for scale modes.
+// Plangent: trigger knobs only matter when audio plays it; range only for scale modes.
 inline bool crystalKnobActive(const juce::String& id, int trig, int notes) {
   if (id == "rng_tthr" || id == "rng_tsens" || id == "rng_thold") return trig != 0;
   if (id == "rng_range") return trig != 0 && notes != 0;
+  if (id == "rng_nvar") return trig != 0 && notes >= 5;
   return true;
 }
-// Metamorph: which controls matter in the current mode.
+// Morphic: which controls matter in the current mode.
 inline bool metamorphActive(const juce::String& id, int mode, int notes, int carrier) {
   const bool synth = mode != 0, xmod = mode != 1;
   if (id == "wrp_algo" || id == "wrp_level") return xmod;
@@ -193,6 +211,7 @@ inline bool metamorphActive(const juce::String& id, int mode, int notes, int car
   if (id == "wrp_atk" || id == "wrp_rel" || id == "wrp_tthr" || id == "wrp_tsens" || id == "wrp_thold" ||
       id == "wrp_notes") return synth;
   if (id == "wrp_scale" || id == "wrp_range") return synth && notes != 0;
+  if (id == "wrp_nvar") return synth && notes >= 5;
   return true;
 }
 inline bool sedimentKnobActive(const juce::String& id, int style) {

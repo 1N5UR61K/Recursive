@@ -1,24 +1,16 @@
 #include "PluginEditor.h"
+#include "SamplerPage.h"
+#include "Theme.h"
 
 using mmfx::Chain;
 
 namespace {
-const juce::Colour kBg(0xff121419);
-const juce::Colour kPanel(0xff1c2028);
-const juce::Colour kPanel2(0xff252a34);
-const juce::Colour kText(0xffd8dce3);
-const juce::Colour kDim(0xff8a93a3);
-
-juce::Colour accent(int moduleId) {
-  static const juce::Colour c[] = {
-    juce::Colour(0xffe2553c),  // Drive
-    juce::Colour(0xff9ad04a),  // Filter
-    juce::Colour(0xff5b8def),  // Warps
-    juce::Colour(0xff3dc9c9),  // Rings
-    juce::Colour(0xffe8a33d),  // Beads
-  };
-  return (moduleId >= 0 && moduleId < 5) ? c[moduleId] : kText;
-}
+const juce::Colour kBg = theme::bg;
+const juce::Colour kPanel = theme::panel;
+const juce::Colour kPanel2 = theme::panel2;
+const juce::Colour kText = theme::text;
+const juce::Colour kDim = theme::dim;
+juce::Colour accent(int moduleId) { return theme::accent(moduleId); }
 
 const char* blurb(int moduleId) {
   switch (moduleId) {
@@ -35,68 +27,154 @@ const char* blurb(int moduleId) {
 // ---- Look and feel ---------------------------------------------------------
 
 GrimoireLook::GrimoireLook() {
+  setDefaultSansSerifTypefaceName("Bahnschrift");  // DIN-like, ships with Windows 10/11
   setColour(juce::ResizableWindow::backgroundColourId, kBg);
   setColour(juce::Label::textColourId, kText);
   setColour(juce::Slider::textBoxTextColourId, kText);
   setColour(juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
-  setColour(juce::Slider::rotarySliderOutlineColourId, juce::Colour(0xff363c48));
+  setColour(juce::Slider::rotarySliderOutlineColourId, theme::line);
   setColour(juce::ComboBox::backgroundColourId, kPanel2);
-  setColour(juce::ComboBox::outlineColourId, juce::Colour(0xff363c48));
+  setColour(juce::ComboBox::outlineColourId, theme::brassDark);
   setColour(juce::ComboBox::textColourId, kText);
-  setColour(juce::PopupMenu::backgroundColourId, kPanel2);
+  setColour(juce::ComboBox::arrowColourId, theme::brass);
+  setColour(juce::PopupMenu::backgroundColourId, juce::Colour(0xff161a18));
+  setColour(juce::PopupMenu::textColourId, kText);
+  setColour(juce::PopupMenu::highlightedBackgroundColourId, theme::phosphorDim);
+  setColour(juce::PopupMenu::highlightedTextColourId, theme::phosphor.brighter(0.4f));
   setColour(juce::TextButton::buttonColourId, kPanel2);
+  setColour(juce::TextButton::buttonOnColourId, theme::phosphorDim);
   setColour(juce::TextButton::textColourOffId, kText);
+  setColour(juce::TextButton::textColourOnId, theme::phosphor);
   setColour(juce::ToggleButton::textColourId, kText);
+  setColour(juce::TooltipWindow::backgroundColourId, juce::Colour(0xff1b1f1d));
+  setColour(juce::TooltipWindow::textColourId, kText);
+  setColour(juce::TooltipWindow::outlineColourId, theme::brassDark);
 }
 
 void GrimoireLook::drawRotarySlider(juce::Graphics& g, int x, int y, int w, int h, float pos,
                                   float start, float end, juce::Slider& s) {
-  auto bounds = juce::Rectangle<float>(float(x), float(y), float(w), float(h)).reduced(4.0f);
+  auto bounds = juce::Rectangle<float>(float(x), float(y), float(w), float(h)).reduced(5.0f);
   float radius = std::min(bounds.getWidth(), bounds.getHeight()) * 0.5f;
   auto centre = bounds.getCentre();
   float angle = start + pos * (end - start);
-  float lw = 3.5f;
-  juce::Path track;
-  track.addCentredArc(centre.x, centre.y, radius - lw, radius - lw, 0.0f, start, end, true);
-  g.setColour(s.findColour(juce::Slider::rotarySliderOutlineColourId));
-  g.strokePath(track, juce::PathStrokeType(lw, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+  const float lw = 2.6f;
+  const auto col = s.findColour(juce::Slider::rotarySliderFillColourId);
 
-  // Bipolar parameters fill from the centre.
+  // Engraved tick ring.
+  g.setColour(theme::line);
+  for (int i = 0; i <= 10; ++i) {
+    const float a = start + (end - start) * float(i) / 10.0f;
+    g.drawLine(juce::Line<float>(centre.getPointOnCircumference(radius + 1.0f, a),
+                                 centre.getPointOnCircumference(radius - 2.0f, a)), 1.0f);
+  }
+  juce::Path track;
+  track.addCentredArc(centre.x, centre.y, radius - lw - 2.0f, radius - lw - 2.0f, 0.0f, start, end, true);
+  g.setColour(theme::screen);
+  g.strokePath(track, juce::PathStrokeType(lw + 1.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+
+  // Bipolar parameters fill from the centre; the value arc glows.
   bool bipolar = s.getMinimum() < 0.0 && s.getMaximum() > 0.0;
   float from = bipolar ? (start + end) * 0.5f : start;
   juce::Path fill;
-  fill.addCentredArc(centre.x, centre.y, radius - lw, radius - lw, 0.0f,
+  fill.addCentredArc(centre.x, centre.y, radius - lw - 2.0f, radius - lw - 2.0f, 0.0f,
                      std::min(from, angle), std::max(from, angle), true);
-  g.setColour(s.findColour(juce::Slider::rotarySliderFillColourId));
-  g.strokePath(fill, juce::PathStrokeType(lw, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+  if (std::abs(angle - from) > 0.01f) theme::glowStroke(g, fill, col, lw);
 
-  g.setColour(kPanel2);
-  g.fillEllipse(juce::Rectangle<float>(radius * 1.25f, radius * 1.25f).withCentre(centre));
-  juce::Point<float> tip = centre.getPointOnCircumference(radius * 0.55f, angle);
+  // Brass-rimmed knob body.
+  auto body = juce::Rectangle<float>(radius * 1.22f, radius * 1.22f).withCentre(centre);
+  g.setGradientFill(juce::ColourGradient(juce::Colour(0xff2e3431), body.getX(), body.getY(),
+                                         juce::Colour(0xff121513), body.getRight(), body.getBottom(), false));
+  g.fillEllipse(body);
+  g.setGradientFill(juce::ColourGradient(theme::brass, body.getX(), body.getY(), theme::brassDark,
+                                         body.getRight(), body.getBottom(), false));
+  g.drawEllipse(body, 1.4f);
+  juce::Point<float> tip = centre.getPointOnCircumference(radius * 0.52f, angle);
   g.setColour(kText);
-  g.drawLine({ centre.getPointOnCircumference(radius * 0.15f, angle), tip }, 2.0f);
+  g.drawLine({ centre.getPointOnCircumference(radius * 0.12f, angle), tip }, 2.0f);
 }
 
 void GrimoireLook::drawToggleButton(juce::Graphics& g, juce::ToggleButton& b, bool hi, bool) {
   auto r = b.getLocalBounds().toFloat().reduced(1.0f);
   bool on = b.getToggleState();
   auto col = b.findColour(juce::ToggleButton::tickColourId);
-  if (b.getButtonText().isEmpty()) {  // power button: a round LED
+  if (b.getButtonText().isEmpty()) {  // power button: a glowing LED in a brass bezel
     auto d = std::min(r.getWidth(), r.getHeight()) - 2.0f;
     auto led = juce::Rectangle<float>(d, d).withCentre(r.getCentre());
-    g.setColour(on ? col : kPanel2.brighter(0.2f));
-    g.fillEllipse(led);
-    g.setColour(on ? col.brighter(0.5f) : kDim);
+    if (on) {
+      g.setColour(col.withAlpha(0.18f));
+      g.fillEllipse(led.expanded(4.0f));
+    }
+    g.setColour(on ? col : juce::Colour(0xff1a1d1b));
+    g.fillEllipse(led.reduced(2.0f));
+    g.setColour(on ? col.brighter(0.6f).withAlpha(0.8f) : theme::line);
+    g.fillEllipse(led.reduced(d * 0.32f).translated(-d * 0.1f, -d * 0.1f).withSize(d * 0.18f, d * 0.18f));
+    g.setColour(theme::brassDark.brighter(0.2f));
     g.drawEllipse(led, 1.2f);
     return;
   }
-  g.setColour(on ? col.withAlpha(0.85f) : (hi ? kPanel2.brighter(0.1f) : kPanel2));
-  g.fillRoundedRectangle(r, 5.0f);
-  g.setColour(on ? kBg : kText);
+  g.setColour(on ? col.withAlpha(0.22f) : (hi ? kPanel2.brighter(0.08f) : kPanel2));
+  g.fillRoundedRectangle(r, 4.0f);
+  g.setColour(on ? col : theme::brassDark);
+  g.drawRoundedRectangle(r.reduced(0.5f), 4.0f, 1.0f);
+  // A little "lamp" on the left.
+  auto lamp = r.withWidth(r.getHeight()).reduced(r.getHeight() * 0.33f);
+  g.setColour(on ? col : theme::line);
+  g.fillEllipse(lamp.translated(4.0f, 0.0f));
+  g.setColour(on ? col.brighter(0.3f) : kText);
   g.setFont(juce::FontOptions(13.0f, juce::Font::bold));
-  g.drawText(b.getButtonText(), r, juce::Justification::centred);
+  g.drawText(b.getButtonText().toUpperCase(), r.withTrimmedLeft(r.getHeight() * 0.7f), juce::Justification::centred);
 }
 
+void GrimoireLook::drawButtonBackground(juce::Graphics& g, juce::Button& b, const juce::Colour&, bool hi, bool down) {
+  auto r = b.getLocalBounds().toFloat().reduced(0.5f);
+  const bool on = b.getToggleState();
+  g.setColour(down ? theme::phosphorDim.withAlpha(0.6f) : on ? theme::phosphorDim.withAlpha(0.45f)
+                                                            : hi ? kPanel2.brighter(0.1f) : kPanel2);
+  g.fillRoundedRectangle(r, 4.0f);
+  g.setColour(hi || on ? theme::brass : theme::brassDark);
+  g.drawRoundedRectangle(r, 4.0f, 1.0f);
+}
+
+juce::Font GrimoireLook::getTextButtonFont(juce::TextButton&, int h) {
+  return juce::Font(juce::FontOptions(std::min(14.5f, float(h) * 0.58f), juce::Font::bold));
+}
+
+void GrimoireLook::drawComboBox(juce::Graphics& g, int w, int h, bool, int, int, int, int, juce::ComboBox& box) {
+  auto r = juce::Rectangle<float>(0, 0, float(w), float(h)).reduced(0.5f);
+  g.setColour(kPanel2);
+  g.fillRoundedRectangle(r, 4.0f);
+  g.setColour(box.isMouseOver(true) ? theme::brass : theme::brassDark);
+  g.drawRoundedRectangle(r, 4.0f, 1.0f);
+  juce::Path arrow;
+  const float ax = float(w) - 16.0f, ay = float(h) * 0.5f;
+  arrow.addTriangle(ax - 4.0f, ay - 2.0f, ax + 4.0f, ay - 2.0f, ax, ay + 3.0f);
+  g.setColour(theme::brass);
+  g.fillPath(arrow);
+}
+
+juce::Font GrimoireLook::getComboBoxFont(juce::ComboBox& b) {
+  return juce::Font(juce::FontOptions(std::min(15.0f, float(b.getHeight()) * 0.6f)));
+}
+
+juce::Font GrimoireLook::getPopupMenuFont() { return juce::Font(juce::FontOptions(15.0f)); }
+
+void GrimoireLook::drawLinearSlider(juce::Graphics& g, int x, int y, int w, int h, float pos, float, float,
+                                    juce::Slider::SliderStyle style, juce::Slider& s) {
+  if (style != juce::Slider::LinearBar) {
+    LookAndFeel_V4::drawLinearSlider(g, x, y, w, h, pos, 0, 0, style, s);
+    return;
+  }
+  auto r = juce::Rectangle<float>(float(x), float(y), float(w), float(h));
+  g.setColour(theme::screen);
+  g.fillRoundedRectangle(r, 3.0f);
+  const auto col = s.findColour(juce::Slider::trackColourId);
+  g.setColour(col.withAlpha(0.35f));
+  g.fillRoundedRectangle(r.withWidth(std::max(2.0f, pos - float(x))), 3.0f);
+  g.setColour(col);
+  g.fillRect(juce::Rectangle<float>(std::max(r.getX(), pos - 1.5f), r.getY() + 2.0f, 1.5f, r.getHeight() - 4.0f));
+  g.setColour(theme::brassDark);
+  g.drawRoundedRectangle(r.reduced(0.5f), 3.0f, 1.0f);
+}
 // ---- Slot card -------------------------------------------------------------
 
 SlotCard::SlotCard(GrimoireView& e, GrimoireProcessor& p, int id) : moduleId(id), editor(e) {
@@ -129,30 +207,34 @@ SlotCard::SlotCard(GrimoireView& e, GrimoireProcessor& p, int id) : moduleId(id)
 void SlotCard::paint(juce::Graphics& g) {
   auto r = getLocalBounds().toFloat().reduced(1.0f);
   auto col = accent(moduleId);
-  g.setColour(selected ? kPanel2 : kPanel);
-  g.fillRoundedRectangle(r, 8.0f);
-  g.setColour(hover ? kText : (selected ? col : col.withAlpha(0.35f)));
-  g.drawRoundedRectangle(r, 8.0f, selected || hover ? 2.0f : 1.0f);
-  g.setColour(col);
-  g.fillRoundedRectangle(r.removeFromTop(5.0f).reduced(8.0f, 0.0f), 2.0f);
+  g.setColour((selected ? kPanel2 : kPanel).withAlpha(0.94f));
+  g.fillRoundedRectangle(r, 6.0f);
+  g.setColour(hover ? kText : (selected ? theme::brass : theme::brassDark.withAlpha(0.6f)));
+  g.drawRoundedRectangle(r, 6.0f, selected || hover ? 1.6f : 1.0f);
+  // Glowing accent line on top.
+  juce::Path top;
+  top.startNewSubPath(r.getX() + 10.0f, r.getY() + 3.0f);
+  top.lineTo(r.getRight() - 10.0f, r.getY() + 3.0f);
+  if (selected) theme::glowStroke(g, top, col, 1.6f);
+  else { g.setColour(col.withAlpha(0.6f)); g.strokePath(top, juce::PathStrokeType(1.4f)); }
 
-  g.setColour(kDim);
-  g.setFont(juce::FontOptions(11.0f));
-  g.drawText(juce::String(position + 1), 10, 12, 20, 16, juce::Justification::left);
+  g.setColour(theme::brass.withAlpha(0.8f));
+  g.setFont(juce::FontOptions(11.0f, juce::Font::bold));
+  static const char* numerals[] = { "I", "II", "III", "IV", "V" };
+  g.drawText(numerals[juce::jlimit(0, 4, position)], 10, 12, 30, 16, juce::Justification::left);
   g.setColour(kText);
-  g.setFont(juce::FontOptions(17.0f, juce::Font::bold));
+  g.setFont(juce::FontOptions(19.0f, juce::Font::bold).withHorizontalScale(1.0f));
   g.drawText(juce::String(Chain::moduleName(moduleId)).toUpperCase(), 10, 28, getWidth() - 20, 22,
              juce::Justification::left);
 
-  // Output level meter.
-  auto meter = juce::Rectangle<float>(10.0f, 56.0f, float(getWidth()) - 20.0f, 4.0f);
-  g.setColour(kBg);
-  g.fillRoundedRectangle(meter, 2.0f);
+  // Output level meter (a phosphor bar).
+  auto meter = juce::Rectangle<float>(10.0f, 56.0f, float(getWidth()) - 20.0f, 3.0f);
+  g.setColour(theme::screen);
+  g.fillRoundedRectangle(meter, 1.5f);
   float lv = juce::jlimit(0.0f, 1.0f, level);
-  g.setColour(lv > 0.95f ? juce::Colour(0xffff4040) : col);
-  g.fillRoundedRectangle(meter.withWidth(meter.getWidth() * lv), 2.0f);
+  g.setColour(lv > 0.95f ? theme::warn : col);
+  g.fillRoundedRectangle(meter.withWidth(meter.getWidth() * lv), 1.5f);
 }
-
 void SlotCard::resized() {
   power.setBounds(getWidth() - 32, 12, 22, 22);
   auto b = getLocalBounds().reduced(8);
@@ -351,12 +433,16 @@ void ModulePage::timerCallback() {
 
 void ModulePage::paint(juce::Graphics& g) {
   auto r = getLocalBounds().toFloat();
-  g.setColour(kPanel);
+  g.setColour(kPanel.withAlpha(0.92f));
   g.fillRoundedRectangle(r, 10.0f);
+  g.setColour(theme::brass.withAlpha(0.25f));
+  g.drawRoundedRectangle(r.reduced(0.5f), 10.0f, 1.0f);
   g.setColour(accent(moduleId));
-  g.fillRoundedRectangle(r.withWidth(5.0f).reduced(0.0f, 12.0f), 2.0f);
+  g.fillRoundedRectangle(r.withWidth(3.0f).reduced(0.0f, 12.0f), 1.5f);
+  theme::sigil(g, { 34.0f, 24.0f }, 11.0f, accent(moduleId), 1.0f, 2);
+  g.setColour(kText);
   g.setFont(juce::FontOptions(22.0f, juce::Font::bold));
-  g.drawText(juce::String(Chain::moduleName(moduleId)).toUpperCase(), 22, 10, 200, 28, juce::Justification::left);
+  g.drawText(juce::String(Chain::moduleName(moduleId)).toUpperCase(), 54, 10, 300, 28, juce::Justification::left);
   if (detector != nullptr) {  // HIT light: flashes on every detected audio hit
     auto light = hitLightArea().toFloat();
     auto col = accent(moduleId);
@@ -440,6 +526,8 @@ void ModulePage::resized() {
 
 // ---- Editor ----------------------------------------------------------------
 
+static constexpr int kSamplerPage = 5;
+
 GrimoireView::GrimoireView(GrimoireProcessor& p) : proc(p) {
   setLookAndFeel(&look);
   for (int id = 0; id < Chain::kSlots; ++id) {
@@ -450,11 +538,12 @@ GrimoireView::GrimoireView(GrimoireProcessor& p) : proc(p) {
   auto setupGain = [&](juce::Slider& s, juce::Label& l, const char* id, const char* text) {
     s.setSliderStyle(juce::Slider::RotaryHorizontalVerticalDrag);
     s.setTextBoxStyle(juce::Slider::TextBoxRight, false, 64, 18);
-    s.setColour(juce::Slider::rotarySliderFillColourId, kText.withAlpha(0.7f));
+    s.setColour(juce::Slider::rotarySliderFillColourId, theme::brass);
     s.setColour(juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
     addAndMakeVisible(s);
     l.setText(text, juce::dontSendNotification);
-    l.setColour(juce::Label::textColourId, kDim);
+    l.setColour(juce::Label::textColourId, theme::brass);
+    l.setFont(juce::FontOptions(13.0f, juce::Font::bold));
     addAndMakeVisible(l);
     return std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(p.apvts, id, s);
   };
@@ -464,13 +553,14 @@ GrimoireView::GrimoireView(GrimoireProcessor& p) : proc(p) {
   outGain.setDoubleClickReturnValue(true, 0.0);
   inGain.setTooltip(params::tooltip("in_gain"));
   outGain.setTooltip(params::tooltip("out_gain"));
-  resetOrder.setTooltip("Put the modules back in the default order: Magma > Erosion > Metamorph > Crystal > Sediment.");
+  resetOrder.setTooltip("Put the modules back in the default order: Erosion > Magma > Morphic > Plangent > Sediment.");
 
   info.setColour(juce::Label::textColourId, kDim);
   info.setJustificationType(juce::Justification::centred);
+  info.setTooltip("Recursive's processing delay. Your DAW compensates for it automatically.");
   addAndMakeVisible(info);
 
-  resetOrder.onClick = [this] { proc.setOrder(Chain::defaultOrder()); layoutCards(); };
+  resetOrder.onClick = [this] { proc.changeOrder(Chain::defaultOrder()); layoutCards(); };
   addAndMakeVisible(resetOrder);
 
   sizeBox.addItem("Size: Auto", 1);
@@ -482,15 +572,22 @@ GrimoireView::GrimoireView(GrimoireProcessor& p) : proc(p) {
   };
   addAndMakeVisible(sizeBox);
 
-  // Input source + sample player.
+  // Undo / redo.
+  undoBtn.onClick = [this] { proc.undo(); afterUndo(); };
+  redoBtn.onClick = [this] { proc.redo(); afterUndo(); };
+  addAndMakeVisible(undoBtn);
+  addAndMakeVisible(redoBtn);
+  setWantsKeyboardFocus(true);
+
+  // Input source + sampler.
   if (auto* srcParam = dynamic_cast<juce::AudioParameterChoice*>(p.apvts.getParameter("in_src")))
     sourceBox.addItemList(srcParam->choices, 1);
   sourceBox.setTooltip(params::tooltip("in_src"));
   aSource = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment>(p.apvts, "in_src", sourceBox);
   addAndMakeVisible(sourceBox);
-  sampleButton.onClick = [this] { showSampleMenu(); };
+  sampleButton.onClick = [this] { select(kSamplerPage); };
+  sampleButton.setClickingTogglesState(false);
   addAndMakeVisible(sampleButton);
-  sampleError = p.lastSampleError;
   updateSampleButton();
 
   setSize(kWidth, kHeight);
@@ -500,18 +597,60 @@ GrimoireView::GrimoireView(GrimoireProcessor& p) : proc(p) {
 
 GrimoireView::~GrimoireView() { setLookAndFeel(nullptr); }
 
+void GrimoireView::afterUndo() {
+  layoutCards();
+  if (page) page->repaint();
+  updateUndoButtons();
+}
+
+void GrimoireView::updateUndoButtons() {
+  auto& um = proc.undoManager;
+  undoBtn.setEnabled(um.canUndo());
+  redoBtn.setEnabled(um.canRedo());
+  undoBtn.setTooltip(um.canUndo() ? "Undo: " + um.getUndoDescription() + "   (Ctrl+Z)" : "Nothing to undo");
+  redoBtn.setTooltip(um.canRedo() ? "Redo: " + um.getRedoDescription() + "   (Ctrl+Y / Ctrl+Shift+Z)" : "Nothing to redo");
+}
+
+bool GrimoireView::keyPressed(const juce::KeyPress& k) {
+  const bool cmd = k.getModifiers().isCommandDown() || k.getModifiers().isCtrlDown();
+  if (!cmd) return false;
+  const int c = k.getKeyCode();
+  if ((c == 'Z' || c == 'z') && k.getModifiers().isShiftDown()) { proc.redo(); afterUndo(); return true; }
+  if (c == 'Z' || c == 'z') { proc.undo(); afterUndo(); return true; }
+  if (c == 'Y' || c == 'y') { proc.redo(); afterUndo(); return true; }
+  return false;
+}
+
 void GrimoireView::paint(juce::Graphics& g) {
-  g.fillAll(kBg);
+  if (backdrop.getWidth() != getWidth() || backdrop.getHeight() != getHeight())
+    backdrop = theme::backdrop(getWidth(), getHeight());
+  g.drawImageAt(backdrop, 0, 0);
+
+  // Faint brass geometry behind the header.
+  {
+    juce::Path geo;
+    const juce::Point<float> c(float(getWidth()) * 0.5f, -40.0f);
+    for (int i = 1; i <= 4; ++i) geo.addEllipse(c.x - 90.0f * i, c.y - 90.0f * i, 180.0f * i, 180.0f * i);
+    g.setColour(theme::brass.withAlpha(0.035f));
+    g.strokePath(geo, juce::PathStrokeType(1.0f));
+  }
+
+  // Title: sigil + letter-spaced name.
+  theme::sigil(g, { 42.0f, 27.0f }, 17.0f, theme::phosphor, 1.1f, 3);
   g.setColour(kText);
-  g.setFont(juce::FontOptions(24.0f, juce::Font::bold));
-  g.drawText("GRIMOIRE", 24, 12, 300, 30, juce::Justification::left);
+  g.setFont(juce::FontOptions(26.0f, juce::Font::plain).withKerningFactor(0.32f));
+  g.drawText("RECURSIVE", 70, 9, 320, 30, juce::Justification::left);
+  g.setColour(theme::brass.withAlpha(0.8f));
+  g.setFont(juce::FontOptions(10.5f).withKerningFactor(0.4f));
+  g.drawText("SOURCERY AUDIO", 72, 36, 200, 12, juce::Justification::left);
+
   g.setColour(kDim);
   g.setFont(juce::FontOptions(12.5f));
-  g.drawText("drag a module to reorder  -  click to edit  -  LED = on/off", sizeBox.getX() - 414, 18, 400, 20,
+  g.drawText("drag a module to reorder  -  click to edit  -  LED = on/off", undoBtn.getX() - 414, 18, 400, 20,
              juce::Justification::right);
 
   // Signal flow arrows between the cards.
-  g.setColour(kDim);
+  g.setColour(theme::brass);
   g.setFont(juce::FontOptions(12.0f, juce::Font::bold));
   g.drawText("IN", stripArea.getX() - 30, stripArea.getCentreY() - 8, 26, 16, juce::Justification::centred);
   g.drawText("OUT", stripArea.getRight() + 2, stripArea.getCentreY() - 8, 34, 16, juce::Justification::centred);
@@ -520,22 +659,26 @@ void GrimoireView::paint(juce::Graphics& g) {
     auto a = cards[size_t(order[size_t(pos)])]->getBounds();
     float x0 = float(a.getRight()) + 2.0f, x1 = x0 + 10.0f, y = float(a.getCentreY());
     juce::Path arrow;
-    arrow.addArrow({ x0, y, x1, y }, 1.5f, 7.0f, 5.0f);
+    arrow.addArrow({ x0, y, x1, y }, 1.2f, 6.0f, 5.0f);
     g.fillPath(arrow);
   }
 
-  // Sample playback position under the sample button.
+  // Footer rule.
+  g.setColour(theme::brassDark.withAlpha(0.5f));
+  g.drawHorizontalLine(getHeight() - 56, 24.0f, float(getWidth() - 24));
+
+  // Sample playback position under the sampler button.
   auto bar = sampleBarArea();
   if (!shownSample.isEmpty()) {
-    g.setColour(kDim.withAlpha(0.35f));
+    g.setColour(theme::screen);
     g.fillRect(bar);
-    g.setColour(kText.withAlpha(0.75f));
+    g.setColour(theme::accent(kSamplerPage));
     g.fillRect(bar.withWidth(juce::jmax(1, juce::roundToInt(bar.getWidth() * shownSamplePos))));
   }
   if (dropHover) {
-    g.setColour(kText.withAlpha(0.8f));
-    g.drawRect(getLocalBounds().reduced(3), 3);
-    g.setFont(juce::FontOptions(14.0f, juce::Font::bold));
+    g.setColour(theme::phosphor.withAlpha(0.8f));
+    g.drawRect(getLocalBounds().reduced(3), 2);
+    g.setFont(juce::FontOptions(15.0f, juce::Font::bold));
     g.drawText("Drop to load as sample", sampleButton.getBounds().translated(0, -30).expanded(60, 0),
                juce::Justification::centred);
   }
@@ -543,54 +686,24 @@ void GrimoireView::paint(juce::Graphics& g) {
 
 juce::Rectangle<int> GrimoireView::sampleBarArea() const {
   auto b = sampleButton.getBounds();
-  return { b.getX() + 2, b.getBottom() + 2, b.getWidth() - 4, 3 };
+  return { b.getX() + 2, b.getBottom() + 2, b.getWidth() - 4, 2 };
 }
 
 void GrimoireView::updateSampleButton() {
   shownSample = proc.getSampleName();
-  juce::String text = shownSample.isEmpty() ? "Load sample..." : shownSample;
-  sampleButton.setButtonText(text);
-  juce::String tip = shownSample.isEmpty()
-      ? "Load an audio file (WAV, AIFF, FLAC, OGG, MP3) to use as the input. You can also drag a file onto the window."
-      : "Loaded: " + shownSample + ". Click to load another or remove it. Set the source menu to Sample to hear it.";
-  if (sampleError.isNotEmpty()) tip = sampleError + "\n" + tip;
+  sampleButton.setButtonText(shownSample.isEmpty() ? "SAMPLER" : "SAMPLER: " + shownSample);
+  juce::String tip = "Open the sampler: load a loop, slice it, rearrange, reverse, repitch, stretch and retrigger "
+                     "the slices. Set the source menu to Sample to hear it.";
+  if (proc.lastSampleError.isNotEmpty()) tip = proc.lastSampleError + "\n" + tip;
   sampleButton.setTooltip(tip);
-  sampleButton.setColour(juce::TextButton::textColourOffId, sampleError.isNotEmpty() ? juce::Colour(0xffff7a6a) : kText);
+  sampleButton.setColour(juce::TextButton::textColourOffId, proc.lastSampleError.isNotEmpty() ? theme::warn : kText);
   repaint();
 }
 
 void GrimoireView::loadSampleFile(const juce::File& f) {
-  juce::String err;
-  if (proc.loadSample(f, err)) {
-    sampleError = {};
-    // Picking a sample while on "Live Input" almost always means "play it".
-    if (auto* sp = proc.apvts.getParameter("in_src"))
-      if (juce::roundToInt(sp->convertFrom0to1(sp->getValue())) == 0)
-        sp->setValueNotifyingHost(sp->convertTo0to1(1.0f));
-  } else {
-    sampleError = err;
-  }
+  select(kSamplerPage);
+  if (auto* sp = dynamic_cast<SamplerPage*>(page.get())) sp->loadFile(f);
   updateSampleButton();
-}
-
-void GrimoireView::showSampleMenu() {
-  auto openChooser = [this] {
-    chooser = std::make_unique<juce::FileChooser>("Load a sample", juce::File(), GrimoireProcessor::sampleFormats());
-    chooser->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
-                         [this](const juce::FileChooser& fc) {
-                           auto f = fc.getResult();
-                           if (f.existsAsFile()) loadSampleFile(f);
-                         });
-  };
-  if (proc.getSampleName().isEmpty()) { openChooser(); return; }
-  juce::PopupMenu m;
-  m.addItem(1, "Load another sample...");
-  m.addItem(2, "Remove sample");
-  m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&sampleButton),
-                  [this, openChooser](int r) {
-                    if (r == 1) openChooser();
-                    if (r == 2) { proc.clearSample(); sampleError = {}; updateSampleButton(); }
-                  });
 }
 
 bool GrimoireView::isInterestedInFileDrag(const juce::StringArray& files) {
@@ -611,6 +724,8 @@ void GrimoireView::filesDropped(const juce::StringArray& files, int, int) {
 void GrimoireView::resized() {
   auto r = getLocalBounds();
   sizeBox.setBounds(getWidth() - 24 - 130, 14, 130, 26);
+  redoBtn.setBounds(sizeBox.getX() - 10 - 56, 14, 56, 26);
+  undoBtn.setBounds(redoBtn.getX() - 6 - 56, 14, 56, 26);
   r.removeFromTop(52);
   stripArea = r.removeFromTop(118).reduced(48, 4);
   r.removeFromTop(10);
@@ -618,16 +733,16 @@ void GrimoireView::resized() {
   pageArea = r.reduced(24, 4);
   if (page) page->setBounds(pageArea);
 
-  inLabel.setBounds(footer.removeFromLeft(34));
-  inGain.setBounds(footer.removeFromLeft(130));
+  inLabel.setBounds(footer.removeFromLeft(30));
+  inGain.setBounds(footer.removeFromLeft(124));
+  footer.removeFromLeft(12);
+  outLabel.setBounds(footer.removeFromLeft(38));
+  outGain.setBounds(footer.removeFromLeft(124));
   footer.removeFromLeft(16);
-  outLabel.setBounds(footer.removeFromLeft(40));
-  outGain.setBounds(footer.removeFromLeft(130));
-  footer.removeFromLeft(18);
   sourceBox.setBounds(footer.removeFromLeft(168).reduced(0, 4));
   footer.removeFromLeft(8);
-  sampleButton.setBounds(footer.removeFromLeft(190).reduced(0, 4));
-  resetOrder.setBounds(footer.removeFromRight(130).reduced(0, 4));
+  sampleButton.setBounds(footer.removeFromLeft(214).reduced(0, 4));
+  resetOrder.setBounds(footer.removeFromRight(120).reduced(0, 4));
   info.setBounds(footer);
   layoutCards();
 }
@@ -647,9 +762,13 @@ void GrimoireView::layoutCards() {
 }
 
 void GrimoireView::select(int moduleId) {
+  if (moduleId == selected && page != nullptr) return;
   selected = moduleId;
   for (auto& c : cards) { c->selected = c->moduleId == moduleId; c->repaint(); }
-  page = std::make_unique<ModulePage>(proc, moduleId);
+  sampleButton.setToggleState(moduleId == kSamplerPage, juce::dontSendNotification);
+  page.reset();
+  if (moduleId == kSamplerPage) page = std::make_unique<SamplerPage>(proc);
+  else page = std::make_unique<ModulePage>(proc, moduleId);
   addAndMakeVisible(*page);
   page->setBounds(pageArea);
 }
@@ -664,7 +783,7 @@ void GrimoireView::moveModule(int moduleId, int newPosition) {
   v.insert(v.begin() + newPosition, moduleId);
   std::array<int, Chain::kSlots> o;
   std::copy(v.begin(), v.end(), o.begin());
-  proc.setOrder(o);
+  proc.changeOrder(o);
   layoutCards();
 }
 
@@ -685,18 +804,17 @@ void GrimoireView::timerCallback() {
     card->level = lv > card->level ? lv : card->level * 0.85f;
     card->repaint();
   }
-  if (proc.getOrder() != shownOrder) layoutCards();  // e.g. state restored by the host
+  if (proc.getOrder() != shownOrder) layoutCards();  // e.g. state restored by the host, or undo
   float ms = 1000.0f * float(proc.latencySamples.load()) / float(std::max(1.0, proc.getSampleRate()));
   info.setText("latency " + juce::String(ms, 1) + " ms", juce::dontSendNotification);
-  info.setTooltip("Grimoire's processing delay. Your DAW compensates for it automatically.");
   if (proc.getSampleName() != shownSample) updateSampleButton();  // e.g. a project was loaded
-  const float sp = proc.samplePosition.load();
+  const float sp = proc.getPlayer().loopPhase.load();
   if (!shownSample.isEmpty() && std::abs(sp - shownSamplePos) > 0.001f) {
     shownSamplePos = sp;
     repaint(sampleBarArea());
   }
+  updateUndoButtons();
 }
-
 // ---- Resizable window ------------------------------------------------------
 
 // The window size is stored as "uiScale" (percent of the 1000x830 design) in the

@@ -9,6 +9,7 @@
 #include <string>
 #include <vector>
 #include "chain.h"
+#include "sampler/sample_player.h"
 #if defined(__SSE__) || defined(_M_X64)
 #include <xmmintrin.h>
 #include <pmmintrin.h>
@@ -120,8 +121,119 @@ static void diagTrigger(int sr) {
   }
 }
 
+// Sample player / slicer: a 2 s, 4-beat loop at 120 BPM played in sync at other tempos.
+static void testSampler(int sr) {
+  std::vector<float> l, r; makeInput(l, r, sr, 2.0);
+  const int len = int(l.size());
+  printf("\n-- Sample player --\n");
+  printf("auto length: %.0f beats (expect 4)\n", SamplePlayer::autoBeats(len, sr));
+  auto map = std::make_unique<SliceMap>();
+  SamplePlayer::sliceHitpoints(l.data(), r.data(), len, sr, 0.5f, *map);
+  map->sampleId = l.data();
+  printf("hitpoint slices: %d (expect 8: 4 kicks + 4 hats)  starts:", map->count);
+  for (int i = 0; i < map->count; ++i) printf(" %.3f", map->start[i] / double(sr));
+  printf("\n");
+  {
+    auto m2 = std::make_unique<SliceMap>();
+    SamplePlayer::sliceHitpoints(l.data(), r.data(), len, sr, 0.95f, *m2);
+    printf("hitpoint slices at 95%% sensitivity: %d\n", m2->count);
+  }
+  auto grid = std::make_unique<SliceMap>();
+  SamplePlayer::sliceGrid(len, 4.0, Quantize::beats(11), *grid);
+  printf("grid 1/16 slices: %d (expect 16)   1/8T = %.4f beats, 1/4D = %.3f, 1/128 = %.5f\n", grid->count,
+         Quantize::beats(9), Quantize::beats(4), Quantize::beats(19));
+
+  auto box = std::make_unique<SliceMapBox>();
+  auto play = [&](const char* name, int algo, double bpm, double seconds, bool compare,
+                  std::function<void(SliceMap&)> edit, float density = 1.0f) {
+    SliceMap m = *map;
+    if (edit) edit(m);
+    box->publish(m);
+    auto p = std::make_unique<SamplePlayer>();
+    p->prepare(sr);
+    p->params.algo = algo;
+    p->params.density = density;
+    p->setSample(l.data(), r.data(), len, sr, l.data());
+    const int n = int(seconds * sr), block = 256;
+    std::vector<float> ol(n), orr(n);
+    SamplePlayer::Transport t; t.synced = true; t.playing = true; t.bpm = bpm;
+    auto t0 = std::chrono::steady_clock::now();
+    for (int o = 0; o < n; o += block) {
+      const int b = std::min(block, n - o);
+      t.ppq = double(o) / sr * bpm / 60.0;
+      p->process(&ol[o], &orr[o], b, t, *box);
+    }
+    const double cpu = 100.0 * std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() / seconds;
+    float peak = 0, step = 0; bool nan = false; double err = 0, ref = 0;
+    for (int i = 0; i < n; ++i) {
+      if (!std::isfinite(ol[i])) nan = true;
+      peak = std::max(peak, std::fabs(ol[i]));
+      if (i > 0) step = std::max(step, std::fabs(ol[i] - ol[i - 1]));
+      if (compare) { const float x = l[i % len]; err += (ol[i] - x) * (ol[i] - x); ref += x * x; }
+    }
+    writeWav(std::string("out_smp_") + name + ".wav", ol, orr, sr);
+    printf("%-26s peak %.3f  max step %.3f  %s  cpu %.2f%%", name, peak, step, nan ? "NaN!" : "ok", cpu);
+    if (compare) {
+      printf("  diff vs original %.1f dB", 10.0 * std::log10(err / std::max(ref, 1e-9) + 1e-12));
+      {  // best lag in 0.55..0.60 s
+        int bestD = 0; double bestE = 1e30;
+        for (int d = -4000; d <= 4000; ++d) {
+          double e = 0;
+          for (int i = 26400; i < 28800; i += 4) { double x = ol[i] - l[(i - d + len) % len]; e += x * x; }
+          if (e < bestE) { bestE = e; bestD = d; }
+        }
+        printf("  [lag %d, err %.4f]", bestD, bestE);
+      }
+      int shown = 0;
+      for (int i = 0; i < n && shown < 3; ++i)
+        if (std::fabs(ol[i] - l[i % len]) > 0.02f) { printf("\n    first diffs at %d (%.4fs): out %.3f in %.3f", i, double(i) / sr, ol[i], l[i % len]); ++shown; i += sr / 20; }
+    }
+    printf("\n");
+  };
+  float inStep = 0;
+  for (int i = 1; i < len; ++i) inStep = std::max(inStep, std::fabs(l[i] - l[i - 1]));
+  printf("(input max step %.3f)\n", inStep);
+  play("off_120_identity", SamplePlayer::ALGO_OFF, 120.0, 4.0, true, nullptr);
+  play("off_120_oneslice", SamplePlayer::ALGO_OFF, 120.0, 4.0, true, [&](SliceMap& m) { m.count = 1; m.start[1] = len; });
+  play("elastic_120_identity", SamplePlayer::ALGO_ELASTIC, 120.0, 4.0, true, nullptr);
+  for (int a = 0; a < 4; ++a) {
+    const char* names[] = { "off", "tape", "granular", "elastic" };
+    play((std::string(names[a]) + "_140").c_str(), a, 140.0, 6.0, false, nullptr);
+    play((std::string(names[a]) + "_95").c_str(), a, 95.0, 6.0, false, nullptr);
+  }
+  auto edits = [](SliceMap& m) {
+    std::swap(m.order[1], m.order[5]);
+    m.reverse[2] = true;
+    m.pitch[3] = 7.0f;
+    m.pitch[4] = -12.0f;
+    m.retrig[0] = float(Quantize::beats(11));
+    m.retrig[6] = float(Quantize::beats(15));
+    m.stretch[7] = 2.0f;
+  };
+  for (int a = 0; a < 4; ++a) {
+    const char* names[] = { "off", "tape", "granular", "elastic" };
+    play((std::string(names[a]) + "_edited_130").c_str(), a, 130.0, 6.0, false, edits);
+  }
+  play("elastic_density50", SamplePlayer::ALGO_ELASTIC, 120.0, 6.0, false, nullptr, 0.5f);
+
+  printf("\n-- Note modes (root C3 = 48, Hungarian Minor, 2 octaves): first 16 notes --\n");
+  for (int mode = 0; mode < ScaleWalker::MODE_COUNT; ++mode) {
+    ScaleWalker w; w.reset();
+    printf("%-20s", ScaleWalker::modeName(mode));
+    bool ok = true;
+    for (int i = 0; i < 16; ++i) {
+      const float n = w.next(mode, 17, 48.0f, 2, 0.5f);
+      ok = ok && n >= 48.0f && n < 48.0f + 24.0f;
+      printf(" %2.0f", n);
+    }
+    printf("  %s\n", ok ? "ok" : "OUT OF RANGE");
+  }
+  printf("scales: %d, e.g. %s / %s / %s\n", Scales::count(), Scales::name(17), Scales::name(19), Scales::name(26));
+}
+
 int main(int argc, char** argv) {
   if (argc > 1 && std::string(argv[1]) == "diag") { diagTrigger(48000); return 0; }
+  if (argc > 1 && std::string(argv[1]) == "sampler") { testSampler(48000); return 0; }
   int sr = argc > 1 ? atoi(argv[1]) : 48000;
   int block = argc > 2 ? atoi(argv[2]) : 256;
   printf("Sample rate %d, block %d\n", sr, block);
@@ -180,7 +292,7 @@ int main(int argc, char** argv) {
     c.slot[MODULE_WARPS].mix = 0.3f; c.slot[MODULE_RINGS].mix = 0.6f;
   });
 
-  // Hybrid FX/synth: audio hits play Crystal. The input has 16 kicks + 16 hats in 8 s.
+  // Hybrid FX/synth: audio hits play Plangent. The input has 16 kicks + 16 hats in 8 s.
   auto crystalHits = [](Chain& c) {
     printf("    -> %d audio hits detected (input has 16 kicks + 16 hats)\n", c.rings.detector.hits.load());
   };
@@ -249,7 +361,7 @@ int main(int argc, char** argv) {
     };
     const float steady = std::max(maxStep(0), std::max(maxStep(1), maxStep(2)));
     const float sw = maxStep(-1);
-    printf("Metamorph mode-switch click check: max step %.4f steady, %.4f while switching  %s\n",
+    printf("Morphic mode-switch click check: max step %.4f steady, %.4f while switching  %s\n",
            steady, sw, sw < steady * 1.5f + 0.005f ? "ok" : "CLICK!");
   }
 

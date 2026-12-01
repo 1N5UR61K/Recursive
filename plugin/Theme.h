@@ -18,6 +18,10 @@ inline const juce::Colour phosphorDim { 0xff3f6e52 };
 inline const juce::Colour warn { 0xffd9654f };
 inline const juce::Colour screen { 0xff0a0d0b };   // CRT background
 inline const juce::Colour grid { 0xff1b2620 };     // CRT grid
+inline const juce::Colour caption { 0xff5fa57b };  // visualiser captions
+// NOTE: never copy these into other file-level constants (copy them by
+// reference, or read them inside functions): start-up order is not fixed,
+// and a copy can come out empty (that made text invisible in v0.6).
 
 // Module accents (by module id), plus the sampler (id 5).
 inline juce::Colour accent(int moduleId) {
@@ -26,7 +30,7 @@ inline juce::Colour accent(int moduleId) {
     juce::Colour(0xffcf7a4e),  // Magma (filter): ember copper
     juce::Colour(0xff8fe6ae),  // Morphic: phosphor
     juce::Colour(0xff98cfc2),  // Plangent: verdigris
-    juce::Colour(0xffd8cba8),  // Sediment: parchment
+    juce::Colour(0xffe8a33d),  // Sediment: its original orange
     juce::Colour(0xffa8ffc8),  // Sampler: bright phosphor
   };
   return (moduleId >= 0 && moduleId < 6) ? c[moduleId] : text;

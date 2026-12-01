@@ -56,6 +56,11 @@ The editor forces JUCE's **software renderer** (`GrimoireEditor::useSoftwareRend
 renderer dropped most text and blackened panels on the owner's PC (with the Bahnschrift font), while the test
 screenshots (software) looked fine. Font = JUCE default sans (Verdana on Windows). `RecursiveTest` checks the
 real window's renderer ("window renderer: Software Renderer").
+**The real cause of the invisible text / black panels (v0.6.1):** file-level `const juce::Colour kText = theme::text;`
+copies were made at start-up before the `theme::` colours existed (start-up order across files is not fixed),
+so they were empty (transparent). Only the real plugin/standalone showed it; the test app happened to start up in
+another order. Rule: copy `theme::` colours only by reference (`const juce::Colour& k = theme::x;`) or inside
+functions. To check the real window, launch the standalone and grab only its window (PrintWindow), not the screen.
 
 ### Undo / redo
 `GrimoireProcessor::undoManager`. Every knob/menu/button **gesture** from the UI becomes one step (parameter

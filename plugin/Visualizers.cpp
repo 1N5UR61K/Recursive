@@ -4,9 +4,10 @@
 namespace vis {
 
 namespace {
-const juce::Colour kVisBg = theme::screen;
-const juce::Colour kGrid = theme::grid;
-const juce::Colour kCaption = theme::phosphorDim.brighter(0.5f);
+// References, not copies (see PluginEditor.cpp).
+const juce::Colour& kVisBg = theme::screen;
+const juce::Colour& kGrid = theme::grid;
+const juce::Colour& kCaption = theme::caption;
 }  // namespace
 
 void Visual::paint(juce::Graphics& g) {

@@ -5,11 +5,13 @@
 using mmfx::Chain;
 
 namespace {
-const juce::Colour kBg = theme::bg;
-const juce::Colour kPanel = theme::panel;
-const juce::Colour kPanel2 = theme::panel2;
-const juce::Colour kText = theme::text;
-const juce::Colour kDim = theme::dim;
+// References, not copies: a copy made at start-up can run before the theme
+// colours exist and come out empty (invisible text, black panels).
+const juce::Colour& kBg = theme::bg;
+const juce::Colour& kPanel = theme::panel;
+const juce::Colour& kPanel2 = theme::panel2;
+const juce::Colour& kText = theme::text;
+const juce::Colour& kDim = theme::dim;
 juce::Colour accent(int moduleId) { return theme::accent(moduleId); }
 
 const char* blurb(int moduleId) {

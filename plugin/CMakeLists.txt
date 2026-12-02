@@ -12,6 +12,8 @@ juce_add_plugin(Recursive
   PLUGIN_CODE Grmr
   FORMATS VST3 AU Standalone
   PRODUCT_NAME "Recursive"
+  ICON_BIG "${CMAKE_CURRENT_SOURCE_DIR}/resources/icon.png"      # the logo sigil, black
+  ICON_SMALL "${CMAKE_CURRENT_SOURCE_DIR}/resources/icon_small.png"
   IS_SYNTH FALSE
   NEEDS_MIDI_INPUT TRUE
   NEEDS_MIDI_OUTPUT FALSE

@@ -65,6 +65,34 @@ int main() {
     juce::String err;
     bool ok = sp.loadSample(wav, err);
     printf("sample load: %s %s\n", ok ? "ok" : "FAILED", err.toRawUTF8());
+    {
+      // A long, high-rate FLAC (a friend's Linux machine froze when dropping one).
+      auto flac = wav.getSiblingFile("recursive_test_long.flac");
+      flac.deleteFile();
+      const int fr = 96000, n = fr * 240;  // 4 minutes
+      {
+        juce::FlacAudioFormat ff;
+        std::unique_ptr<juce::AudioFormatWriter> w(ff.createWriterFor(new juce::FileOutputStream(flac), fr, 2, 24, {}, 0));
+        juce::AudioBuffer<float> chunk(2, fr);
+        juce::Random rnd(1);
+        for (int done = 0; done < n; done += fr) {
+          for (int i = 0; i < fr; ++i) {
+            const float env = std::exp(-std::fmod(i / float(fr), 0.25f) * 18.0f);
+            const float v = 0.4f * env * (rnd.nextFloat() * 2.0f - 1.0f);
+            chunk.setSample(0, i, v); chunk.setSample(1, i, v);
+          }
+          w->writeFromAudioSampleBuffer(chunk, 0, fr);
+        }
+      }
+      juce::String fe;
+      const auto t0 = juce::Time::getMillisecondCounterHiRes();
+      const bool fok = sp.loadSample(flac, fe);
+      const auto ms = juce::Time::getMillisecondCounterHiRes() - t0;
+      printf("long FLAC load (4 min, 96 kHz, %.1f MB): %s in %.0f ms, %d slices %s\n",
+             flac.getSize() / 1048576.0, fok ? "ok" : "FAILED", ms, sp.getSliceMap().count, fe.toRawUTF8());
+      sp.loadSample(wav, err);
+      flac.deleteFile();
+    }
     juce::AudioBuffer<float> b2(2, 512); juce::MidiBuffer mm;
     auto runBlocks = [&](int blocks, double& pk, double& step, bool& bad) {
       float prev = 0.0f;

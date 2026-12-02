@@ -452,8 +452,13 @@ void ModulePage::timerCallback() {
     if (model != shownModel) {
       shownModel = model;
       for (auto& c : controls)
-        if (c->id == "flt_mode")
+        if (c->id == "flt_mode") {
           for (int m = 0; m < 4; ++m) c->combo->changeItemText(m + 1, mmfx::FilterModule::modeName(model, m));
+          // changeItemText doesn't refresh the closed menu's text: reselect to show the new name.
+          const int id = c->combo->getSelectedId();
+          c->combo->setSelectedId(0, juce::dontSendNotification);
+          c->combo->setSelectedId(id, juce::dontSendNotification);
+        }
       for (auto& c : controls)
         if (c->id == "flt_cutoff") c->label->setText(model == mmfx::FilterModule::COMB ? "Pitch" : "Cutoff", juce::dontSendNotification);
     }

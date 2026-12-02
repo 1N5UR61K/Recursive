@@ -263,6 +263,49 @@ void SlotCard::itemDropped(const SourceDetails& d) {
   if (src != moduleId) editor.moveModule(src, position);
 }
 
+// ---- Sampler card (header button) ------------------------------------------
+
+void SamplerCard::paintButton(juce::Graphics& g, bool over, bool down) {
+  constexpr int kId = 5;  // the sampler's accent / sigil
+  const bool on = getToggleState();
+  auto r = getLocalBounds().toFloat().reduced(1.0f);
+  auto col = accent(kId);
+  g.setColour((on || down ? kPanel2 : kPanel).withAlpha(0.94f));
+  g.fillRoundedRectangle(r, 6.0f);
+  if (on || over) { g.setColour(col.withAlpha(on ? 0.10f : 0.05f)); g.fillRoundedRectangle(r, 6.0f); }
+  g.setColour(dropHover ? col : over ? kText : (on ? theme::brass : theme::brassDark.withAlpha(0.6f)));
+  g.drawRoundedRectangle(r, 6.0f, on || over || dropHover ? 1.6f : 1.0f);
+
+  // Accent light on the left edge (glows when the page is open).
+  juce::Path light;
+  light.startNewSubPath(r.getX() + 5.0f, r.getY() + 7.0f);
+  light.lineTo(r.getX() + 5.0f, r.getBottom() - 7.0f);
+  if (on || dropHover) theme::glowStroke(g, light, col, 2.0f);
+  else { g.setColour(col.withAlpha(0.7f)); g.strokePath(light, juce::PathStrokeType(2.0f)); }
+
+  const float cy = r.getCentreY() - 1.0f;
+  theme::moduleGlyph(g, kId, { r.getX() + 30.0f, cy }, 11.0f, on ? col : col.withAlpha(0.85f), on ? 1.4f : 1.2f);
+  g.setColour(error ? theme::warn : kText);
+  g.setFont(juce::FontOptions(20.0f, juce::Font::bold).withKerningFactor(0.12f));
+  const juce::String title = dropHover ? "DROP TO LOAD" : "SAMPLER";
+  auto text = r.withTrimmedLeft(52.0f).withTrimmedRight(14.0f);
+  g.drawText(title, text.removeFromLeft(dropHover ? 200.0f : 128.0f), juce::Justification::centredLeft);
+  if (!dropHover) {
+    g.setColour(sampleName.isEmpty() ? kDim.withAlpha(0.7f) : kDim);
+    g.setFont(juce::FontOptions(13.0f));
+    g.drawText(sampleName.isEmpty() ? "no sample - drop audio anywhere" : sampleName, text,
+               juce::Justification::centredRight, true);
+  }
+  // Playback position of the loop, along the bottom edge.
+  if (playPos >= 0.0f) {
+    auto bar = juce::Rectangle<float>(r.getX() + 14.0f, r.getBottom() - 6.0f, r.getWidth() - 28.0f, 2.0f);
+    g.setColour(theme::screen);
+    g.fillRect(bar);
+    g.setColour(col);
+    g.fillRect(bar.withWidth(juce::jmax(1.0f, bar.getWidth() * juce::jlimit(0.0f, 1.0f, playPos))));
+  }
+}
+
 // ---- Module page -----------------------------------------------------------
 
 ModulePage::ModulePage(GrimoireProcessor& p, int id) : proc(p), moduleId(id), blurb(::blurb(id)) {
@@ -541,7 +584,8 @@ GrimoireView::GrimoireView(GrimoireProcessor& p) : proc(p) {
 
   auto setupGain = [&](juce::Slider& s, juce::Label& l, const char* id, const char* text) {
     s.setSliderStyle(juce::Slider::RotaryHorizontalVerticalDrag);
-    s.setTextBoxStyle(juce::Slider::TextBoxRight, false, 64, 18);
+    s.setTextBoxStyle(juce::Slider::NoTextBox, false, 0, 0);
+    s.setPopupDisplayEnabled(true, true, this);  // the dB value shows while you hover / turn it
     s.setColour(juce::Slider::rotarySliderFillColourId, theme::brass);
     s.setColour(juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
     addAndMakeVisible(s);
@@ -645,10 +689,11 @@ void GrimoireView::paint(juce::Graphics& g) {
   g.setFont(juce::FontOptions(26.0f, juce::Font::plain).withKerningFactor(0.32f));
   g.drawText("RECURSIVE", 70, 12, 320, 30, juce::Justification::left);
 
-  g.setColour(kDim);
+  // Tooltip of the last hovered control (instead of pop-ups next to the mouse).
+  g.setColour(tipText.isEmpty() ? kDim.withAlpha(0.6f) : kText.withAlpha(0.85f));
   g.setFont(juce::FontOptions(11.5f));
-  g.drawFittedText("drag a module to reorder  -  click to edit  -  LED = on/off", hintArea,
-                   juce::Justification::centred, 2);
+  g.drawFittedText(tipText.isEmpty() ? juce::String("hover over anything to see what it does") : tipText,
+                   hintArea, juce::Justification::centredLeft, 3, 0.85f);
 
   // Signal flow arrows between the cards.
   g.setColour(theme::brass);
@@ -668,36 +713,33 @@ void GrimoireView::paint(juce::Graphics& g) {
   g.setColour(theme::brassDark.withAlpha(0.5f));
   g.drawHorizontalLine(getHeight() - 56, 24.0f, float(getWidth() - 24));
 
-  // Sample playback position under the sampler button.
-  auto bar = sampleBarArea();
-  if (!shownSample.isEmpty()) {
-    g.setColour(theme::screen);
-    g.fillRect(bar);
-    g.setColour(theme::accent(kSamplerPage));
-    g.fillRect(bar.withWidth(juce::jmax(1, juce::roundToInt(bar.getWidth() * shownSamplePos))));
-  }
   if (dropHover) {
     g.setColour(theme::phosphor.withAlpha(0.8f));
     g.drawRect(getLocalBounds().reduced(3), 2);
-    g.setFont(juce::FontOptions(15.0f, juce::Font::bold));
-    g.drawText("Drop to load into the sampler", sampleButton.getBounds().translated(0, 30).expanded(60, 0),
-               juce::Justification::centred);
   }
 }
 
-juce::Rectangle<int> GrimoireView::sampleBarArea() const {
-  auto b = sampleButton.getBounds();
-  return { b.getX() + 2, b.getBottom() + 2, b.getWidth() - 4, 2 };
+void GrimoireView::updateTip() {
+  auto* c = juce::Desktop::getInstance().getMainMouseSource().getComponentUnderMouse();
+  if (c == nullptr || !(c == this || isParentOf(c))) return;  // keep the last tip
+  juce::String t;
+  for (; c != nullptr && c != this && t.isEmpty(); c = c->getParentComponent())
+    if (auto* tc = dynamic_cast<juce::TooltipClient*>(c)) t = tc->getTooltip();
+  if (t.isEmpty() || t == tipText) return;
+  tipText = t;
+  repaint(hintArea);
 }
 
 void GrimoireView::updateSampleButton() {
   shownSample = proc.getSampleName();
-  sampleButton.setButtonText(shownSample.isEmpty() ? "SAMPLER" : "SAMPLER: " + shownSample);
+  sampleButton.sampleName = shownSample;
+  sampleButton.error = proc.lastSampleError.isNotEmpty();
+  sampleButton.playPos = shownSample.isEmpty() ? -1.0f : juce::jmax(0.0f, shownSamplePos);
   juce::String tip = "Open the sampler: load a loop, slice it, rearrange, reverse, repitch, stretch and retrigger "
                      "the slices. Set the source menu to Sample to hear it.";
   if (proc.lastSampleError.isNotEmpty()) tip = proc.lastSampleError + "\n" + tip;
   sampleButton.setTooltip(tip);
-  sampleButton.setColour(juce::TextButton::textColourOffId, proc.lastSampleError.isNotEmpty() ? theme::warn : kText);
+  sampleButton.repaint();
   repaint();
 }
 
@@ -742,29 +784,42 @@ void GrimoireView::textDropped(const juce::String& text, int, int) {
 
 void GrimoireView::resized() {
   auto r = getLocalBounds();
-  // Header: logo | input source + SAMPLER | Undo Redo | Default order.
+  // Header: logo | SAMPLER card (centred, above modules II..IV) | Default order.
   resetOrder.setBounds(getWidth() - 24 - 120, 14, 120, 26);
-  redoBtn.setBounds(resetOrder.getX() - 10 - 56, 14, 56, 26);
-  undoBtn.setBounds(redoBtn.getX() - 6 - 56, 14, 56, 26);
-  sampleButton.setBounds(undoBtn.getX() - 14 - 236, 14, 236, 26);
-  sourceBox.setBounds(sampleButton.getX() - 8 - 150, 14, 150, 26);
   r.removeFromTop(52);
   stripArea = r.removeFromTop(118).reduced(48, 4);
+  {
+    const int gap = 14;
+    const int w = (stripArea.getWidth() - gap * (Chain::kSlots - 1)) / Chain::kSlots;
+    // Spans modules II..IV, but kept clear of the RECURSIVE title (and centred).
+    const juce::Font titleFont(juce::FontOptions(26.0f, juce::Font::plain).withKerningFactor(0.32f));
+    const int titleRight = 70 + juce::roundToInt(juce::GlyphArrangement::getStringWidth(titleFont, "RECURSIVE"));
+    const int margin = juce::jmax(stripArea.getX() + (w + gap), titleRight + 24);
+    sampleButton.setBounds(margin, 8, getWidth() - 2 * margin, 40);
+  }
   r.removeFromTop(10);
-  auto footer = r.removeFromBottom(56).reduced(24, 10);
+  auto footer = r.removeFromBottom(56).reduced(24, 6);
   pageArea = r.reduced(24, 4);
   if (page) page->setBounds(pageArea);
 
-  inLabel.setBounds(footer.removeFromLeft(30));
-  inGain.setBounds(footer.removeFromLeft(124));
-  footer.removeFromLeft(12);
-  outLabel.setBounds(footer.removeFromLeft(38));
-  outGain.setBounds(footer.removeFromLeft(124));
-  footer.removeFromLeft(16);
-  // Footer: IN | OUT | hint | latency | Size.
-  sizeBox.setBounds(footer.removeFromRight(150).reduced(0, 4));
-  footer.removeFromRight(8);
-  info.setBounds(footer.removeFromRight(120));
+  // Footer: IN OUT | input menu | Undo Redo | tooltip text | latency | Size.
+  auto row = [&footer](int w) { return footer.removeFromLeft(w); };
+  inLabel.setBounds(row(24));
+  inGain.setBounds(row(40));
+  footer.removeFromLeft(6);
+  outLabel.setBounds(row(34));
+  outGain.setBounds(row(40));
+  footer.removeFromLeft(14);
+  sourceBox.setBounds(row(160).withSizeKeepingCentre(160, 26));
+  footer.removeFromLeft(10);
+  undoBtn.setBounds(row(54).withSizeKeepingCentre(54, 26));
+  footer.removeFromLeft(4);
+  redoBtn.setBounds(row(54).withSizeKeepingCentre(54, 26));
+  footer.removeFromLeft(18);
+  sizeBox.setBounds(footer.removeFromRight(132).withSizeKeepingCentre(132, 26));
+  footer.removeFromRight(6);
+  info.setBounds(footer.removeFromRight(104));
+  footer.removeFromRight(10);
   hintArea = footer;
   layoutCards();
 }
@@ -833,9 +888,12 @@ void GrimoireView::timerCallback() {
   const float sp = proc.getPlayer().loopPhase.load();
   if (!shownSample.isEmpty() && std::abs(sp - shownSamplePos) > 0.001f) {
     shownSamplePos = sp;
-    repaint(sampleBarArea());
+    sampleButton.playPos = sp;
+    sampleButton.repaint();
   }
+  if (sampleButton.dropHover != dropHover) { sampleButton.dropHover = dropHover; sampleButton.repaint(); }
   updateUndoButtons();
+  updateTip();
 }
 // ---- Resizable window ------------------------------------------------------
 

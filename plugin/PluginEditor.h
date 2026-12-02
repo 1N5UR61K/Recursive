@@ -52,6 +52,17 @@ class SlotCard : public juce::Component, public juce::DragAndDropTarget {
   bool hover = false;
 };
 
+// The SAMPLER button in the header: drawn like a module card (accent light, sigil,
+// name, loaded sample and its playback position), only wider and thinner.
+class SamplerCard : public juce::Button {
+ public:
+  SamplerCard() : juce::Button("Sampler") {}
+  void paintButton(juce::Graphics&, bool over, bool down) override;
+  juce::String sampleName;
+  bool error = false, dropHover = false;
+  float playPos = -1.0f;  // 0..1, < 0 = no sample
+};
+
 // The controls of the selected module, built from params::pageItems().
 class ModulePage : public juce::Component, private juce::Timer {
  public:
@@ -139,18 +150,18 @@ class GrimoireView : public juce::Component,
   juce::TextButton resetOrder { "Default order" };
   juce::ComboBox sizeBox;
   juce::ComboBox sourceBox;
-  juce::TextButton sampleButton;
+  SamplerCard sampleButton;
   juce::TextButton undoBtn { "Undo" }, redoBtn { "Redo" };
+  juce::String tipText;  // the last hovered control's tip, shown in the footer
+  void updateTip();
   juce::Image backdrop;
   std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> aSource;
   juce::String shownSample;
   float shownSamplePos = -1.0f;
   bool dropHover = false;
-  juce::Rectangle<int> sampleBarArea() const;
   std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> aIn, aOut;
   std::array<int, mmfx::Chain::kSlots> shownOrder {};
-  juce::Rectangle<int> stripArea, pageArea, hintArea;
-  juce::TooltipWindow tooltips { this, 600 };
+  juce::Rectangle<int> stripArea, pageArea, hintArea;  // hintArea = where tooltips appear (no pop-ups)
 
   JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(GrimoireView)
 };

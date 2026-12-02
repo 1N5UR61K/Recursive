@@ -50,8 +50,11 @@ knob `*_nvar` shapes the last five). Planned: an instrument version.
   1/2..1/64 = `SliceView::laneBeats`); picking a Quantize (retrigger) value with slices selected applies it at once.
   Retrigger engine was always right (`mmfx_render sampler` checks 4 exact repeats); Granular jitter only when stretching.
   Page order: header, waveform, the four columns, resampler at the bottom (its Pause/Stop under Resample).
-  PLAYBACK & GRID starts with a big `PlayButton`, then Stop, then Sync. Main header: logo | input menu + SAMPLER |
-  Undo Redo | Default order; footer: IN | OUT | hint | latency | Size.
+  PLAYBACK & GRID starts with a big `PlayButton`, then Stop, then Sync. Main header: logo | `SamplerCard` (card-style
+  SAMPLER button with accent light, sigil, sample name, play position; centred) | Default order. Footer: IN OUT
+  knobs (no text, value pops up) | input menu | Undo Redo | tooltip text | latency | Size. There is **no tooltip
+  pop-up window**: `GrimoireView::updateTip` shows the last hovered control's tip in the footer (`hintArea`).
+  App icon = `plugin/resources/icon*.png` (black logo sigil, ICON_BIG/ICON_SMALL).
 - v0.7 page layout: PLAYBACK & GRID (Sync, Play/Stop = `setFreePlaying`, greyed when `samplerSynced`; Loop length
   slider = `smp_len` (sets the speed: Free plays at `SamplePlayer::naturalTempo`, so 2x beats = half speed);
   Grid `smp_gridq` = slice-view lines; Stretch; resampler Pause/Stop; Density, Level) | SLICE (mini modules:

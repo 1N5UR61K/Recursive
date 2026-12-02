@@ -274,7 +274,8 @@ float SamplePlayer::renderVoice(Voice& v, float& outR) {
         // (no search needed when nothing is stretched: the grains already line up)
         if (v.algo == ALGO_ELASTIC && other->on && std::fabs(v.timeRate - v.readRate) > 1e-6)
           start = elasticStart(v, start, *other);
-        else if (v.algo == ALGO_GRANULAR) start += (rnd() - 0.5f) * 0.012 * rate_;  // a little grain jitter
+        else if (v.algo == ALGO_GRANULAR && std::fabs(v.timeRate - v.readRate) > 1e-6)
+          start += (rnd() - 0.5f) * 0.012 * rate_;  // a little grain jitter (only when stretching)
         fresh->on = true; fresh->first = false; fresh->age = 0; fresh->pos = start;
       }
     }

@@ -12,27 +12,56 @@ class SliceView : public juce::Component, public juce::SettableTooltipClient, pr
  public:
   explicit SliceView(SamplerPage& page);
   void paint(juce::Graphics&) override;
-  void resized() override { peaksDirty = true; }
+  void resized() override;
   void mouseDown(const juce::MouseEvent&) override;
   void mouseDrag(const juce::MouseEvent&) override;
   void mouseUp(const juce::MouseEvent&) override;
   void mouseMove(const juce::MouseEvent&) override;
-  void mouseExit(const juce::MouseEvent&) override { hoverSlot = -1; repaint(); }
+  void mouseExit(const juce::MouseEvent&) override { hoverSlot = -1; laneHover = -1; repaint(); }
+  void mouseWheelMove(const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
   int slotAt(float x) const;
   juce::Rectangle<float> slotBounds(int k) const;
+  // Zoom: 1 = the whole loop; the view shows [viewStart, viewStart + 1/zoom) of it.
+  void setZoom(double z, double anchorFrac);
+
+  // Retrigger lanes: one bar under each slice, drawn like velocity in a piano roll.
+  static constexpr int kLaneSteps = 6;           // off, then 1/2 .. 1/64
+  static float laneBeats(int level);             // 0 = off
+  static float laneLevel(float beats);           // continuous, 0..kLaneSteps
 
  private:
   void timerCallback() override;
   void buildPeaks();
+  juce::Rectangle<float> waveArea() const;       // where slices are drawn (full width of the loop at zoom 1)
+  juce::Rectangle<float> laneArea() const;
+  float xOfFrac(double f) const;
+  double fracAtX(float x) const;
+  void peakRange(int a, int b, float& lo, float& hi) const;
+  void laneSet(float x0, float x1, float y);
   SamplerPage& page;
+  juce::Slider zoomSlider;
+  double zoom = 1.0, viewStart = 0.0;
   std::vector<float> peakLo, peakHi;  // whole sample, one pair per column
   const void* peaksFor = nullptr;
+  const float* audL = nullptr;
+  const float* audR = nullptr;
+  int audLen = 0;
   bool peaksDirty = true;
-  int dragFrom = -1, dropTarget = -1, hoverSlot = -1;
+  int dragFrom = -1, dropTarget = -1, hoverSlot = -1, laneHover = -1;
   bool dragging = false, exported = false;
+  bool laneDrawing = false;
+  float laneLastX = 0.0f;
+  std::unique_ptr<mmfx::SliceMap> laneBefore;
   int playing = -1;
   float phase = 0.0f;
   double gridSig = -1.0;  // loop length x grid, to repaint when either changes
+};
+
+// The big Play button of the sampler: a triangle and a glow, so it is easy to find.
+class PlayButton : public juce::Button {
+ public:
+  PlayButton() : juce::Button("Play") {}
+  void paintButton(juce::Graphics&, bool over, bool down) override;
 };
 
 // Shown next to the file browser: plays the highlighted file so you can hear it
@@ -84,6 +113,9 @@ class ResampleStrip : public juce::Component, public juce::SettableTooltipClient
   std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> aLen, aSrc;
   std::unique_ptr<juce::FileChooser> chooser;
   juce::Rectangle<int> wave;
+ public:
+  static constexpr int kTransportW = 112;  // the Pause / Stop buttons sit under Resample (owned by the page)
+ private:
   std::vector<float> livePeaks, capPeaks;
   int liveValid = 0;
   const void* capFor = nullptr;
@@ -108,6 +140,10 @@ class SamplerPage : public juce::Component, private juce::Timer {
   // Positions the tools act on: the selection, or every slot when nothing is selected.
   std::vector<int> targets() const;
   SliceView& sliceView() { return view; }
+  bool retrigLanes() const { return retrigBtn.getToggleState(); }
+  void showRetrigLanes(bool on) { retrigBtn.setToggleState(on, juce::dontSendNotification); view.repaint(); }
+  void applyRetrigToSelection();
+  juce::Rectangle<int> resamplerTransportArea() const;  // under the Resample button
 
  private:
   void timerCallback() override;
@@ -140,9 +176,10 @@ class SamplerPage : public juce::Component, private juce::Timer {
   // Rearrange.
   juce::TextButton reverseBtn { "Reverse" }, retrigBtn { "Retrigger" }, clearBtn { "Clear edits" };
   // Playback & grid.
-  juce::TextButton playBtn { "Play" }, stopBtn { "Stop" };
+  PlayButton playBtn;
+  juce::TextButton stopBtn { "Stop" };
   juce::TextButton rsPauseBtn { "Pause" }, rsStopBtn { "Stop" };
-  juce::Label rsLabel, lenLabel;
+  juce::Label lenLabel;
   juce::Slider lenSlider;
   std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> aLen;
   // Generate pitch.

@@ -27,7 +27,7 @@ inline const juce::Colour caption { 0xff5fa57b };  // visualiser captions
 inline juce::Colour accent(int moduleId) {
   // Saturated and spread around the colour wheel so no two modules look alike.
   static const juce::Colour c[] = {
-    juce::Colour(0xffff4f9a),  // Erosion (drive): acid magenta
+    juce::Colour(0xffd8875a),  // Erosion (drive): copper / bronze
     juce::Colour(0xffff4a32),  // Magma (filter): lava red
     juce::Colour(0xffa771ff),  // Morphic: violet
     juce::Colour(0xff2fd8ea),  // Plangent: resonant cyan
@@ -172,27 +172,102 @@ inline void moduleGlyph(juce::Graphics& g, int moduleId, juce::Point<float> c, f
   glowStroke(g, p, col, width);
 }
 
-// Concrete-like texture with faint brass geometry, rendered once per size.
+// Concrete-like texture with ink drips, spray and faint graffiti sigils, rendered once per size.
 inline juce::Image backdrop(int w, int h) {
   juce::Image img(juce::Image::RGB, w, h, true);
   juce::Random rng(7);
   {
-  juce::Graphics g(img);
-  g.fillAll(bg);
-  // Large soft stains.
-  for (int i = 0; i < 40; ++i) {
-    const float rw = 60.0f + rng.nextFloat() * 260.0f, rh = rw * (0.5f + rng.nextFloat());
-    const float x = rng.nextFloat() * w - rw * 0.5f, y = rng.nextFloat() * h - rh * 0.5f;
-    g.setColour((rng.nextBool() ? juce::Colours::white : juce::Colours::black).withAlpha(0.012f + rng.nextFloat() * 0.018f));
-    g.fillEllipse(x, y, rw, rh);
+    juce::Graphics g(img);
+    g.fillAll(bg);
+    // Large soft stains.
+    for (int i = 0; i < 48; ++i) {
+      const float rw = 60.0f + rng.nextFloat() * 260.0f, rh = rw * (0.5f + rng.nextFloat());
+      const float x = rng.nextFloat() * w - rw * 0.5f, y = rng.nextFloat() * h - rh * 0.5f;
+      g.setColour((rng.nextBool() ? juce::Colours::white : juce::Colours::black).withAlpha(0.018f + rng.nextFloat() * 0.03f));
+      g.fillEllipse(x, y, rw, rh);
+    }
+    // Concrete pores: tiny dark pits and pale flecks.
+    for (int i = 0; i < w * h / 700; ++i) {
+      const float s = 0.6f + rng.nextFloat() * 1.8f;
+      const bool pit = rng.nextFloat() < 0.7f;
+      g.setColour(pit ? juce::Colours::black.withAlpha(0.35f) : text.withAlpha(0.06f));
+      g.fillEllipse(rng.nextFloat() * w, rng.nextFloat() * h, s, s * (0.6f + rng.nextFloat() * 0.8f));
+    }
   }
+  // Graffiti layer: drawn at full strength, then laid over the concrete very faintly.
+  {
+    juce::Image ink(juce::Image::ARGB, w, h, true);
+    {
+      juce::Graphics g(ink);
+      const juce::Colour inks[] = { brass, phosphor, accent(0), accent(1), accent(2), accent(3), accent(4), text };
+      auto pick = [&] { return inks[rng.nextInt(8)]; };
+      // Ink drips: a blot, and paint running down from it.
+      for (int i = 0; i < 18; ++i) {
+        const float x = rng.nextFloat() * w, y = rng.nextFloat() * h * 0.9f;
+        const float br = 3.0f + rng.nextFloat() * 9.0f;
+        const auto col = pick().withAlpha(0.55f);
+        g.setColour(col);
+        g.fillEllipse(x - br, y - br * 0.6f, br * 2.0f, br * 1.3f);
+        const int runs = 1 + rng.nextInt(3);
+        for (int k = 0; k < runs; ++k) {
+          const float dx = (rng.nextFloat() - 0.5f) * br * 1.4f, len = 12.0f + rng.nextFloat() * 90.0f;
+          const float wd = 0.8f + rng.nextFloat() * 1.8f;
+          juce::Path run;
+          run.startNewSubPath(x + dx, y);
+          run.quadraticTo(x + dx + (rng.nextFloat() - 0.5f) * 3.0f, y + len * 0.5f, x + dx, y + len);
+          g.strokePath(run, juce::PathStrokeType(wd, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+          g.fillEllipse(x + dx - wd * 1.1f, y + len - wd * 0.6f, wd * 2.2f, wd * 2.8f);  // the drop at the end
+        }
+      }
+      // Spray-paint clouds.
+      for (int i = 0; i < 9; ++i) {
+        const float cx = rng.nextFloat() * w, cy = rng.nextFloat() * h, rad = 14.0f + rng.nextFloat() * 40.0f;
+        const auto col = pick();
+        for (int d = 0; d < 260; ++d) {
+          const float a = rng.nextFloat() * juce::MathConstants<float>::twoPi;
+          const float dist = rad * std::sqrt(-2.0f * std::log(std::max(1e-4f, rng.nextFloat()))) * 0.45f;
+          const float s = 0.6f + rng.nextFloat() * 1.3f;
+          g.setColour(col.withAlpha(0.25f + rng.nextFloat() * 0.4f));
+          g.fillEllipse(cx + std::cos(a) * dist, cy + std::sin(a) * dist, s, s);
+        }
+      }
+      // Sigils and glyphs, tagged at odd angles.
+      for (int i = 0; i < 16; ++i) {
+        const juce::Point<float> c(rng.nextFloat() * w, rng.nextFloat() * h);
+        const float r = 9.0f + rng.nextFloat() * 26.0f;
+        juce::Graphics::ScopedSaveState st(g);
+        g.addTransform(juce::AffineTransform::rotation((rng.nextFloat() - 0.5f) * 1.2f, c.x, c.y));
+        const int kind = rng.nextInt(8);
+        const auto col = pick();
+        if (kind < 6) moduleGlyph(g, kind, c, r, col, 1.4f);
+        else if (kind == 6) logoMark(g, c, r * 2.0f, col, 1.4f);
+        else sigil(g, c, r, col, 1.2f, 2);
+      }
+      // Scribbled tags: quick looping strokes.
+      for (int i = 0; i < 7; ++i) {
+        float x = rng.nextFloat() * w, y = rng.nextFloat() * h;
+        juce::Path tag;
+        tag.startNewSubPath(x, y);
+        const int n = 5 + rng.nextInt(6);
+        for (int k = 0; k < n; ++k) {
+          const float nx = x + 6.0f + rng.nextFloat() * 18.0f, ny = y + (rng.nextFloat() - 0.5f) * 26.0f;
+          tag.quadraticTo(x + (rng.nextFloat() - 0.3f) * 20.0f, y + (rng.nextFloat() - 0.5f) * 34.0f, nx, ny);
+          x = nx; y = ny;
+        }
+        g.setColour(pick().withAlpha(0.8f));
+        g.strokePath(tag, juce::PathStrokeType(1.3f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+      }
+    }
+    juce::Graphics g(img);
+    g.setOpacity(0.13f);
+    g.drawImageAt(ink, 0, 0);
   }
   // Grain.
   juce::Image::BitmapData px(img, juce::Image::BitmapData::readWrite);
   for (int y = 0; y < h; ++y)
     for (int x = 0; x < w; ++x) {
       auto c = px.getPixelColour(x, y);
-      const int n = int(rng.nextInt(9)) - 4;
+      const int n = int(rng.nextInt(13)) - 6;
       auto ch = [n](juce::uint8 v) { return juce::uint8(juce::jlimit(0, 255, int(v) + n)); };
       px.setPixelColour(x, y, juce::Colour(ch(c.getRed()), ch(c.getGreen()), ch(c.getBlue())));
     }

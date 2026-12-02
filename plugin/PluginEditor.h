@@ -149,7 +149,7 @@ class GrimoireView : public juce::Component,
   juce::Rectangle<int> sampleBarArea() const;
   std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> aIn, aOut;
   std::array<int, mmfx::Chain::kSlots> shownOrder {};
-  juce::Rectangle<int> stripArea, pageArea;
+  juce::Rectangle<int> stripArea, pageArea, hintArea;
   juce::TooltipWindow tooltips { this, 600 };
 
   JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(GrimoireView)

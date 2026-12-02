@@ -12,7 +12,7 @@ multi-module effects plugin (VST3 + Standalone, later AU and Linux). **No compan
 ("Sourcery Audio" was dropped: clashes with an existing audio brand; vendor shown in DAWs = "Recursive"; the hidden
 manufacturer code `Srcy` and bundle id stay so sessions still load). It will later become the FX
 section of **Sourcerer** (possible new name: "Sourceweaver"), the owner's 64×64 grid sample sequencer (a separate
-project). Version 0.7. The plugin code `Grmr` and bundle id were kept, so old DAW sessions still find it.
+project). Version 0.7.1. The plugin code `Grmr` and bundle id were kept, so old DAW sessions still find it.
 Internal C++ class names still say `Grimoire*` (not visible to users; fine to leave).
 
 Five modules in a reorderable chain (drag the cards or use `<` `>`), each with on/off and dry/wet:
@@ -45,6 +45,13 @@ knob `*_nvar` shapes the last five). Planned: an instrument version.
   the audio thread copies the latest at block start. Every edit goes through `editSlices`/`commitSliceEdit` (undo).
 - Slice edits are saved in the project (`SLICES` child of the state). Only the sample *path* is saved, not audio.
 - Drag a slice outside the window = `exportSlot()` renders it to a temp WAV and starts an OS file drag.
+- v0.7.1: slice view has no text badges; zoom (slider bottom-right, Ctrl+scroll, scroll = pan, position bar) via
+  `SliceView::setZoom`; Retrigger is a toggle that shows **retrigger lanes** (drag bars up like velocity: off,
+  1/2..1/64 = `SliceView::laneBeats`); picking a Quantize (retrigger) value with slices selected applies it at once.
+  Retrigger engine was always right (`mmfx_render sampler` checks 4 exact repeats); Granular jitter only when stretching.
+  Page order: header, waveform, the four columns, resampler at the bottom (its Pause/Stop under Resample).
+  PLAYBACK & GRID starts with a big `PlayButton`, then Stop, then Sync. Main header: logo | input menu + SAMPLER |
+  Undo Redo | Default order; footer: IN | OUT | hint | latency | Size.
 - v0.7 page layout: PLAYBACK & GRID (Sync, Play/Stop = `setFreePlaying`, greyed when `samplerSynced`; Loop length
   slider = `smp_len` (sets the speed: Free plays at `SamplePlayer::naturalTempo`, so 2x beats = half speed);
   Grid `smp_gridq` = slice-view lines; Stretch; resampler Pause/Stop; Density, Level) | SLICE (mini modules:
@@ -79,7 +86,8 @@ listener `parameterGestureChanged`), plus module re-orders (`changeOrder`) and s
 recorded. Header buttons + Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z (keys only when the plugin window has focus).
 
 ### Look
-`plugin/Theme.h`: charcoal/concrete backdrop, aged brass, phosphor green glow. Logo = `theme::logoMark` (stem into a down triangle + hook, from the owner's Sourceweaver mood board); each module has its own sigil `theme::moduleGlyph` (Erosion earth triangle, Magma fire triangles, Morphic vesica, Plangent rings, Sediment strata diamond, Sampler hexagon+wave). Saturated accents spread round the colour wheel: magenta, red, violet, cyan, orange, green. Font: system default sans (see Rendering).
+`plugin/Theme.h`: charcoal/concrete backdrop, aged brass, phosphor green glow. Logo = `theme::logoMark` (stem into a down triangle + hook, from the owner's Sourceweaver mood board); each module has its own sigil `theme::moduleGlyph` (Erosion earth triangle, Magma fire triangles, Morphic vesica, Plangent rings, Sediment strata diamond, Sampler hexagon+wave). Accents: Erosion copper/bronze, Magma red, Morphic violet, Plangent cyan, Sediment orange, Sampler green. The backdrop (`theme::backdrop`) has concrete pores, ink drips, spray and faint graffiti sigils (an ink layer at 13% opacity); panels are 86% opaque so a trace shows through. Keep it subtle. Font: system default sans (see Rendering).
+Plangent: the note pattern (Notes/Scale) steps on every strike, MIDI notes and audio hits, even with Played By = MIDI (like Morphic).
 Based on the owner's mood board (dark concrete, brass, phosphor CRT, occult geometry).
 
 ## Rules that must not be broken

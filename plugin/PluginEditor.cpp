@@ -386,10 +386,10 @@ void ModulePage::timerCallback() {
   };
   if (moduleId == mmfx::MODULE_RINGS) {
     const int trig = val("rng_trig"), notes = val("rng_notes");
-    hitActive = trig != 0;
+    hitActive = trig != 0 || notes != 0;
     dim([&](const juce::String& id) {
-      if (id == "rng_notes") return trig != 0;
-      if (id == "rng_scale") return trig != 0 && notes != 0;
+      if (id == "rng_notes") return true;
+      if (id == "rng_scale") return notes != 0;
       return params::crystalKnobActive(id, trig, notes);
     });
   }
@@ -437,7 +437,7 @@ void ModulePage::timerCallback() {
 
 void ModulePage::paint(juce::Graphics& g) {
   auto r = getLocalBounds().toFloat();
-  g.setColour(kPanel.withAlpha(0.92f));
+  g.setColour(kPanel.withAlpha(0.86f));  // lets a trace of the concrete and ink through
   g.fillRoundedRectangle(r, 10.0f);
   g.setColour(theme::brass.withAlpha(0.25f));
   g.drawRoundedRectangle(r.reduced(0.5f), 10.0f, 1.0f);
@@ -646,9 +646,9 @@ void GrimoireView::paint(juce::Graphics& g) {
   g.drawText("RECURSIVE", 70, 12, 320, 30, juce::Justification::left);
 
   g.setColour(kDim);
-  g.setFont(juce::FontOptions(12.5f));
-  g.drawText("drag a module to reorder  -  click to edit  -  LED = on/off", undoBtn.getX() - 414, 18, 400, 20,
-             juce::Justification::right);
+  g.setFont(juce::FontOptions(11.5f));
+  g.drawFittedText("drag a module to reorder  -  click to edit  -  LED = on/off", hintArea,
+                   juce::Justification::centred, 2);
 
   // Signal flow arrows between the cards.
   g.setColour(theme::brass);
@@ -680,7 +680,7 @@ void GrimoireView::paint(juce::Graphics& g) {
     g.setColour(theme::phosphor.withAlpha(0.8f));
     g.drawRect(getLocalBounds().reduced(3), 2);
     g.setFont(juce::FontOptions(15.0f, juce::Font::bold));
-    g.drawText("Drop to load into the sampler", sampleButton.getBounds().translated(0, -30).expanded(60, 0),
+    g.drawText("Drop to load into the sampler", sampleButton.getBounds().translated(0, 30).expanded(60, 0),
                juce::Justification::centred);
   }
 }
@@ -742,9 +742,12 @@ void GrimoireView::textDropped(const juce::String& text, int, int) {
 
 void GrimoireView::resized() {
   auto r = getLocalBounds();
-  sizeBox.setBounds(getWidth() - 24 - 130, 14, 130, 26);
-  redoBtn.setBounds(sizeBox.getX() - 10 - 56, 14, 56, 26);
+  // Header: logo | input source + SAMPLER | Undo Redo | Default order.
+  resetOrder.setBounds(getWidth() - 24 - 120, 14, 120, 26);
+  redoBtn.setBounds(resetOrder.getX() - 10 - 56, 14, 56, 26);
   undoBtn.setBounds(redoBtn.getX() - 6 - 56, 14, 56, 26);
+  sampleButton.setBounds(undoBtn.getX() - 14 - 236, 14, 236, 26);
+  sourceBox.setBounds(sampleButton.getX() - 8 - 150, 14, 150, 26);
   r.removeFromTop(52);
   stripArea = r.removeFromTop(118).reduced(48, 4);
   r.removeFromTop(10);
@@ -758,11 +761,11 @@ void GrimoireView::resized() {
   outLabel.setBounds(footer.removeFromLeft(38));
   outGain.setBounds(footer.removeFromLeft(124));
   footer.removeFromLeft(16);
-  sourceBox.setBounds(footer.removeFromLeft(168).reduced(0, 4));
-  footer.removeFromLeft(8);
-  sampleButton.setBounds(footer.removeFromLeft(214).reduced(0, 4));
-  resetOrder.setBounds(footer.removeFromRight(120).reduced(0, 4));
-  info.setBounds(footer);
+  // Footer: IN | OUT | hint | latency | Size.
+  sizeBox.setBounds(footer.removeFromRight(150).reduced(0, 4));
+  footer.removeFromRight(8);
+  info.setBounds(footer.removeFromRight(120));
+  hintArea = footer;
   layoutCards();
 }
 

@@ -150,7 +150,7 @@ inline const char* tooltip(const juce::String& id) {
     { "rng_in", "How much input is fed into the resonator." },
     { "rng_midi", "Tune the resonator from incoming MIDI notes." },
     { "rng_trig", "What strikes the resonator: MIDI notes, hits detected in your audio, or both. With Exciter = Internal and Played By = Audio, your beat plays Plangent like a synth." },
-    { "rng_notes", "Note for each hit. Fixed = Pitch knob or MIDI. Scale Up / Down / Up-Down step through the scale, Scale Random jumps around, Walk wanders to neighbouring notes, Euclidean climbs on an even rhythmic pattern and drops to the root in between, Fibonacci follows the number sequence, Cellular Automaton and Game of Life grow evolving patterns. The Pattern knob shapes the last five." },
+    { "rng_notes", "Note for each strike (a MIDI note, or a hit in your audio: hits move the notes even when Played By = MIDI). Fixed = Pitch knob or MIDI. Scale Up / Down / Up-Down step through the scale, Scale Random jumps around, Walk wanders to neighbouring notes, Euclidean climbs on an even rhythmic pattern and drops to the root in between, Fibonacci follows the number sequence, Cellular Automaton and Game of Life grow evolving patterns. The Pattern knob shapes the last five." },
     { "rng_scale", "Scale used by Scale Up / Scale Random, starting from the Pitch / Root note." },
     { "rng_range", "How many octaves the scale notes can spread over." },
     { "rng_nvar", "Shapes the algorithmic note modes. Walk: chance of leaps. Euclidean: how many of 16 steps climb. Fibonacci: starting offset. Cellular Automaton: which rule (8 rules). Game of Life: how crowded the new worlds are." },
@@ -204,9 +204,10 @@ inline const char* tooltip(const juce::String& id) {
 // Which knobs matter for the current Sediment style (others are dimmed).
 // Plangent: trigger knobs only matter when audio plays it; range only for scale modes.
 inline bool crystalKnobActive(const juce::String& id, int trig, int notes) {
-  if (id == "rng_tthr" || id == "rng_tsens" || id == "rng_thold") return trig != 0;
-  if (id == "rng_range") return trig != 0 && notes != 0;
-  if (id == "rng_nvar") return trig != 0 && notes >= 5;
+  // Audio hits strike (Played By = Audio / Both) or move the note pattern (any Notes mode but Fixed).
+  if (id == "rng_tthr" || id == "rng_tsens" || id == "rng_thold") return trig != 0 || notes != 0;
+  if (id == "rng_range") return notes != 0;
+  if (id == "rng_nvar") return notes >= 5;
   return true;
 }
 // Morphic: which controls matter in the current mode.

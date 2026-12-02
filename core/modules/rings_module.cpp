@@ -106,25 +106,31 @@ void RingsModule::process(float* l, float* r, int n, const ProcessContext& ctx) 
   const bool useMidiPitch = params.followMidi && ctx.midiActive;
   const float root = useMidiPitch ? ctx.note + (params.pitch - 48.0f) : params.pitch;
 
-  if (params.followMidi && ctx.noteOn && midiStrikes) { E.pendingStrum = true; heldNote_ = -1.0f; }
+  const bool walking = params.noteMode != ScaleWalker::FIXED;
+  // Every strike steps the note pattern: MIDI notes (from the played note) and audio hits.
+  if (params.followMidi && ctx.noteOn && midiStrikes) {
+    E.pendingStrum = true;
+    heldNote_ = walking ? walker_.next(params.noteMode, params.scale, root, params.octaves, params.variation) : -1.0f;
+  }
   E.audioTriggered = audioStrikes;
 
-  if (!audioStrikes) {  // original behaviour
+  if (!audioStrikes && !walking) {  // original behaviour
     E.midiNote = useMidiPitch;
     E.midiPitch = root;
     impl_->ad.process(E, l, r, n);
     return;
   }
 
-  // Audio triggering: scan in short chunks so hits land within ~1 ms.
+  // Audio hits: scan in short chunks so hits land within ~1 ms. When only MIDI strikes,
+  // hits still move the note (like Morphic's synth), so the notes follow your beat.
   constexpr int kChunk = 32;
   for (int off = 0; off < n; off += kChunk) {
     const int len = std::min(kChunk, n - off);
     float vel = 0.0f;
     if (detector.process(l + off, r + off, len, params.trigThresholdDb, params.trigSensitivity,
                          params.trigHoldMs, vel) >= 0) {
-      heldNote_ = walker_.next(params.noteMode, params.scale, root, params.octaves, params.variation);
-      E.pendingStrum = true;
+      if (walking) heldNote_ = walker_.next(params.noteMode, params.scale, root, params.octaves, params.variation);
+      if (audioStrikes) E.pendingStrum = true;
     }
     if (params.noteMode != ScaleWalker::FIXED && heldNote_ >= 0.0f) {
       E.midiNote = true;

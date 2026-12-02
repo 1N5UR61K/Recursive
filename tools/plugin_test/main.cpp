@@ -306,7 +306,7 @@ int main() {
   proc.apvts.getParameter("wrp_mode")->setValueNotifyingHost(0.5f);   // Synth
   proc.apvts.getParameter("wrp_notes")->setValueNotifyingHost(1.0f);  // Scale Random
   proc.apvts.getParameter("rng_exciter")->setValueNotifyingHost(1.0f);
-  proc.apvts.getParameter("rng_trig")->setValueNotifyingHost(0.5f);   // Audio
+  proc.apvts.getParameter("rng_trig")->setValueNotifyingHost(0.0f);   // MIDI: Notes / Scale must still be live
   proc.apvts.getParameter("rng_notes")->setValueNotifyingHost(0.5f);  // Scale Up
   for (int m = 0; m < 6; ++m) {
     se->select(m);
@@ -349,6 +349,17 @@ int main() {
     }
     feed(160);
     shot("ui_" + juce::String(m) + ".png");
+    if (auto* spg = dynamic_cast<SamplerPage*>(se->getPage())) {  // retrigger lanes, zoomed in
+      proc.editSlices("test lanes", [](mmfx::SliceMap& mm) {
+        for (int k = 0; k < mm.count; ++k) mm.retrig[mm.order[k]] = SliceView::laneBeats(k % (SliceView::kLaneSteps + 1));
+      });
+      spg->showRetrigLanes(true);
+      spg->sliceView().setZoom(2.0, 0.0);
+      feed(20);
+      shot("ui_5_lanes.png");
+      spg->sliceView().setZoom(1.0, 0.0);
+      spg->showRetrigLanes(false);
+    }
   }
   printf("snapshots written\n");
   // Real desktop window: must be painted by the software renderer (Direct2D lost text).

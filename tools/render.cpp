@@ -216,6 +216,40 @@ static void testSampler(int sr) {
   }
   play("elastic_density50", SamplePlayer::ALGO_ELASTIC, 120.0, 6.0, false, nullptr, 0.5f);
 
+  // Retrigger: 4 one-beat slices, slice 0 repeats every 1/16 (= 1/4 beat): beat 0 must hold
+  // 4 copies of the slice's first 1/16, in every stretch mode, synced and free.
+  for (int a = 0; a < 4; ++a)
+    for (int synced = 0; synced < 2; ++synced) {
+      SliceMap m;
+      SamplePlayer::sliceGrid(len, 4.0, 1.0, m);
+      m.sampleId = l.data();
+      m.retrig[0] = float(Quantize::beats(11));
+      box->publish(m);
+      auto p = std::make_unique<SamplePlayer>();
+      p->prepare(sr);
+      p->params.algo = a;
+      p->setSample(l.data(), r.data(), len, sr, l.data());
+      const int n = len, block = 256;
+      std::vector<float> ol(n), orr(n);
+      SamplePlayer::Transport t; t.synced = synced != 0; t.playing = true; t.bpm = 120.0;
+      for (int o = 0; o < n; o += block) {
+        t.ppq = double(o) / sr * 2.0;
+        p->process(&ol[o], &orr[o], std::min(block, n - o), t, *box);
+      }
+      const int q = len / 16;  // 1/16 of a 4-beat loop
+      double worst = -200.0;
+      for (int rep = 0; rep < 4; ++rep) {
+        double e = 0, ref = 0;
+        for (int i = int(0.006 * sr); i < q - int(0.004 * sr); ++i) {  // skip the anti-click fades
+          const double x = l[size_t(i)], y = ol[size_t(rep * q + i)];
+          e += (y - x) * (y - x); ref += x * x;
+        }
+        worst = std::max(worst, 10.0 * std::log10(e / std::max(ref, 1e-9) + 1e-12));
+      }
+      printf("retrigger 1/16 x4 %-9s %-6s worst repeat diff %.1f dB  %s\n", a == 0 ? "off" : a == 1 ? "tape" : a == 2 ? "granular" : "elastic",
+             synced ? "synced" : "free", worst, worst < -20.0 ? "ok" : "FAILED");
+    }
+
   printf("\n-- Note modes (root C3 = 48, Hungarian Minor, 2 octaves): first 16 notes --\n");
   for (int mode = 0; mode < ScaleWalker::MODE_COUNT; ++mode) {
     ScaleWalker w; w.reset();

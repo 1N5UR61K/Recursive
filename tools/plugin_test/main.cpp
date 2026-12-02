@@ -84,8 +84,98 @@ int main() {
     runBlocks(20, pk, st, bad);
     printf("source Live, silent input: peak %.3f (expect 0)\n", pk);
     sp.apvts.getParameter("in_src")->setValueNotifyingHost(sp.apvts.getParameter("in_src")->convertTo0to1(1.0f));
+    pk = 0; st = 0; runBlocks(40, pk, st, bad);
+    printf("source Sample, stopped: peak %.3f (expect 0: nothing plays until Play)\n", pk);
+    sp.setFreePlaying(true);
     pk = 0; st = 0; runBlocks(200, pk, st, bad);
-    printf("source Sample: peak %.3f (expect ~0.5), max step %.4f, %s\n", pk, st, bad ? "NaN!" : "ok");
+    printf("source Sample, Play: peak %.3f (expect ~0.5), max step %.4f, %s\n", pk, st, bad ? "NaN!" : "ok");
+    // Loop length sets the speed: 8 beats plays at half the speed of the auto 4 beats.
+    {
+      auto phaseAdvance = [&](int lenIndex) {
+        auto* lp = sp.apvts.getParameter("smp_len");
+        lp->setValueNotifyingHost(lp->convertTo0to1(float(lenIndex)));
+        sp.setFreePlaying(false); runBlocks(2, pk, st, bad);
+        sp.setFreePlaying(true); runBlocks(1, pk, st, bad);
+        const float a = sp.getPlayer().loopPhase.load();
+        runBlocks(20, pk, st, bad);
+        return sp.getPlayer().loopPhase.load() - a;
+      };
+      double rate = 0;
+      const auto* au = sp.getSampleAudio(rate);
+      const float own = float(mmfx::SamplePlayer::autoBeats(au->getNumSamples(), rate));
+      const float fAuto = phaseAdvance(0), f16 = phaseAdvance(5), f1 = phaseAdvance(1);
+      // Phase is a fraction of the loop: a loop N beats long moves own/N as fast as the auto one.
+      printf("loop length speed (own %g beats): auto %.4f, 16 beats %.4f (expect %.4f), 1 beat %.4f (expect %.4f)  %s\n",
+             own, fAuto, f16, fAuto * own / 16.0f, f1, fAuto * own,
+             (std::abs(f16 - fAuto * own / 16.0f) < 0.002f && std::abs(f1 - fAuto * own) < 0.003f) ? "ok" : "FAILED");
+      sp.apvts.getParameter("smp_len")->setValueNotifyingHost(0.0f);
+    }
+    // Slicing tools.
+    {
+      auto* q = sp.apvts.getParameter("smp_slq");
+      q->setValueNotifyingHost(q->convertTo0to1(11.0f));  // 1/16
+      sp.sliceSample(true, {});
+      const int n16 = sp.getSliceMap().count;
+      sp.sliceSample(true, { 0 });  // the first 1/16 slot again: stays one slice (already 1/16)
+      auto* qq = sp.apvts.getParameter("smp_slq");
+      qq->setValueNotifyingHost(qq->convertTo0to1(5.0f));  // 1/4
+      sp.sliceSample(true, {});
+      const int n4 = sp.getSliceMap().count;
+      sp.sliceSample(false, { 0 });  // hits inside the first beat only
+      const int nHit = sp.getSliceMap().count;
+      sp.apvts.getParameter("smp_scatter")->setValueNotifyingHost(1.0f);
+      sp.sliceSample(true, {});
+      const int nScat = sp.getSliceMap().count;
+      int minL = 1 << 30, maxL = 0;
+      for (int k = 0; k < nScat; ++k) {
+        const int l = sp.getSliceMap().start[k + 1] - sp.getSliceMap().start[k];
+        minL = std::min(minL, l); maxL = std::max(maxL, l);
+      }
+      sp.apvts.getParameter("smp_scatter")->setValueNotifyingHost(0.0f);
+      printf("slice quantize: 1/16 -> %d (2-beat loop: expect 8), 1/4 -> %d (expect 2), + hits in slot 0 -> %d, scatter 100%% -> %d slices, "
+             "lengths %d..%d frames\n", n16, n4, nHit, nScat, minL, maxL);
+      sp.sliceSample(false, {});
+      std::vector<int> all;
+      for (int k = 0; k < sp.getSliceMap().count; ++k) all.push_back(k);
+      const int silentN = sp.countSilent(all);
+      sp.removeSilences(all);
+      int muted = 0;
+      for (int k = 0; k < sp.getSliceMap().count; ++k) muted += sp.getSliceMap().mute[k] ? 1 : 0;
+      printf("remove silences: %d silent, %d removed\n", silentN, muted);
+      sp.undo();
+    }
+    // Audition: plays straight to the output, even with Live input and silence.
+    {
+      sp.setFreePlaying(false);
+      runBlocks(10, pk, st, bad);
+      const bool ok2 = sp.auditionFile(wav);
+      pk = 0; runBlocks(40, pk, st, bad);
+      sp.stopAudition();
+      double pk2 = 0; runBlocks(10, pk2, st, bad);
+      printf("audition: %s, peak %.3f while playing, %.3f after stop (expect >0 then 0)\n", ok2 ? "ok" : "FAILED", pk, pk2);
+      sp.setFreePlaying(true);
+    }
+    // Undo / redo a sample load.
+    {
+      const auto name0 = sp.getSampleName();
+      auto wav2 = wav.getSiblingFile("recursive_test_loop2.wav");
+      wav.copyFileTo(wav2);
+      juce::String e2;
+      sp.loadSample(wav2, e2);
+      const auto name1 = sp.getSampleName();
+      sp.undo();
+      const auto name2 = sp.getSampleName();
+      sp.redo();
+      const auto name3 = sp.getSampleName();
+      sp.undo();
+      printf("undo sample load: '%s' -> '%s' -> undo '%s' -> redo '%s'  %s\n", name0.toRawUTF8(), name1.toRawUTF8(),
+             name2.toRawUTF8(), name3.toRawUTF8(), (name2 == name0 && name3 == name1) ? "ok" : "FAILED");
+      sp.clearSample();
+      const bool gone = sp.getSampleName().isEmpty();
+      sp.undo();
+      printf("undo remove sample: %s\n", gone && sp.getSampleName() == name0 ? "ok" : "FAILED");
+      pk = 0; runBlocks(20, pk, st, bad);  // the audio thread lets go of the replaced samples
+    }
     // Sidechain: Morphic with sidechain carrier, fully wet.
     sp.apvts.getParameter("wrp_on")->setValueNotifyingHost(1.0f);
     sp.apvts.getParameter("wrp_mix")->setValueNotifyingHost(1.0f);
@@ -128,7 +218,9 @@ int main() {
     for (int i = 0; i < 40; ++i) { drv->beginChangeGesture(); drv->setValueNotifyingHost(i / 40.0f); drv->endChangeGesture(); }
     int steps = 0;
     while (sp.undo()) ++steps;
-    printf("undo depth:  %d steps undone\n", steps);
+    printf("undo depth:  %d steps undone (sample now '%s')\n", steps, sp.getSampleName().toRawUTF8());
+    while (sp.redo()) {}  // back to where we were (the sample load is in the history now)
+    printf("redo all:    sample '%s'\n", sp.getSampleName().toRawUTF8());
 
     // --- Drag-out export of a slice.
     auto exported = sp.exportSlot(1);
@@ -232,6 +324,16 @@ int main() {
       feed(400);
       printf("resampler: recording %d of %d frames\n", proc.getRecorder().recorded(), proc.getRecorder().capacity());
       shot("ui_5_rec.png");
+      {
+        proc.setResamplePaused(true);
+        const int before = proc.getRecorder().recorded();
+        feed(50);
+        const int during = proc.getRecorder().recorded();
+        proc.setResamplePaused(false);
+        feed(10);
+        printf("resampler pause: %d -> %d while paused (expect equal), then %d  %s\n", before, during,
+               proc.getRecorder().recorded(), (before == during && proc.getRecorder().recorded() > during) ? "ok" : "FAILED");
+      }
       feed(800);  // > 11 s: the buffer must wrap and keep only the last 11 s
       proc.setResampling(false);
       double cr = 0;

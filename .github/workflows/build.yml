@@ -18,14 +18,16 @@ jobs:
           - name: Windows
             os: windows-latest
             configure: cmake -B build -A x64 -T ClangCL -DMMFX_BUILD_TOOLS=OFF
-          # Mac and Linux are switched off for now to keep builds fast.
-          # To turn them back on, remove the "#" at the start of the 6 lines below.
-          # - name: macOS
-          #   os: macos-latest
-          #   configure: cmake -B build -G Xcode -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=10.13
-          # - name: Linux
-          #   os: ubuntu-22.04
-          #   configure: cmake -B build -DCMAKE_BUILD_TYPE=Release
+            targets: Recursive_VST3 Recursive_Standalone
+          # Universal (Apple Silicon + Intel): VST3, AU and Standalone.
+          - name: macOS
+            os: macos-latest
+            configure: cmake -B build -G Xcode -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=10.13 -DMMFX_BUILD_TOOLS=OFF
+            targets: Recursive_VST3 Recursive_AU Recursive_Standalone
+          - name: Linux
+            os: ubuntu-22.04
+            configure: cmake -B build -DCMAKE_BUILD_TYPE=Release
+            targets: Recursive_VST3 Recursive_Standalone mmfx_render
 
     steps:
       - uses: actions/checkout@v4
@@ -42,18 +44,18 @@ jobs:
         run: ${{ matrix.configure }}
 
       - name: Show build tools
-        if: runner.os == 'Windows'
         run: cmake --version
 
       - name: Build
-        run: cmake --build build --config Release --target Recursive_VST3 Recursive_Standalone --parallel 4
+        run: cmake --build build --config Release --target ${{ matrix.targets }} --parallel 4
 
       - name: Offline audio test
         if: runner.os == 'Linux'
         run: |
           mkdir -p render && cd render
-          ../build/tools/mmfx_render 48000 256
-          ../build/tools/mmfx_render 44100 100 | tail -3
+          R=$(find ../build -type f -name mmfx_render | head -1)
+          "$R" 48000 256
+          "$R" 44100 100 | tail -3
 
       - name: Collect plugins
         shell: bash
@@ -62,7 +64,8 @@ jobs:
           ART=$(find build -type d -name "Recursive_artefacts" | head -1)
           cp -R "$ART"/Release/VST3/*.vst3 dist/ 2>/dev/null || cp -R "$ART"/VST3/*.vst3 dist/
           if [ -d "$ART/Release/AU" ]; then cp -R "$ART"/Release/AU/*.component dist/; fi
-          if [ -d "$ART/Release/Standalone" ]; then cp -R "$ART"/Release/Standalone/* dist/; fi
+          if [ -d "$ART/Release/Standalone" ]; then cp -R "$ART"/Release/Standalone/* dist/;
+          elif [ -d "$ART/Standalone" ]; then cp -R "$ART"/Standalone/* dist/; fi
           cp README.md dist/ 2>/dev/null || true
           ls -la dist
 

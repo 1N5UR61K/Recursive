@@ -40,6 +40,68 @@ double SamplePlayer::autoBeats(int length, double rate) {
   return best;
 }
 
+double SamplePlayer::naturalTempo(int length, double rate) {
+  if (length <= 0 || rate <= 0) return 120.0;
+  return autoBeats(length, rate) * 60.0 / (double(length) / rate);
+}
+
+std::vector<int> SamplePlayer::gridCuts(int from, int to, int length, double beats, double stepBeats, float scatter,
+                                        uint32_t seed) {
+  std::vector<int> cuts;
+  if (to <= from || length <= 0) return cuts;
+  uint32_t s = seed ? seed : 0x9e3779b9u;
+  auto rnd = [&s] { s ^= s << 13; s ^= s >> 17; s ^= s << 5; return float(s >> 8) / 16777216.0f; };
+  const double perBeat = double(length) / std::max(0.01, beats);
+  const int octaves = scatter > 0.0f ? std::max(1, int(std::ceil(scatter * 3.0f))) : 0;  // up to x1/8..x8
+  double pos = from;
+  while (pos < to - 16 && int(cuts.size()) < SliceMap::kMax) {
+    cuts.push_back(int(std::llround(pos)));
+    int k = 0;
+    if (octaves > 0 && rnd() < scatter) k = int(std::floor(rnd() * float(2 * octaves + 1))) - octaves;
+    const double stepFrames = std::max(16.0, stepBeats * std::pow(2.0, double(k)) * perBeat);
+    pos += stepFrames;
+  }
+  return cuts;
+}
+
+void SamplePlayer::setCuts(SliceMap& m, int length, std::vector<int> cuts) {
+  m.length = length;
+  m.resetEdits();
+  cuts.push_back(0);
+  std::sort(cuts.begin(), cuts.end());
+  std::vector<int> keep;
+  for (int c : cuts) {
+    if (c < 0 || c >= length - 16) continue;
+    if (!keep.empty() && c - keep.back() < 16) continue;
+    keep.push_back(c);
+    if (int(keep.size()) >= SliceMap::kMax) break;
+  }
+  if (keep.empty()) keep.push_back(0);
+  m.count = int(keep.size());
+  for (int i = 0; i < m.count; ++i) m.start[i] = keep[size_t(i)];
+  m.start[m.count] = length;
+}
+
+void SamplePlayer::computeNorm(const float* l, const float* r, SliceMap& m) {
+  for (int s = 0; s < m.count; ++s) {
+    float peak = 0.0f;
+    for (int i = m.start[s]; i < m.start[s + 1]; ++i) peak = std::max(peak, std::max(std::fabs(l[i]), std::fabs(r[i])));
+    m.norm[s] = peak > 1e-4f ? std::min(16.0f, 0.95f / peak) : 1.0f;  // at most +24 dB
+  }
+}
+
+void SamplePlayer::findSilent(const float* l, const float* r, const SliceMap& m, float sensitivity, bool* silent) {
+  float top = 0.0f;
+  for (int i = 0; i < m.length; ++i) top = std::max(top, std::max(std::fabs(l[i]), std::fabs(r[i])));
+  // Sensitivity 0 = only near-digital silence (-60 dB), 1 = anything below -12 dB of the loudest hit.
+  const float thr = top * std::pow(10.0f, (-60.0f + 48.0f * std::max(0.0f, std::min(1.0f, sensitivity))) / 20.0f);
+  for (int s = 0; s < m.count; ++s) {
+    float peak = 0.0f;
+    for (int i = m.start[s]; i < m.start[s + 1]; ++i) peak = std::max(peak, std::max(std::fabs(l[i]), std::fabs(r[i])));
+    silent[s] = peak < thr;
+  }
+}
+
 void SamplePlayer::sliceGrid(int length, double beats, double stepBeats, SliceMap& m) {
   m.length = length;
   m.resetEdits();
@@ -52,8 +114,10 @@ void SamplePlayer::sliceGrid(int length, double beats, double stepBeats, SliceMa
 
 void SamplePlayer::sliceHitpoints(const float* l, const float* r, int length, double rate, float sensitivity,
                                   SliceMap& m) {
-  m.length = length;
-  m.resetEdits();
+  setCuts(m, length, hitCuts(l, r, length, rate, sensitivity));
+}
+
+std::vector<int> SamplePlayer::hitCuts(const float* l, const float* r, int length, double rate, float sensitivity) {
   std::vector<int> pts;
   pts.push_back(0);
   OnsetTrigger det;
@@ -76,9 +140,7 @@ void SamplePlayer::sliceHitpoints(const float* l, const float* r, int length, do
     if (best - pts.back() >= minGap && length - best >= minGap) pts.push_back(best);
     if (int(pts.size()) >= SliceMap::kMax) break;
   }
-  m.count = int(pts.size());
-  for (int i = 0; i < m.count; ++i) m.start[i] = pts[size_t(i)];
-  m.start[m.count] = length;
+  return pts;
 }
 
 // ---- Playback -------------------------------------------------------------------
@@ -129,6 +191,7 @@ void SamplePlayer::trigger(int /*position*/, int slice, double rateScale, float 
     nv.sliceStart = map_.start[slice];
     nv.sliceLen = std::max(1, map_.start[slice + 1] - map_.start[slice]);
     nv.rev = map_.reverse[slice];
+    nv.level = params.normalize ? map_.norm[slice] : 1.0f;
   } else {
     nv.sliceStart = 0; nv.sliceLen = len_;
   }
@@ -217,8 +280,8 @@ float SamplePlayer::renderVoice(Voice& v, float& outR) {
     }
   }
   v.u += v.timeRate;
-  outR = r * v.gain;
-  return l * v.gain;
+  outR = r * v.gain * v.level;
+  return l * v.gain * v.level;
 }
 
 void SamplePlayer::process(float* outL, float* outR, int n, const Transport& t, const SliceMapBox& box) {
@@ -231,10 +294,15 @@ void SamplePlayer::process(float* outL, float* outR, int n, const Transport& t, 
   mapValid_ = map_.sampleId == id_ && map_.count > 0 && map_.length == len_;
   beats_ = params.beats > 0.0 ? params.beats : autoBeats(len_, rate_);
   tempo_ = beats_ * 60.0 / (double(len_) / rate_);
-  const double bpm = t.synced ? std::max(20.0, t.bpm) : tempo_;
+  // Free: play at the sample's own tempo, so the loop length sets the speed
+  // (twice the beats = half speed).
+  const double bpm = t.synced ? std::max(20.0, t.bpm) : naturalTempo(len_, rate_);
   const double rateScale = bpm / tempo_;
-  const bool running = t.synced ? t.playing : true;
-  if (running && !wasPlaying_) lastKey_ = kNoKey;
+  const bool running = t.playing;
+  if (running && !wasPlaying_) {
+    lastKey_ = kNoKey;
+    if (!t.synced) freePpq_ = 0.0;  // Play restarts from the top
+  }
   wasPlaying_ = running;
   const double beatPerSample = bpm / 60.0 / sr_;
   const int count = mapValid_ ? map_.count : 1;
@@ -265,7 +333,7 @@ void SamplePlayer::process(float* outL, float* outR, int n, const Transport& t, 
         const bool newSlot = lastKey_ == kNoKey || (key >> 16) != (lastKey_ >> 16);
         lastKey_ = key;
         if (newSlot) {
-          slotMuted_ = params.density < 0.999f && rnd() >= params.density;
+          slotMuted_ = (params.density < 0.999f && rnd() >= params.density) || (mapValid_ && map_.mute[slice]);
           slotPitch_ = 0.0f;
           if (params.evolve && rnd() < params.evolveChance) {
             const int range = std::max(1, params.evolveRange);

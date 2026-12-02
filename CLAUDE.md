@@ -12,7 +12,7 @@ multi-module effects plugin (VST3 + Standalone, later AU and Linux). **No compan
 ("Sourcery Audio" was dropped: clashes with an existing audio brand; vendor shown in DAWs = "Recursive"; the hidden
 manufacturer code `Srcy` and bundle id stay so sessions still load). It will later become the FX
 section of **Sourcerer** (possible new name: "Sourceweaver"), the owner's 64×64 grid sample sequencer (a separate
-project). Version 0.6. The plugin code `Grmr` and bundle id were kept, so old DAW sessions still find it.
+project). Version 0.7. The plugin code `Grmr` and bundle id were kept, so old DAW sessions still find it.
 Internal C++ class names still say `Grimoire*` (not visible to users; fine to leave).
 
 Five modules in a reorderable chain (drag the cards or use `<` `>`), each with on/off and dry/wet:
@@ -45,6 +45,17 @@ knob `*_nvar` shapes the last five). Planned: an instrument version.
   the audio thread copies the latest at block start. Every edit goes through `editSlices`/`commitSliceEdit` (undo).
 - Slice edits are saved in the project (`SLICES` child of the state). Only the sample *path* is saved, not audio.
 - Drag a slice outside the window = `exportSlot()` renders it to a temp WAV and starts an OS file drag.
+- v0.7 page layout: PLAYBACK & GRID (Sync, Play/Stop = `setFreePlaying`, greyed when `samplerSynced`; Loop length
+  slider = `smp_len` (sets the speed: Free plays at `SamplePlayer::naturalTempo`, so 2x beats = half speed);
+  Grid `smp_gridq` = slice-view lines; Stretch; resampler Pause/Stop; Density, Level) | SLICE (mini modules:
+  HITPOINTS = Sensitivity, Normalize `smp_norm` (per-slice `SliceMap::norm`), Remove silences (`SliceMap::mute`),
+  Slice; QUANTIZE = `smp_slq` + Scatter `smp_scatter`, Slice; SHUFFLE) | REARRANGE (Reverse, Retrigger at
+  `smp_quant`, Clear edits, Pitch, Stretch) | GENERATE PITCH. Slicing with slices selected cuts only those
+  (`sliceSample(quantized, slots)`). `smp_slmode` is no longer shown (kept for old sessions).
+- Sample load / remove are undoable (`SampleAction` holds shared_ptr samples; replaced samples are retired and
+  freed a few audio blocks later). Undo history keeps few samples (20000 units each, min 30 transactions).
+- Load sample... opens JUCE's own file browser with `AuditionPreview` (click a file = hear it; `auditionFile`
+  plays it straight to the output, after the effects).
 - Drag audio INTO the window (files, or text paths / file:// links some DAWs send) = load it into the sampler.
 - **Rolling resampler** (`core/sampler/retro_recorder.h`, `ResampleStrip` in `SamplerPage.*`): while on, keeps the
   last `rs_len` (11 s..11 min) of the output or input (`rs_src`) in a ring buffer allocated on the message thread
@@ -68,7 +79,7 @@ listener `parameterGestureChanged`), plus module re-orders (`changeOrder`) and s
 recorded. Header buttons + Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z (keys only when the plugin window has focus).
 
 ### Look
-`plugin/Theme.h`: charcoal/concrete backdrop, aged brass, phosphor green glow, recursive sigil. Font: system default sans (see Rendering).
+`plugin/Theme.h`: charcoal/concrete backdrop, aged brass, phosphor green glow. Logo = `theme::logoMark` (stem into a down triangle + hook, from the owner's Sourceweaver mood board); each module has its own sigil `theme::moduleGlyph` (Erosion earth triangle, Magma fire triangles, Morphic vesica, Plangent rings, Sediment strata diamond, Sampler hexagon+wave). Saturated accents spread round the colour wheel: magenta, red, violet, cyan, orange, green. Font: system default sans (see Rendering).
 Based on the owner's mood board (dark concrete, brass, phosphor CRT, occult geometry).
 
 ## Rules that must not be broken
@@ -86,7 +97,7 @@ Based on the owner's mood board (dark concrete, brass, phosphor CRT, occult geom
   `sampler/` (slice player), and `common/` (resampler/RateAdapter, oversampler, ScopeTap, trigger/scales).
 - `third_party/mi/`: the Warps/Rings/stmlib sources (compiled with `TEST` defined).
 - `plugin/`: JUCE plugin. `Params.h` (parameter pages + tooltips), `PluginProcessor.*` (params, sample loading,
-  slices, undo), `PluginEditor.*` (the view is laid out at 1000×830 and scaled; window resizable 60–300%),
+  slices, undo), `PluginEditor.*` (the view is laid out at 1000×880 and scaled; window resizable 60–300%),
   `SamplerPage.*`, `Visualizers.*`, `Theme.h`.
 - `tools/render.cpp`: **offline audio test**. Renders WAVs through every module and reports peak / RMS / NaN /
   CPU / latency. Run it after any DSP change. `mmfx_render sampler` tests the slicer (identity at the loop's own
@@ -94,7 +105,7 @@ Based on the owner's mood board (dark concrete, brass, phosphor CRT, occult geom
 - `tools/plugin_test/`: headless app `RecursiveTest`: audio/MIDI, sample player, undo, slice export, state
   save/restore, and PNG screenshots of every page incl. the sampler (`ui_0..5.png`). Enable with
   `-DMMFX_BUILD_PLUGIN_TEST=ON`.
-- `.github/workflows/build.yml`: GitHub Actions build. **Windows only for now.** Mac/Linux entries are commented out.
+- `.github/workflows/build.yml`: GitHub Actions build for Windows, macOS (universal VST3 + AU + Standalone) and Linux (VST3 + Standalone + offline audio test). Mac/Linux are built only there (can't be tested on this PC).
 
 ## Building on this PC (Windows)
 - Needs Visual Studio with *Desktop development with C++* and *C++ Clang tools for Windows*, plus CMake and Git.
@@ -110,7 +121,7 @@ Based on the owner's mood board (dark concrete, brass, phosphor CRT, occult geom
    Watch for: sampler staying on the beat in their DAW, slice drag-out into their DAW, Elastic/Granular quality,
    clicks at slice edges, undo inside their DAW (some DAWs grab Ctrl+Z: the header buttons always work).
 2. Window size fix (v0.5) still awaiting owner confirmation in standalone + DAW.
-3. Re-enable the Mac (VST3 + AU, universal) and Linux builds in CI once Windows is stable.
+3. Mac and Linux builds were switched on in CI with v0.7: check they pass on GitHub. Mac plugins are unsigned (Gatekeeper may need right-click > Open, or xattr -cr).
 4. Later: integrate Recursive into Sourcerer (master insert first, then per-row sends). See Sourcerer's PLAN.md.
    The sampler engine in `core/sampler` is reusable there.
 

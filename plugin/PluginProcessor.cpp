@@ -1,6 +1,7 @@
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
 #include <juce_audio_formats/juce_audio_formats.h>
+#include <thread>
 
 using APF = juce::AudioParameterFloat;
 using APB = juce::AudioParameterBool;
@@ -178,15 +179,19 @@ juce::AudioProcessorValueTreeState::ParameterLayout params::createLayout() {
   {
     juce::StringArray q;
     for (int i = 0; i < mmfx::Quantize::kCount; ++i) q.add(mmfx::Quantize::name(i));
-    choice("smp_quant", "Sampler Quantize", q, 11);
+    choice("smp_quant", "Sampler Rearrange Quantize", q, 11);  // retrigger size
+    choice("smp_gridq", "Sampler Grid", q, 5);                  // grid lines in the slice view (1/4)
+    choice("smp_slq", "Sampler Slice Quantize", q, 11);         // slicing to a grid (1/16)
   }
+  pct("smp_scatter", "Sampler Slice Scatter", 0.0f);
+  toggle("smp_norm", "Sampler Normalize Slices", false);
   choice("smp_sync", "Sampler Sync", { "DAW", "Free" }, 0);
   choice("smp_len", "Sampler Loop Length", { "Auto", "1 beat", "2 beats", "1 bar", "2 bars", "4 bars", "8 bars",
                                               "16 bars", "32 bars" }, 0);
   choice("smp_algo", "Sampler Stretch", { "Off", "Tape", "Granular", "Elastic" }, 3);
   pct("smp_density", "Sampler Density", 1.0f);
   dbp("smp_level", "Sampler Level", -24.0f, 12.0f, 0.0f);
-  choice("smp_slmode", "Sampler Slice Mode", { "Hitpoints", "Grid" }, 0);
+  choice("smp_slmode", "Sampler Slice Mode", { "Hitpoints", "Quantize" }, 0);  // (no longer shown: two Slice buttons)
   pct("smp_slsens", "Sampler Slice Sensitivity", 0.5f);
   pct("smp_var", "Sampler Shuffle Variation", 0.5f);
   toggle("smp_evolve", "Sampler Evolve Pitch", false);
@@ -356,6 +361,7 @@ void GrimoireProcessor::pullParameters() {
   sp.evolveChance = getF(s, "smp_genamt");
   sp.evolveRange = getI(s, "smp_genrng");
   sp.scale = getI(s, "smp_scale");
+  sp.normalize = getB(s, "smp_norm");
   smpSync_ = getI(s, "smp_sync") == 0;
   rsSrc_ = getI(s, "rs_src");
 
@@ -364,6 +370,7 @@ void GrimoireProcessor::pullParameters() {
 
 void GrimoireProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi) {
   juce::ScopedNoDenormals noDenormals;
+  blocks_.fetch_add(1);
   pullParameters();
 
   // MIDI -> context (block resolution is plenty for these modules).
@@ -440,7 +447,8 @@ void GrimoireProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
   // Sample player: DAW sync needs tempo + position; otherwise (standalone, or
   // Sync = Free) it loops at the sample's own tempo.
   st.synced = smpSync_ && hostTempo && hostPpq;
-  if (!st.synced) st.playing = true;
+  samplerSynced.store(st.synced);
+  if (!st.synced) st.playing = freePlay_.load();  // Play / Stop buttons
   if (auto* s = sample_.load(std::memory_order_acquire); s != playing_) {
     playing_ = s;
     if (s) player_.setSample(s->audio.getReadPointer(0), s->audio.getReadPointer(s->audio.getNumChannels() > 1 ? 1 : 0),
@@ -494,6 +502,31 @@ void GrimoireProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
     if (!r) for (int i = 0; i < len; ++i) L[i] = 0.5f * (L[i] + R[i]);
   }
 
+  // Audition (file browser preview): straight to the output, after the effects.
+  audBusy_.store(true);
+  if (auto* a = audition_.load(); a != audPlaying_) { audPlaying_ = a; audPos_ = 0.0; audFade_ = 0.0f; }
+  if (audPlaying_ != nullptr) {
+    const auto& ab = audPlaying_->audio;
+    const int len = ab.getNumSamples();
+    const float* al = ab.getReadPointer(0);
+    const float* ar = ab.getReadPointer(ab.getNumChannels() > 1 ? 1 : 0);
+    const double step = audPlaying_->rate / hostRate_;
+    const float fadeStep = 1.0f / float(0.004 * hostRate_);
+    for (int i = 0; i < n && audPos_ < double(len - 1); ++i) {
+      const int p = int(audPos_);
+      const float f = float(audPos_ - p);
+      audFade_ = std::min(1.0f, audFade_ + fadeStep);
+      const float tail = std::min(1.0f, float(double(len - 1) - audPos_) * fadeStep);
+      const float g = audFade_ * tail * 0.9f;
+      const float vl = (al[p] + f * (al[p + 1] - al[p])) * g, vr = (ar[p] + f * (ar[p + 1] - ar[p])) * g;
+      l[i] += r ? vl : 0.5f * (vl + vr);
+      if (r) r[i] += vr;
+      audPos_ += step;
+    }
+    auditionPos.store(float(audPos_ / std::max(1, len)));
+  }
+  audBusy_.store(false);
+
   for (int ch = numCh; ch < buffer.getNumChannels(); ++ch) buffer.clear(ch, 0, n);
 }
 
@@ -528,6 +561,19 @@ struct SliceAction : juce::UndoableAction {
   int getSizeInUnits() override { return 20; }
   GrimoireProcessor& proc;
   std::unique_ptr<mmfx::SliceMap> a, b;
+};
+// Loading, replacing or removing the sample (with its slices).
+struct SampleAction : juce::UndoableAction {
+  using S = std::shared_ptr<GrimoireProcessor::LoadedSample>;
+  SampleAction(GrimoireProcessor& p, S fromS, const mmfx::SliceMap& fromM, S toS, const mmfx::SliceMap& toM)
+      : proc(p), sa(std::move(fromS)), sb(std::move(toS)),
+        ma(std::make_unique<mmfx::SliceMap>(fromM)), mb(std::make_unique<mmfx::SliceMap>(toM)) {}
+  bool perform() override { proc.installSample(sb, *mb); return true; }
+  bool undo() override { proc.installSample(sa, *ma); return true; }
+  int getSizeInUnits() override { return 20000; }  // keeps only a few samples in the history (memory)
+  GrimoireProcessor& proc;
+  S sa, sb;
+  std::unique_ptr<mmfx::SliceMap> ma, mb;
 };
 }  // namespace
 
@@ -578,19 +624,79 @@ void GrimoireProcessor::editSlices(const juce::String& name, const std::function
   commitSliceEdit(*before, *after, name);
 }
 
-void GrimoireProcessor::reslice() {
+void GrimoireProcessor::reslice() { sliceSample(getI(apvts, "smp_slmode") == 1, {}); }
+
+void GrimoireProcessor::finishMap(mmfx::SliceMap& m) const {
+  auto* s = sampleOwned_.get();
+  if (!s) return;
+  m.sampleId = s;
+  mmfx::SamplePlayer::computeNorm(s->audio.getReadPointer(0),
+                                  s->audio.getReadPointer(s->audio.getNumChannels() > 1 ? 1 : 0), m);
+}
+
+void GrimoireProcessor::sliceSample(bool quantized, const std::set<int>& slots) {
   auto* s = sampleOwned_.get();
   if (s == nullptr) return;
   const int len = s->audio.getNumSamples();
-  editSlices("Slice", [&](mmfx::SliceMap& m) {
-    if (getI(apvts, "smp_slmode") == 1)
-      mmfx::SamplePlayer::sliceGrid(len, currentBeats(), mmfx::Quantize::beats(getI(apvts, "smp_quant")), m);
-    else
-      mmfx::SamplePlayer::sliceHitpoints(s->audio.getReadPointer(0),
-                                         s->audio.getReadPointer(s->audio.getNumChannels() > 1 ? 1 : 0), len, s->rate,
-                                         getF(apvts, "smp_slsens"), m);
-    m.sampleId = s;
+  const float* L = s->audio.getReadPointer(0);
+  const float* R = s->audio.getReadPointer(s->audio.getNumChannels() > 1 ? 1 : 0);
+  const auto& cur = *editMap_;
+  // Regions to cut: the selected slots, or the whole sample.
+  std::vector<std::pair<int, int>> regions;
+  std::vector<int> cuts;
+  if (slots.empty() || cur.count <= 0) {
+    regions.push_back({ 0, len });
+  } else {
+    for (int k = 0; k < cur.count; ++k) cuts.push_back(cur.start[k]);  // keep the other edges
+    for (int k : slots) if (k >= 0 && k < cur.count) regions.push_back({ cur.start[k], cur.start[k + 1] });
+  }
+  if (quantized) {
+    const double step = mmfx::Quantize::beats(getI(apvts, "smp_slq"));
+    const float scatter = getF(apvts, "smp_scatter");
+    for (auto [a, b] : regions) {
+      auto c = mmfx::SamplePlayer::gridCuts(a, b, len, currentBeats(), step, scatter,
+                                            juce::Random::getSystemRandom().nextInt() | 1);
+      cuts.insert(cuts.end(), c.begin(), c.end());
+    }
+  } else {
+    auto hits = mmfx::SamplePlayer::hitCuts(L, R, len, s->rate, getF(apvts, "smp_slsens"));
+    for (int h : hits)
+      for (auto [a, b] : regions)
+        if (h >= a && h < b) { cuts.push_back(h); break; }
+    for (auto [a, b] : regions) cuts.push_back(a);
+  }
+  editSlices(quantized ? "Slice to quantize" : "Slice at hits", [&](mmfx::SliceMap& m) {
+    mmfx::SamplePlayer::setCuts(m, len, cuts);
+    finishMap(m);
   });
+}
+
+void GrimoireProcessor::removeSilences(const std::vector<int>& positions) {
+  auto* s = sampleOwned_.get();
+  if (s == nullptr || editMap_->count <= 0) return;
+  bool silent[mmfx::SliceMap::kMax] = {};
+  mmfx::SamplePlayer::findSilent(s->audio.getReadPointer(0),
+                                 s->audio.getReadPointer(s->audio.getNumChannels() > 1 ? 1 : 0), *editMap_,
+                                 getF(apvts, "smp_slsens"), silent);
+  editSlices("Remove silences", [&](mmfx::SliceMap& m) {
+    for (int k : positions) {
+      if (k < 0 || k >= m.count) continue;
+      const int slice = m.order[k];
+      if (silent[slice]) m.mute[slice] = true;
+    }
+  });
+}
+
+int GrimoireProcessor::countSilent(const std::vector<int>& positions) {
+  auto* s = sampleOwned_.get();
+  if (s == nullptr || editMap_->count <= 0) return 0;
+  bool silent[mmfx::SliceMap::kMax] = {};
+  mmfx::SamplePlayer::findSilent(s->audio.getReadPointer(0),
+                                 s->audio.getReadPointer(s->audio.getNumChannels() > 1 ? 1 : 0), *editMap_,
+                                 getF(apvts, "smp_slsens"), silent);
+  int n = 0;
+  for (int k : positions) if (k >= 0 && k < editMap_->count && silent[editMap_->order[k]]) ++n;
+  return n;
 }
 
 double GrimoireProcessor::currentBeats() const {
@@ -611,8 +717,9 @@ const juce::AudioBuffer<float>* GrimoireProcessor::getSampleAudio(double& rate) 
 void GrimoireProcessor::writeSlicesToState() {
   auto tree = apvts.state.getOrCreateChildWithName("SLICES", nullptr);
   const auto& m = *editMap_;
-  juce::StringArray st, ord, rev, pit, str, ret;
+  juce::StringArray st, ord, rev, pit, str, ret, mut;
   for (int i = 0; i < m.count; ++i) {
+    mut.add(m.mute[i] ? "1" : "0");
     st.add(juce::String(m.start[i])); ord.add(juce::String(m.order[i])); rev.add(m.reverse[i] ? "1" : "0");
     pit.add(juce::String(m.pitch[i], 2)); str.add(juce::String(m.stretch[i], 3)); ret.add(juce::String(m.retrig[i], 5));
   }
@@ -623,6 +730,7 @@ void GrimoireProcessor::writeSlicesToState() {
   tree.setProperty("pitch", pit.joinIntoString(","), nullptr);
   tree.setProperty("stretch", str.joinIntoString(","), nullptr);
   tree.setProperty("retrig", ret.joinIntoString(","), nullptr);
+  tree.setProperty("mute", mut.joinIntoString(","), nullptr);
 }
 
 bool GrimoireProcessor::readSlicesFromState(const juce::ValueTree& tree) {
@@ -630,7 +738,7 @@ bool GrimoireProcessor::readSlicesFromState(const juce::ValueTree& tree) {
   if (!s || !tree.isValid() || int(tree.getProperty("length")) != s->audio.getNumSamples()) return false;
   auto list = [&](const char* id) { return juce::StringArray::fromTokens(tree.getProperty(id).toString(), ",", ""); };
   auto st = list("start"), ord = list("order"), rev = list("reverse"), pit = list("pitch"), str = list("stretch"),
-       ret = list("retrig");
+       ret = list("retrig"), mut = list("mute");
   const int n = st.size();
   if (n < 1 || n > mmfx::SliceMap::kMax || ord.size() != n) return false;
   auto m = std::make_unique<mmfx::SliceMap>();
@@ -645,8 +753,10 @@ bool GrimoireProcessor::readSlicesFromState(const juce::ValueTree& tree) {
     m->pitch[i] = juce::jlimit(-24.0f, 24.0f, pit[i].getFloatValue());
     m->stretch[i] = str[i].isEmpty() ? 1.0f : juce::jlimit(0.25f, 4.0f, str[i].getFloatValue());
     m->retrig[i] = juce::jmax(0.0f, ret[i].getFloatValue());
+    m->mute[i] = i < mut.size() && mut[i] == "1";
   }
   m->start[n] = m->length;
+  finishMap(*m);
   setSliceMap(*m);
   return true;
 }
@@ -669,7 +779,7 @@ juce::File GrimoireProcessor::exportSlot(int position) {
   mmfx::SamplePlayer::Transport t;
   t.synced = true; t.playing = true;
   // Rendered at the tempo it plays at now (the DAW's when synced, else the sample's own).
-  const double natural = beats * 60.0 / (s->audio.getNumSamples() / s->rate);
+  const double natural = mmfx::SamplePlayer::naturalTempo(s->audio.getNumSamples(), s->rate);
   t.bpm = (smpSync_ && hostHasTempo.load()) ? double(hostBpm.load()) : natural;
   const int body = juce::jmax(32, int((b1 - b0) * 60.0 / t.bpm * sr));
   const int total = body + int(0.004 * sr);  // + the release fade
@@ -753,46 +863,88 @@ juce::File GrimoireProcessor::writeCapture(int start, int end, juce::File target
 
 juce::String GrimoireProcessor::sampleFormats() { return "*.wav;*.aif;*.aiff;*.flac;*.ogg;*.mp3"; }
 
-bool GrimoireProcessor::loadSample(const juce::File& file, juce::String& error) {
+std::shared_ptr<GrimoireProcessor::LoadedSample> GrimoireProcessor::readAudioFile(const juce::File& file,
+                                                                                  juce::String& error, double maxSeconds) {
   juce::AudioFormatManager fm;
   fm.registerBasicFormats();
   std::unique_ptr<juce::AudioFormatReader> reader(fm.createReaderFor(file));
-  if (reader == nullptr) { error = "Can't read " + file.getFileName() + " (try WAV, AIFF or FLAC)."; return false; }
+  if (reader == nullptr) { error = "Can't read " + file.getFileName() + " (try WAV, AIFF or FLAC)."; return nullptr; }
   const double rate = reader->sampleRate > 0 ? reader->sampleRate : 44100.0;
-  const juce::int64 maxLen = juce::int64(rate * 720.0);  // 12 minutes (fits an 11-minute resample)
-  const int len = int(std::min<juce::int64>(reader->lengthInSamples, maxLen));
-  if (len < 16) { error = file.getFileName() + " is empty."; return false; }
-  auto s = std::make_unique<LoadedSample>();
+  const int len = int(std::min<juce::int64>(reader->lengthInSamples, juce::int64(rate * maxSeconds)));
+  if (len < 16) { error = file.getFileName() + " is empty."; return nullptr; }
+  auto s = std::make_shared<LoadedSample>();
   const int ch = reader->numChannels > 1 ? 2 : 1;
   s->audio.setSize(ch, len);
   reader->read(&s->audio, 0, len, 0, true, ch > 1);
   s->rate = rate;
   s->path = file.getFullPathName();
+  return s;
+}
 
-  const juce::ScopedLock sl(sampleLoadLock_);
-  sampleRetired_ = std::move(sampleOwned_);  // kept alive in case the audio thread still reads it
-  sampleOwned_ = std::move(s);
-  sample_.store(sampleOwned_.get(), std::memory_order_release);
-  apvts.state.setProperty("samplePath", file.getFullPathName(), nullptr);
+bool GrimoireProcessor::loadSample(const juce::File& file, juce::String& error, bool undoable) {
+  auto s = readAudioFile(file, error, 720.0);  // 12 minutes (fits an 11-minute resample)
+  if (!s) return false;
   lastSampleError = {};
-  // Fresh hit-point slices (not undoable: the old slices belonged to the old sample).
+  // Fresh hit-point slices for the new sample.
   auto m = std::make_unique<mmfx::SliceMap>();
-  auto* ls = sampleOwned_.get();
-  mmfx::SamplePlayer::sliceHitpoints(ls->audio.getReadPointer(0), ls->audio.getReadPointer(ch > 1 ? 1 : 0), len,
-                                     rate, getF(apvts, "smp_slsens"), *m);
-  m->sampleId = ls;
-  setSliceMap(*m);
+  const int len = s->audio.getNumSamples();
+  mmfx::SamplePlayer::sliceHitpoints(s->audio.getReadPointer(0),
+                                     s->audio.getReadPointer(s->audio.getNumChannels() > 1 ? 1 : 0), len, s->rate,
+                                     getF(apvts, "smp_slsens"), *m);
+  m->sampleId = s.get();
+  mmfx::SamplePlayer::computeNorm(s->audio.getReadPointer(0),
+                                  s->audio.getReadPointer(s->audio.getNumChannels() > 1 ? 1 : 0), *m);
+  if (!undoable) { installSample(s, *m); return true; }
+  undoManager.beginNewTransaction("Load sample");
+  undoManager.perform(new SampleAction(*this, sampleOwned_, *editMap_, s, *m));
   return true;
 }
 
-void GrimoireProcessor::clearSample() {
-  const juce::ScopedLock sl(sampleLoadLock_);
-  sample_.store(nullptr, std::memory_order_release);
-  sampleRetired_ = std::move(sampleOwned_);
-  apvts.state.setProperty("samplePath", "", nullptr);
+void GrimoireProcessor::clearSample(bool undoable) {
   auto m = std::make_unique<mmfx::SliceMap>();
-  setSliceMap(*m);
+  if (!undoable || !sampleOwned_) { installSample(nullptr, *m); return; }
+  undoManager.beginNewTransaction("Remove sample");
+  undoManager.perform(new SampleAction(*this, sampleOwned_, *editMap_, nullptr, *m));
 }
+
+void GrimoireProcessor::installSample(std::shared_ptr<LoadedSample> s, const mmfx::SliceMap& m) {
+  // The audio thread may still be reading the old sample in this block: keep it
+  // alive until a couple of blocks have passed.
+  const auto now = blocks_.load();
+  retired_.erase(std::remove_if(retired_.begin(), retired_.end(), [now](const auto& r) { return now > r.second + 2; }),
+                 retired_.end());
+  if (sampleOwned_) retired_.push_back({ sampleOwned_, now });
+  sampleOwned_ = std::move(s);
+  sample_.store(sampleOwned_.get(), std::memory_order_release);
+  apvts.state.setProperty("samplePath", sampleOwned_ ? sampleOwned_->path : juce::String(), nullptr);
+  setSliceMap(m);
+}
+
+// ---- Audition (file browser preview) ----------------------------------------------
+
+void GrimoireProcessor::setAudition(std::unique_ptr<LoadedSample> a) {
+  audition_.store(a.get());
+  // Wait until the audio thread is not inside its audition code, then free the old one.
+  for (int i = 0; i < 2000 && audBusy_.load(); ++i) std::this_thread::yield();
+  auditionOwned_ = std::move(a);
+  auditionPos.store(0.0f);
+}
+
+bool GrimoireProcessor::auditionFile(const juce::File& file) {
+  juce::String err;
+  auto s = readAudioFile(file, err, 30.0);  // the first 30 seconds is plenty for a preview
+  if (!s) { stopAudition(); return false; }
+  auto a = std::make_unique<LoadedSample>();
+  a->audio = std::move(s->audio);
+  a->rate = s->rate;
+  a->path = s->path;
+  setAudition(std::move(a));
+  return true;
+}
+
+void GrimoireProcessor::stopAudition() { setAudition(nullptr); }
+
+void GrimoireProcessor::setResamplePaused(bool p) { recorder_.setPaused(p); }
 
 juce::String GrimoireProcessor::getSampleName() const {
   auto* s = sample_.load();
@@ -842,11 +994,11 @@ void GrimoireProcessor::setStateInformation(const void* data, int size) {
       const juce::String path = apvts.state.getProperty("samplePath").toString();
       auto* cur = sample_.load();
       if (path.isEmpty()) {
-        if (cur != nullptr) clearSample();
+        if (cur != nullptr) clearSample(false);
       } else if (cur == nullptr || cur->path != path) {
         juce::String err;
         juce::File f(path);
-        if (f.existsAsFile()) loadSample(f, err);
+        if (f.existsAsFile()) loadSample(f, err, false);
         lastSampleError = f.existsAsFile() ? err : "Sample not found: " + path;
       }
       readSlicesFromState(savedSlices);  // the project's slice edits (if they match the sample)

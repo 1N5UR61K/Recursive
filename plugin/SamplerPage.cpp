@@ -19,7 +19,8 @@ void SliceView::timerCallback() {
   auto& pl = page.proc.getPlayer();
   const int pp = pl.playingPosition.load();
   const float ph = pl.loopPhase.load();
-  if (pp != playing || std::abs(ph - phase) > 0.0005f) { playing = pp; phase = ph; repaint(); }
+  const double sig = page.proc.currentBeats() * 1000.0 + page.proc.apvts.getRawParameterValue("smp_gridq")->load();
+  if (pp != playing || std::abs(ph - phase) > 0.0005f || sig != gridSig) { playing = pp; phase = ph; gridSig = sig; repaint(); }
 }
 
 void SliceView::buildPeaks() {
@@ -67,9 +68,24 @@ void SliceView::paint(juce::Graphics& g) {
   auto r = getLocalBounds().toFloat();
   g.setColour(theme::screen);
   g.fillRoundedRectangle(r, 6.0f);
-  g.setColour(theme::grid);
-  for (int i = 1; i < 16; ++i) g.drawVerticalLine(int(r.getX() + r.getWidth() * i / 16.0f), 20.0f, r.getBottom() - 4.0f);
-  g.drawHorizontalLine(int(r.getCentreY() + 9.0f), r.getX(), r.getRight());
+  // Grid: one line per Grid step across the loop (bars brightest, then beats).
+  {
+    const double beats = page.proc.currentBeats();
+    const double step = mmfx::Quantize::beats(juce::roundToInt(page.proc.apvts.getRawParameterValue("smp_gridq")->load()));
+    auto a = r.reduced(6.0f, 0.0f);
+    const int lines = int(std::floor(beats / step + 1e-6));
+    const bool fine = a.getWidth() / std::max(1, lines) >= 3.0f;  // too dense: bars and beats only
+    for (int i = 1; i < lines; ++i) {
+      const double b = i * step;
+      const bool bar = std::fmod(b + 1e-6, 4.0) < 2e-6;
+      const bool beat = std::fmod(b + 1e-6, 1.0) < 2e-6;
+      if (!fine && !beat) continue;
+      g.setColour(bar ? theme::brassDark.withAlpha(0.75f) : beat ? theme::grid.brighter(0.5f) : theme::grid);
+      g.drawVerticalLine(int(a.getX() + a.getWidth() * float(b / beats)), bar ? 14.0f : 20.0f, r.getBottom() - 4.0f);
+    }
+    g.setColour(theme::grid);
+    g.drawHorizontalLine(int(r.getCentreY() + 9.0f), r.getX(), r.getRight());
+  }
 
   const auto& m = page.proc.getSliceMap();
   const auto acc = theme::accent(kSamplerId);
@@ -89,8 +105,9 @@ void SliceView::paint(juce::Graphics& g) {
       const bool play = k == playing;
       if (sel) { g.setColour(theme::brass.withAlpha(0.13f)); g.fillRect(b); }
       if (k == dropTarget && dragging) { g.setColour(acc.withAlpha(0.18f)); g.fillRect(b); }
-      juce::Colour wc = play ? acc : (sel ? theme::brass : theme::phosphorDim.brighter(0.3f));
-      g.setColour(wc.withAlpha(play ? 1.0f : 0.85f));
+      const bool muted = m.count > 0 && m.mute[slice];
+      juce::Colour wc = play ? acc : (sel ? theme::brass : acc.withSaturation(0.35f).withBrightness(0.55f));
+      g.setColour(wc.withAlpha(muted ? 0.18f : play ? 1.0f : 0.85f));
       const float mid = b.getCentreY() + 4.0f, hh = b.getHeight() * 0.42f;
       for (int x = int(b.getX()); x < int(b.getRight()); ++x) {
         float f0 = (float(x) - b.getX()) / b.getWidth(), f1 = (float(x + 1) - b.getX()) / b.getWidth();
@@ -100,6 +117,11 @@ void SliceView::paint(juce::Graphics& g) {
         float lo = 0, hi = 0;
         for (int c = c0; c < std::min(c1, int(peakLo.size())); ++c) { lo = std::min(lo, peakLo[size_t(c)]); hi = std::max(hi, peakHi[size_t(c)]); }
         g.drawVerticalLine(x, mid - hi * hh, mid - lo * hh + 1.0f);
+      }
+      if (muted) {  // removed: a faint cross
+        g.setColour(theme::warn.withAlpha(0.45f));
+        g.drawLine(b.getX() + 3.0f, b.getY() + 4.0f, b.getRight() - 3.0f, b.getBottom() - 4.0f, 1.0f);
+        g.drawLine(b.getX() + 3.0f, b.getBottom() - 4.0f, b.getRight() - 3.0f, b.getY() + 4.0f, 1.0f);
       }
       // Slot edge + badges.
       g.setColour(theme::line);
@@ -296,8 +318,9 @@ void ResampleStrip::timerCallback() {
     auto& r = proc.getRecorder();
     liveValid = r.peaks(livePeaks.data());
     const double sr = proc.getSampleRate() > 0 ? proc.getSampleRate() : 44100.0;
-    status = "REC   " + mmss(r.recorded() / sr) + " of " + mmss(r.capacity() / sr) +
-             "   -  keeps rolling; press Stop + keep to grab it";
+    status = (r.isPaused() ? "PAUSED   " : "REC   ") + mmss(r.recorded() / sr) + " of " + mmss(r.capacity() / sr) +
+             (r.isPaused() ? "   -  press Resume to keep recording, or Stop to keep it"
+                           : "   -  keeps rolling; press Stop + keep to grab it");
   } else if (cap && cap->getNumSamples() > 0) {
     status = "captured " + mmss(cap->getNumSamples() / rate) + "   -  highlight " + mmss((selB - selA) / rate) +
              "   -  drag the highlight out, onto the slices, or drag across to choose a part";
@@ -503,21 +526,84 @@ SamplerPage::Labeled* SamplerPage::knob(const char* id, const char* label) {
   return ctrls.back().get();
 }
 
+// ---- Audition preview (file browser) -------------------------------------------------
+
+AuditionPreview::AuditionPreview(GrimoireProcessor& p) : proc(p) {
+  autoPlay.setToggleState(true, juce::dontSendNotification);
+  autoPlay.setTooltip("Play every file as soon as you click it in the list.");
+  playBtn.onClick = [this] { if (file.existsAsFile()) proc.auditionFile(file); };
+  stopBtn.onClick = [this] { proc.stopAudition(); };
+  for (auto* c : { (juce::Component*)&autoPlay, (juce::Component*)&playBtn, (juce::Component*)&stopBtn })
+    addAndMakeVisible(*c);
+  startTimerHz(20);
+}
+
+AuditionPreview::~AuditionPreview() { proc.stopAudition(); }
+
+void AuditionPreview::selectedFileChanged(const juce::File& f) {
+  file = f;
+  const bool audio = f.existsAsFile() && f.hasFileExtension(GrimoireProcessor::sampleFormats().removeCharacters("*"));
+  playBtn.setEnabled(audio);
+  if (audio && autoPlay.getToggleState()) proc.auditionFile(f);
+  else if (!audio) proc.stopAudition();
+  repaint();
+}
+
+void AuditionPreview::paint(juce::Graphics& g) {
+  auto r = getLocalBounds().toFloat().reduced(6.0f);
+  g.setColour(theme::screen);
+  g.fillRoundedRectangle(r, 6.0f);
+  g.setColour(theme::accent(5));
+  theme::moduleGlyph(g, 5, { r.getCentreX(), r.getY() + 34.0f }, 20.0f, theme::accent(5), 1.2f);
+  g.setFont(juce::FontOptions(14.0f, juce::Font::bold));
+  g.drawText("AUDITION", r.withY(r.getY() + 62.0f).withHeight(18.0f), juce::Justification::centred);
+  g.setColour(theme::text);
+  g.setFont(juce::FontOptions(12.5f));
+  g.drawFittedText(file.existsAsFile() ? file.getFileName() : "Click a file to hear it",
+                   r.withY(r.getY() + 84.0f).withHeight(36.0f).reduced(6.0f, 0.0f).toNearestInt(),
+                   juce::Justification::centredTop, 2);
+  if (proc.isAuditioning()) {
+    auto bar = r.withY(r.getY() + 124.0f).withHeight(4.0f).reduced(12.0f, 0.0f);
+    g.setColour(theme::line);
+    g.fillRect(bar);
+    g.setColour(theme::accent(5));
+    g.fillRect(bar.withWidth(bar.getWidth() * juce::jlimit(0.0f, 1.0f, proc.auditionPos.load())));
+  }
+}
+
+void AuditionPreview::resized() {
+  auto r = getLocalBounds().reduced(16, 0).withTrimmedTop(140);
+  auto row = r.removeFromTop(26);
+  playBtn.setBounds(row.removeFromLeft((row.getWidth() - 6) / 2));
+  row.removeFromLeft(6);
+  stopBtn.setBounds(row);
+  r.removeFromTop(8);
+  autoPlay.setBounds(r.removeFromTop(26));
+}
+
+// ---- Page ----------------------------------------------------------------------------
+
 SamplerPage::SamplerPage(GrimoireProcessor& p) : proc(p), view(*this) {
   addAndMakeVisible(view);
   addAndMakeVisible(resampler);
-  for (auto* b : { &loadBtn, &removeBtn, &sliceBtn, &shuffleBtn, &resetOrderBtn, &allBtn, &noneBtn, &reverseBtn,
-                   &retrigBtn, &clearBtn, &randomBtn })
+  for (auto* b : { &loadBtn, &removeBtn, &sliceHitsBtn, &sliceQuantBtn, &silenceBtn, &shuffleBtn, &resetOrderBtn,
+                   &allBtn, &noneBtn, &reverseBtn, &retrigBtn, &clearBtn, &randomBtn, &playBtn, &stopBtn,
+                   &rsPauseBtn, &rsStopBtn })
     addAndMakeVisible(*b);
+  // Playback & grid
   combo("smp_sync", "Sync");
-  combo("smp_len", "Loop length");
-  combo("smp_quant", "Quantize (scroll)");
+  combo("smp_gridq", "Grid");
   combo("smp_algo", "Stretch");
   knob("smp_density", "Density");
   knob("smp_level", "Level");
-  combo("smp_slmode", "Slice by");
+  // Slice
   knob("smp_slsens", "Sensitivity");
+  combo("smp_slq", "Quantize");
+  knob("smp_scatter", "Scatter");
   knob("smp_var", "Variation");
+  // Rearrange
+  combo("smp_quant", "Quantize (retrigger)");
+  // Generate pitch
   combo("smp_scale", "Scale");
   knob("smp_genrng", "Range");
   knob("smp_genamt", "Chance");
@@ -525,6 +611,39 @@ SamplerPage::SamplerPage(GrimoireProcessor& p) : proc(p), view(*this) {
   evolveBtn.setColour(juce::ToggleButton::tickColourId, theme::accent(kSamplerId));
   aEvolve = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(proc.apvts, "smp_evolve", evolveBtn);
   evolveBtn.setTooltip(params::tooltip("smp_evolve"));
+  addAndMakeVisible(normBtn);
+  normBtn.setColour(juce::ToggleButton::tickColourId, theme::accent(kSamplerId));
+  aNorm = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(proc.apvts, "smp_norm", normBtn);
+  normBtn.setTooltip(params::tooltip("smp_norm"));
+
+  // Small knobs inside the SLICE mini modules: the value goes in the label under them.
+  for (const char* id : { "smp_slsens", "smp_scatter", "smp_var" }) {
+    auto* l = byId[id];
+    const juce::String name = l->label.getText();
+    l->knob->setTextBoxStyle(juce::Slider::NoTextBox, false, 0, 0);
+    l->knob->setPopupDisplayEnabled(true, true, this);
+    l->label.setJustificationType(juce::Justification::centred);
+    l->label.setFont(juce::FontOptions(11.5f));
+    auto update = [l, name] { l->label.setText(name + " " + l->knob->getTextFromValue(l->knob->getValue()), juce::dontSendNotification); };
+    l->knob->onValueChange = update;
+    update();
+  }
+
+  // Loop length: a slider through the musical lengths. Longer = slower.
+  lenSlider.setSliderStyle(juce::Slider::LinearBar);
+  lenSlider.setColour(juce::Slider::trackColourId, theme::accent(kSamplerId).withAlpha(0.6f));
+  lenSlider.setColour(juce::Slider::textBoxTextColourId, theme::text);
+  aLen = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(proc.apvts, "smp_len", lenSlider);
+  lenSlider.setTooltip(params::tooltip("smp_len"));
+  lenSlider.setDoubleClickReturnValue(true, 0.0);
+  addAndMakeVisible(lenSlider);
+  for (auto* l : { &lenLabel, &rsLabel }) {
+    l->setFont(juce::FontOptions(12.0f));
+    l->setColour(juce::Label::textColourId, theme::dim);
+    addAndMakeVisible(*l);
+  }
+  lenLabel.setText("Loop length (sets the speed)", juce::dontSendNotification);
+  rsLabel.setText("Resampler", juce::dontSendNotification);
 
   for (auto* k : { &pitchKnob, &stretchKnob }) {
     k->setSliderStyle(juce::Slider::RotaryHorizontalVerticalDrag);
@@ -582,7 +701,9 @@ SamplerPage::SamplerPage(GrimoireProcessor& p) : proc(p), view(*this) {
 
   loadBtn.onClick = [this] { openChooser(); };
   removeBtn.onClick = [this] { proc.clearSample(); selection.clear(); selectionChanged(); };
-  sliceBtn.onClick = [this] { proc.reslice(); selection.clear(); selectionChanged(); };
+  sliceHitsBtn.onClick = [this] { proc.sliceSample(false, selection); selection.clear(); selectionChanged(); };
+  sliceQuantBtn.onClick = [this] { proc.sliceSample(true, selection); selection.clear(); selectionChanged(); };
+  silenceBtn.onClick = [this] { proc.removeSilences(targets()); view.repaint(); };
   shuffleBtn.onClick = [this] { shuffle(); };
   resetOrderBtn.onClick = [this] {
     proc.editSlices("Reset order", [](mmfx::SliceMap& m) { for (int i = 0; i < m.count; ++i) m.order[i] = i; });
@@ -609,7 +730,10 @@ SamplerPage::SamplerPage(GrimoireProcessor& p) : proc(p), view(*this) {
   clearBtn.onClick = [this] {
     auto t = targets();
     proc.editSlices("Clear edits", [t](mmfx::SliceMap& m) {
-      for (int k : t) { const int s = m.order[k]; m.reverse[s] = false; m.pitch[s] = 0; m.stretch[s] = 1; m.retrig[s] = 0; }
+      for (int k : t) {
+        const int s = m.order[k];
+        m.reverse[s] = false; m.pitch[s] = 0; m.stretch[s] = 1; m.retrig[s] = 0; m.mute[s] = false;
+      }
     });
     refreshEditKnobs();
   };
@@ -633,18 +757,28 @@ SamplerPage::SamplerPage(GrimoireProcessor& p) : proc(p), view(*this) {
     });
     refreshEditKnobs();
   };
+  playBtn.onClick = [this] { proc.setFreePlaying(true); timerCallback(); };
+  stopBtn.onClick = [this] { proc.setFreePlaying(false); timerCallback(); };
+  rsPauseBtn.onClick = [this] { proc.setResamplePaused(!proc.isResamplePaused()); timerCallback(); };
+  rsStopBtn.onClick = [this] { if (proc.isResampling()) resampler.toggleRecord(); timerCallback(); };
 
-  loadBtn.setTooltip("Load an audio file (WAV, AIFF, FLAC, OGG, MP3). It is cut into slices at its hits.");
-  removeBtn.setTooltip("Unload the sample.");
-  sliceBtn.setTooltip("Cut the sample again: at its hits (Sensitivity sets how many) or on the Quantize grid. Resets the slice edits.");
+  loadBtn.setTooltip("Browse for an audio file (WAV, AIFF, FLAC, OGG, MP3). Click a file to hear it before loading.");
+  removeBtn.setTooltip("Unload the sample (Undo brings it back).");
+  sliceHitsBtn.setTooltip("Cut at the hits (Sensitivity sets how many). With slices selected, only those are cut further. Resets the slice edits.");
+  sliceQuantBtn.setTooltip("Cut into equal Quantize steps (Scatter makes the lengths random). With slices selected, only those are cut further. Resets the slice edits.");
+  silenceBtn.setTooltip("Remove (silence) the slices that are quieter than the Sensitivity threshold, among the selected slices or all. Clear edits brings them back.");
   shuffleBtn.setTooltip("Rearrange the selected slices (or all). Variation sets how many slices move and how far.");
   resetOrderBtn.setTooltip("Put every slice back in its original place (keeps reverse, pitch and the other edits).");
   allBtn.setTooltip("Select all slices.");
   noneBtn.setTooltip("Select nothing (the tools then act on all slices).");
   reverseBtn.setTooltip("Play the selected slices backwards (click again to undo).");
-  retrigBtn.setTooltip("Beat-repeat the selected slices at the current Quantize value (e.g. 1/16 = the slice's first 16th, over and over). Click again to clear.");
-  clearBtn.setTooltip("Remove reverse, pitch, stretch and retrigger from the selected slices.");
+  retrigBtn.setTooltip("Beat-repeat the selected slices at the Quantize value above (e.g. 1/16 = the slice's first 16th, over and over). Click again to clear.");
+  clearBtn.setTooltip("Remove reverse, pitch, stretch, retrigger and 'removed' from the selected slices.");
   randomBtn.setTooltip("Give the selected slices (or all) random pitches from the scale, within Range. Chance = how many slices get a new pitch.");
+  playBtn.setTooltip("Play the sample from the top. (Sync = DAW: your DAW's transport starts and stops it.)");
+  stopBtn.setTooltip("Stop the sample.");
+  rsPauseBtn.setTooltip("Pause / resume the rolling resampler without losing what it holds.");
+  rsStopBtn.setTooltip("Stop the resampler and keep its recording (same as Stop + keep).");
   startTimerHz(10);
   timerCallback();
 }
@@ -698,12 +832,19 @@ void SamplerPage::shuffle() {
 }
 
 void SamplerPage::openChooser() {
-  chooser = std::make_unique<juce::FileChooser>("Load a sample", juce::File(), GrimoireProcessor::sampleFormats());
+  static juce::File lastDir;
+  // Recursive's own browser (not the system one), so a file can be heard before loading it.
+  chooser = std::make_unique<juce::FileChooser>("Load a sample  (click a file to hear it)", lastDir,
+                                                GrimoireProcessor::sampleFormats(), false);
+  preview = std::make_unique<AuditionPreview>(proc);
+  preview->setSize(190, 220);
   chooser->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
                        [this](const juce::FileChooser& fc) {
+                         proc.stopAudition();
                          auto f = fc.getResult();
-                         if (f.existsAsFile()) loadFile(f);
-                       });
+                         if (f.existsAsFile()) { lastDir = f.getParentDirectory(); loadFile(f); }
+                       },
+                       preview.get());
 }
 
 void SamplerPage::loadFile(const juce::File& f) {
@@ -724,34 +865,42 @@ void SamplerPage::timerCallback() {
   const auto& m = proc.getSliceMap();
   double rate = 0;
   auto* audio = proc.getSampleAudio(rate);
+  const bool synced = proc.samplerSynced.load();
   juce::String t;
   if (!audio) {
     t = proc.lastSampleError.isNotEmpty() ? proc.lastSampleError : "No sample loaded.";
   } else {
     const double beats = proc.currentBeats();
-    const double tempo = beats * 60.0 / (audio->getNumSamples() / rate);
-    const bool auto_ = juce::roundToInt(proc.apvts.getRawParameterValue("smp_len")->load()) == 0;
+    const double own = mmfx::SamplePlayer::naturalTempo(audio->getNumSamples(), rate);
+    const double ownBeats = mmfx::SamplePlayer::autoBeats(audio->getNumSamples(), rate);
+    const double speed = ownBeats / beats;  // loop length vs the sample's own length
     const bool syncWanted = juce::roundToInt(proc.apvts.getRawParameterValue("smp_sync")->load()) == 0;
-    const bool synced = syncWanted && proc.hostHasTempo.load();
-    t << name << "   |   " << juce::String(beats, beats < 1 ? 2 : 0) << " beats" << (auto_ ? " (auto)" : "")
-      << "  =  " << juce::String(tempo, 1) << " BPM   |   playing at "
-      << juce::String(synced ? double(proc.hostBpm.load()) : tempo, 1) << " BPM "
-      << (synced ? "(synced to DAW)" : syncWanted ? "(no DAW tempo: own tempo)" : "(free: own tempo)")
+    t << name << "   |   own tempo " << juce::String(own, 1) << " BPM   |   loop " << juce::String(beats, beats < 1 ? 2 : 0)
+      << " beats = x" << juce::String(speed * (synced ? proc.hostBpm.load() / own : 1.0), 2) << " speed   |   "
+      << (synced ? "synced to DAW" : syncWanted ? "no DAW tempo: Play / Stop" : "free: Play / Stop")
       << "   |   " << m.count << " slices";
   }
   info.setText(t, juce::dontSendNotification);
-  selInfo.setText(selection.empty() ? "Nothing selected: tools act on all slices"
+  selInfo.setText(selection.empty() ? "Nothing selected: tools act on all"
                                     : juce::String(int(selection.size())) + " slice" + (selection.size() > 1 ? "s" : "") + " selected",
                   juce::dontSendNotification);
   // Drop selections that no longer exist (e.g. after re-slicing or undo).
   for (auto it = selection.begin(); it != selection.end();) it = (*it >= m.count) ? selection.erase(it) : std::next(it);
   removeBtn.setEnabled(audio != nullptr);
+  for (auto* b : { &sliceHitsBtn, &sliceQuantBtn, &silenceBtn }) b->setEnabled(audio != nullptr);
   if (name != shownName) { shownName = name; view.repaint(); }
-  // Slider dims: sensitivity only matters for hit slicing.
-  if (auto* s = byId["smp_slsens"]) {
-    const float a = juce::roundToInt(proc.apvts.getRawParameterValue("smp_slmode")->load()) == 0 ? 1.0f : 0.35f;
-    s->knob->setAlpha(a); s->label.setAlpha(a);
-  }
+  // Transport: the DAW runs it when synced.
+  const bool playing = proc.isFreePlaying();
+  playBtn.setEnabled(!synced && audio != nullptr);
+  stopBtn.setEnabled(!synced && audio != nullptr);
+  playBtn.setToggleState(!synced && playing, juce::dontSendNotification);
+
+  // Resampler transport.
+  const bool rs = proc.isResampling();
+  rsPauseBtn.setEnabled(rs);
+  rsStopBtn.setEnabled(rs);
+  rsPauseBtn.setButtonText(rs && proc.isResamplePaused() ? "Resume" : "Pause");
+  rsPauseBtn.setToggleState(rs && proc.isResamplePaused(), juce::dontSendNotification);
   if (!knobDragging) refreshEditKnobs();
 }
 
@@ -764,11 +913,11 @@ void SamplerPage::paint(juce::Graphics& g) {
   const auto acc = theme::accent(kSamplerId);
   g.setColour(acc);
   g.fillRoundedRectangle(r.withWidth(3.0f).reduced(0.0f, 12.0f), 1.5f);
-  theme::sigil(g, { 34.0f, 25.0f }, 11.0f, acc, 1.0f, 2);
+  theme::moduleGlyph(g, kSamplerId, { 34.0f, 25.0f }, 12.0f, acc, 1.1f);
   g.setFont(juce::FontOptions(22.0f, juce::Font::bold));
   g.setColour(theme::text);
   g.drawText("SAMPLER", 54, 10, 200, 30, juce::Justification::left);
-  for (int c = 0; c < 4; ++c) {
+  for (int c = 0; c < kCols; ++c) {
     auto a = colArea[c].toFloat();
     g.setColour(theme::screen.withAlpha(0.35f));
     g.fillRoundedRectangle(a, 6.0f);
@@ -777,6 +926,16 @@ void SamplerPage::paint(juce::Graphics& g) {
     g.setColour(theme::brass);
     g.setFont(juce::FontOptions(11.5f, juce::Font::bold));
     g.drawText(colCaption[c], a.reduced(10.0f, 6.0f).removeFromTop(14.0f), juce::Justification::left);
+  }
+  for (int i = 0; i < kMinis; ++i) {  // the three small modules inside SLICE
+    auto a = miniArea[i].toFloat();
+    g.setColour(theme::panel2.withAlpha(0.55f));
+    g.fillRoundedRectangle(a, 5.0f);
+    g.setColour(acc.withAlpha(0.3f));
+    g.drawRoundedRectangle(a.reduced(0.5f), 5.0f, 1.0f);
+    g.setColour(acc.withAlpha(0.9f));
+    g.setFont(juce::FontOptions(10.5f, juce::Font::bold));
+    g.drawText(miniCaption[i], a.reduced(8.0f, 4.0f).removeFromTop(12.0f), juce::Justification::left);
   }
 }
 
@@ -788,17 +947,23 @@ void SamplerPage::resized() {
   loadBtn.setBounds(head.removeFromRight(140).reduced(0, 2));
   info.setBounds(r.removeFromTop(22).withTrimmedLeft(2));
   r.removeFromTop(4);
-  view.setBounds(r.removeFromTop(196));
-  r.removeFromTop(10);
+  view.setBounds(r.removeFromTop(176));
+  r.removeFromTop(8);
   resampler.setBounds(r.removeFromTop(58));
-  r.removeFromTop(10);
+  r.removeFromTop(8);
 
   const int gap = 10;
-  const int w = (r.getWidth() - 3 * gap) / 4;
-  const char* caps[] = { "PLAYBACK", "SLICE & ARRANGE", "EDIT SELECTED", "GENERATE PITCH" };
-  for (int c = 0; c < 4; ++c) {
-    colArea[c] = juce::Rectangle<int>(r.getX() + c * (w + gap), r.getY(), w, r.getHeight());
-    colCaption[c] = caps[c];
+  const int total = r.getWidth() - 3 * gap;
+  const int widths[kCols] = { int(total * 0.255f), int(total * 0.355f), int(total * 0.195f), 0 };
+  const char* caps[kCols] = { "PLAYBACK & GRID", "SLICE", "REARRANGE", "GENERATE PITCH" };
+  {
+    int x = r.getX();
+    for (int c = 0; c < kCols; ++c) {
+      const int w = c == kCols - 1 ? r.getRight() - x : widths[c];
+      colArea[c] = juce::Rectangle<int>(x, r.getY(), w, r.getHeight());
+      colCaption[c] = caps[c];
+      x += w + gap;
+    }
   }
   auto inner = [](juce::Rectangle<int> a) { return a.reduced(10, 6).withTrimmedTop(18); };
   auto placeCombo = [](Labeled* l, juce::Rectangle<int> a) {
@@ -806,6 +971,7 @@ void SamplerPage::resized() {
     l->combo->setBounds(a.removeFromTop(24));
   };
   auto placeKnob = [](juce::Label& label, juce::Slider& s, juce::Rectangle<int> a) {
+    a = a.withSizeKeepingCentre(a.getWidth(), std::min(a.getHeight(), 112));
     label.setBounds(a.removeFromTop(15));
     s.setBounds(a);
   };
@@ -815,58 +981,114 @@ void SamplerPage::resized() {
     return std::pair<juce::Rectangle<int>, juce::Rectangle<int>>(left, a);
   };
 
-  // PLAYBACK
+  // PLAYBACK & GRID
   {
     auto a = inner(colArea[0]);
-    auto [c1, c2] = halves(a.removeFromTop(40)); placeCombo(byId["smp_sync"], c1); placeCombo(byId["smp_len"], c2);
+    auto row = a.removeFromTop(40);
+    placeCombo(byId["smp_sync"], row.removeFromLeft(row.getWidth() * 38 / 100));
+    row.removeFromLeft(8);
+    auto btns = row.withTrimmedTop(15).withHeight(24);
+    playBtn.setBounds(btns.removeFromLeft((btns.getWidth() - 6) / 2));
+    btns.removeFromLeft(6);
+    stopBtn.setBounds(btns);
     a.removeFromTop(6);
-    auto [c3, c4] = halves(a.removeFromTop(40)); placeCombo(byId["smp_quant"], c3); placeCombo(byId["smp_algo"], c4);
+    lenLabel.setBounds(a.removeFromTop(15));
+    lenSlider.setBounds(a.removeFromTop(24));
     a.removeFromTop(6);
-    auto [k1, k2] = halves(a.removeFromTop(std::min(a.getHeight(), 92)));
+    auto [c1, c2] = halves(a.removeFromTop(40));
+    placeCombo(byId["smp_gridq"], c1);
+    placeCombo(byId["smp_algo"], c2);
+    a.removeFromTop(8);
+    auto rs = a.removeFromTop(24);
+    rsLabel.setBounds(rs.removeFromLeft(rs.getWidth() * 38 / 100));
+    rs.removeFromLeft(8);
+    rsPauseBtn.setBounds(rs.removeFromLeft((rs.getWidth() - 6) / 2));
+    rs.removeFromLeft(6);
+    rsStopBtn.setBounds(rs);
+    a.removeFromTop(4);
+    auto [k1, k2] = halves(a);
     placeKnob(byId["smp_density"]->label, *byId["smp_density"]->knob, k1);
     placeKnob(byId["smp_level"]->label, *byId["smp_level"]->knob, k2);
   }
-  // SLICE & ARRANGE
+  // SLICE: three mini modules stacked.
   {
     auto a = inner(colArea[1]);
-    auto [c1, b1] = halves(a.removeFromTop(40));
-    placeCombo(byId["smp_slmode"], c1);
-    sliceBtn.setBounds(b1.withTrimmedTop(15).withHeight(24));
-    a.removeFromTop(4);
-    auto [k1, k2] = halves(a.removeFromTop(84));
-    placeKnob(byId["smp_slsens"]->label, *byId["smp_slsens"]->knob, k1);
-    placeKnob(byId["smp_var"]->label, *byId["smp_var"]->knob, k2);
-    a.removeFromTop(6);
-    auto [b2, b3] = halves(a.removeFromTop(24));
-    shuffleBtn.setBounds(b2); resetOrderBtn.setBounds(b3);
-    a.removeFromTop(6);
-    auto [b4, b5] = halves(a.removeFromTop(24));
-    allBtn.setBounds(b4); noneBtn.setBounds(b5);
+    const int mg = 6;
+    const int mh = (a.getHeight() - 2 * mg) / 3;
+    const char* mc[kMinis] = { "HITPOINTS", "QUANTIZE", "SHUFFLE" };
+    for (int i = 0; i < kMinis; ++i) {
+      miniArea[i] = a.removeFromTop(mh);
+      miniCaption[i] = mc[i];
+      a.removeFromTop(mg);
+    }
+    auto body = [](juce::Rectangle<int> m) { return m.reduced(8, 4).withTrimmedTop(12); };
+    auto knobCell = [&](Labeled* l, juce::Rectangle<int> c) {  // compact knob: no text box, "Name value" below
+      l->label.setBounds(c.removeFromBottom(15));
+      l->knob->setBounds(c);
+    };
+    // Hitpoints: [Sensitivity] [Normalize / Remove silences] [Slice]
+    {
+      auto b = body(miniArea[0]);
+      knobCell(byId["smp_slsens"], b.removeFromLeft(80));
+      b.removeFromLeft(8);
+      auto sliceCol = b.removeFromRight(60);
+      sliceHitsBtn.setBounds(sliceCol.withSizeKeepingCentre(60, 26));
+      b.removeFromRight(8);
+      const int h = 24;
+      auto col = b.withSizeKeepingCentre(b.getWidth(), 2 * h + 6);
+      normBtn.setBounds(col.removeFromTop(h));
+      col.removeFromTop(6);
+      silenceBtn.setBounds(col.removeFromTop(h));
+    }
+    // Quantize: [Quantize menu] [Scatter] [Slice]
+    {
+      auto b = body(miniArea[1]);
+      auto sliceCol = b.removeFromRight(60);
+      sliceQuantBtn.setBounds(sliceCol.withSizeKeepingCentre(60, 26));
+      b.removeFromRight(8);
+      knobCell(byId["smp_scatter"], b.removeFromRight(80));
+      b.removeFromRight(8);
+      placeCombo(byId["smp_slq"], b.withSizeKeepingCentre(b.getWidth(), 40));
+    }
+    // Shuffle: [Variation] [Shuffle | Reset order] / [All | None]
+    {
+      auto b = body(miniArea[2]);
+      knobCell(byId["smp_var"], b.removeFromLeft(80));
+      b.removeFromLeft(8);
+      auto col = b.withSizeKeepingCentre(b.getWidth(), 24 * 2 + 6);
+      auto [s1, s2] = halves(col.removeFromTop(24), 6);
+      shuffleBtn.setBounds(s1); resetOrderBtn.setBounds(s2);
+      col.removeFromTop(6);
+      auto [s3, s4] = halves(col.removeFromTop(24), 6);
+      allBtn.setBounds(s3); noneBtn.setBounds(s4);
+    }
   }
-  // EDIT SELECTED
+  // REARRANGE
   {
     auto a = inner(colArea[2]);
-    auto [b1, b2] = halves(a.removeFromTop(24));
+    auto [b1, b2] = halves(a.removeFromTop(24), 6);
     reverseBtn.setBounds(b1); retrigBtn.setBounds(b2);
     a.removeFromTop(6);
     clearBtn.setBounds(a.removeFromTop(24));
+    a.removeFromTop(6);
+    placeCombo(byId["smp_quant"], a.removeFromTop(40));
     a.removeFromTop(4);
-    auto [k1, k2] = halves(a.removeFromTop(94));
+    selInfo.setBounds(a.removeFromBottom(18));
+    auto [k1, k2] = halves(a);
     placeKnob(pitchLabel, pitchKnob, k1);
     placeKnob(stretchLabel, stretchKnob, k2);
-    selInfo.setBounds(a.removeFromTop(20));
   }
   // GENERATE PITCH
   {
     auto a = inner(colArea[3]);
     placeCombo(byId["smp_scale"], a.removeFromTop(40));
     a.removeFromTop(4);
-    auto [k1, k2] = halves(a.removeFromTop(84));
+    evolveBtn.setBounds(a.removeFromBottom(24));
+    a.removeFromBottom(6);
+    randomBtn.setBounds(a.removeFromBottom(24));
+    a.removeFromBottom(4);
+    auto [k1, k2] = halves(a);
     placeKnob(byId["smp_genrng"]->label, *byId["smp_genrng"]->knob, k1);
     placeKnob(byId["smp_genamt"]->label, *byId["smp_genamt"]->knob, k2);
-    a.removeFromTop(6);
-    randomBtn.setBounds(a.removeFromTop(24));
-    a.removeFromTop(6);
-    evolveBtn.setBounds(a.removeFromTop(24));
   }
 }

@@ -95,7 +95,7 @@ class GrimoireView : public juce::Component,
                    public juce::TextDragAndDropTarget,
                    private juce::Timer {
  public:
-  static constexpr int kWidth = 1000, kHeight = 830;
+  static constexpr int kWidth = 1000, kHeight = 880;
   explicit GrimoireView(GrimoireProcessor&);
   ~GrimoireView() override;
   void paint(juce::Graphics&) override;

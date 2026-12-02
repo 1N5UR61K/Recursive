@@ -1,6 +1,8 @@
 #pragma once
 #include <array>
 #include <atomic>
+#include <memory>
+#include <set>
 #include <juce_audio_processors/juce_audio_processors.h>
 #include "chain.h"
 #include "sampler/sample_player.h"
@@ -40,7 +42,7 @@ class GrimoireProcessor : public juce::AudioProcessor, private juce::AudioProces
   void changeOrder(const std::array<int, mmfx::Chain::kSlots>& order);  // from the UI: undoable
 
   // Undo / redo: knob, menu and button gestures, module order and slice edits.
-  juce::UndoManager undoManager { 100000, 300 };
+  juce::UndoManager undoManager { 100000, 30 };  // a sample load counts 20000 units: only a few are kept
   bool undo();
   bool redo();
 
@@ -55,8 +57,15 @@ class GrimoireProcessor : public juce::AudioProcessor, private juce::AudioProces
 
   // Sample player: a loaded audio file that can replace or join the live input
   // (parameter "in_src"). Load/clear from the message thread only.
-  bool loadSample(const juce::File& file, juce::String& error);
-  void clearSample();
+  // Loading / removing is undoable from the UI (undoable = false when a project loads).
+  bool loadSample(const juce::File& file, juce::String& error, bool undoable = true);
+  void clearSample(bool undoable = true);
+  struct LoadedSample {
+    juce::AudioBuffer<float> audio;
+    double rate = 44100.0;
+    juce::String path;
+  };
+  void installSample(std::shared_ptr<LoadedSample> s, const mmfx::SliceMap& m);  // used by undo
   juce::String getSampleName() const;  // "" = none loaded
   static juce::String sampleFormats();         // "*.wav;*.aif;..." for file choosers
   juce::String lastSampleError;                // set when a project's sample can't be found
@@ -69,6 +78,20 @@ class GrimoireProcessor : public juce::AudioProcessor, private juce::AudioProces
   void commitSliceEdit(const mmfx::SliceMap& before, const mmfx::SliceMap& after, const juce::String& name);
   void editSlices(const juce::String& name, const std::function<void(mmfx::SliceMap&)>& fn);
   void reslice();                                 // re-cut with the current slice mode
+  // Cut the selected slots (positions), or everything when empty: at the hits
+  // (Sensitivity) or to the slice quantize (with Scatter). Resets the slice edits.
+  void sliceSample(bool quantized, const std::set<int>& slots);
+  void removeSilences(const std::vector<int>& positions);  // mutes the silent ones among them
+  int countSilent(const std::vector<int>& positions);
+  // Play / Stop when the sampler is not following the DAW (Free, or no DAW tempo).
+  void setFreePlaying(bool p) { freePlay_.store(p); }
+  bool isFreePlaying() const { return freePlay_.load(); }
+  std::atomic<bool> samplerSynced { false };      // audio thread: following the DAW transport now
+  // Audition (preview in the file browser): plays a file straight to the output.
+  bool auditionFile(const juce::File& file);
+  void stopAudition();
+  bool isAuditioning() const { return auditionOwned_ != nullptr; }
+  std::atomic<float> auditionPos { 0.0f };        // 0..1
   double currentBeats() const;                    // loop length in beats
   juce::File exportSlot(int position);            // renders a slot to a temp WAV (for drag & drop)
   mmfx::SamplePlayer& getPlayer() { return player_; }
@@ -77,6 +100,8 @@ class GrimoireProcessor : public juce::AudioProcessor, private juce::AudioProces
   // output (or input); turning it off keeps that audio as the "capture".
   void setResampling(bool on);
   bool isResampling() const { return recorder_.isArmed(); }
+  void setResamplePaused(bool p);
+  bool isResamplePaused() const { return recorder_.isPaused(); }
   mmfx::RetroRecorder& getRecorder() { return recorder_; }
   const juce::AudioBuffer<float>* getCapture(double& rate) const { rate = captureRate_; return capture_.getNumSamples() > 0 ? &capture_ : nullptr; }
   void clearCapture() { capture_.setSize(2, 0); }
@@ -106,15 +131,22 @@ class GrimoireProcessor : public juce::AudioProcessor, private juce::AudioProces
   std::unique_ptr<mmfx::SliceMap> editMap_ = std::make_unique<mmfx::SliceMap>();
   bool smpSync_ = true;
 
-  struct LoadedSample {
-    juce::AudioBuffer<float> audio;
-    double rate = 44100.0;
-    juce::String path;
-  };
-  std::unique_ptr<LoadedSample> sampleOwned_, sampleRetired_;  // message thread keeps them alive
+  static std::shared_ptr<LoadedSample> readAudioFile(const juce::File& f, juce::String& error, double maxSeconds);
+  void finishMap(mmfx::SliceMap& m) const;  // tag with the sample, compute normalize gains
+  void setAudition(std::unique_ptr<LoadedSample> a);
+  std::shared_ptr<LoadedSample> sampleOwned_;                   // message thread (+ undo history) keeps it alive
+  std::vector<std::pair<std::shared_ptr<LoadedSample>, juce::int64>> retired_;  // replaced, freed a few blocks later
   std::atomic<LoadedSample*> sample_ { nullptr };              // what the audio thread plays
-  juce::CriticalSection sampleLoadLock_;                       // message-thread side only
+  std::atomic<juce::int64> blocks_ { 0 };                      // audio blocks processed
   LoadedSample* playing_ = nullptr;  // audio thread: last sample seen
+  std::atomic<bool> freePlay_ { false };
+  // Audition
+  std::unique_ptr<LoadedSample> auditionOwned_;
+  std::atomic<LoadedSample*> audition_ { nullptr };
+  std::atomic<bool> audBusy_ { false };
+  LoadedSample* audPlaying_ = nullptr;  // audio thread
+  double audPos_ = 0.0;
+  float audFade_ = 0.0f;
   double hostRate_ = 44100.0;
   float liveW_ = 1.0f, smpW_ = 0.0f, scW_ = 0.0f;
   int source_ = 0;

@@ -32,6 +32,25 @@ class SliceView : public juce::Component, public juce::SettableTooltipClient, pr
   bool dragging = false, exported = false;
   int playing = -1;
   float phase = 0.0f;
+  double gridSig = -1.0;  // loop length x grid, to repaint when either changes
+};
+
+// Shown next to the file browser: plays the highlighted file so you can hear it
+// before loading it.
+class AuditionPreview : public juce::FilePreviewComponent, private juce::Timer {
+ public:
+  explicit AuditionPreview(GrimoireProcessor& p);
+  ~AuditionPreview() override;
+  void selectedFileChanged(const juce::File& f) override;
+  void paint(juce::Graphics&) override;
+  void resized() override;
+
+ private:
+  void timerCallback() override { repaint(); }
+  GrimoireProcessor& proc;
+  juce::File file;
+  juce::ToggleButton autoPlay { "Auto-play" };
+  juce::TextButton playBtn { "Play" }, stopBtn { "Stop" };
 };
 
 // The rolling resampler: Record button, length/source menus, a small live
@@ -42,6 +61,7 @@ class ResampleStrip : public juce::Component, public juce::SettableTooltipClient
  public:
   explicit ResampleStrip(SamplerPage& page);
   ~ResampleStrip() override;
+  void toggleRecord();  // Resample on / "Stop + keep"
   void paint(juce::Graphics&) override;
   void resized() override;
   void mouseDown(const juce::MouseEvent&) override;
@@ -52,7 +72,6 @@ class ResampleStrip : public juce::Component, public juce::SettableTooltipClient
 
  private:
   void timerCallback() override;
-  void toggleRecord();
   void loadIntoSampler();
   void saveAs();
   void buildCapturePeaks();
@@ -112,18 +131,32 @@ class SamplerPage : public juce::Component, private juce::Timer {
   SliceView view;
   ResampleStrip resampler { *this };
   juce::TextButton loadBtn { "Load sample..." }, removeBtn { "Remove" };
-  juce::TextButton sliceBtn { "Slice" }, shuffleBtn { "Shuffle" }, resetOrderBtn { "Reset order" };
+  // Slice: hitpoints / quantize / shuffle mini modules.
+  juce::TextButton sliceHitsBtn { "Slice" }, sliceQuantBtn { "Slice" }, silenceBtn { "Remove silences" };
+  juce::ToggleButton normBtn { "Normalize" };
+  std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> aNorm;
+  juce::TextButton shuffleBtn { "Shuffle" }, resetOrderBtn { "Reset order" };
   juce::TextButton allBtn { "All" }, noneBtn { "None" };
+  // Rearrange.
   juce::TextButton reverseBtn { "Reverse" }, retrigBtn { "Retrigger" }, clearBtn { "Clear edits" };
+  // Playback & grid.
+  juce::TextButton playBtn { "Play" }, stopBtn { "Stop" };
+  juce::TextButton rsPauseBtn { "Pause" }, rsStopBtn { "Stop" };
+  juce::Label rsLabel, lenLabel;
+  juce::Slider lenSlider;
+  std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> aLen;
+  // Generate pitch.
   juce::TextButton randomBtn { "Randomize pitch" };
   juce::ToggleButton evolveBtn { "Evolve" };
   std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> aEvolve;
   juce::Slider pitchKnob, stretchKnob;
   juce::Label pitchLabel, stretchLabel, info, selInfo;
   std::unique_ptr<juce::FileChooser> chooser;
+  std::unique_ptr<AuditionPreview> preview;
   std::unique_ptr<mmfx::SliceMap> dragBefore;  // map before a knob drag (for one undo step)
   bool knobDragging = false;
   juce::String shownName;
-  juce::Rectangle<int> colArea[4];
-  juce::String colCaption[4];
+  static constexpr int kCols = 4, kMinis = 3;
+  juce::Rectangle<int> colArea[kCols], miniArea[kMinis];
+  juce::String colCaption[kCols], miniCaption[kMinis];
 };

@@ -225,6 +225,7 @@ void SlotCard::paint(juce::Graphics& g) {
   g.setFont(juce::FontOptions(11.0f, juce::Font::bold));
   static const char* numerals[] = { "I", "II", "III", "IV", "V" };
   g.drawText(numerals[juce::jlimit(0, 4, position)], 10, 12, 30, 16, juce::Justification::left);
+  theme::moduleGlyph(g, moduleId, { 52.0f, 20.0f }, 8.0f, selected ? col : col.withAlpha(0.75f), 1.0f);
   g.setColour(kText);
   g.setFont(juce::FontOptions(19.0f, juce::Font::bold).withHorizontalScale(1.0f));
   g.drawText(juce::String(Chain::moduleName(moduleId)).toUpperCase(), 10, 28, getWidth() - 20, 22,
@@ -442,7 +443,7 @@ void ModulePage::paint(juce::Graphics& g) {
   g.drawRoundedRectangle(r.reduced(0.5f), 10.0f, 1.0f);
   g.setColour(accent(moduleId));
   g.fillRoundedRectangle(r.withWidth(3.0f).reduced(0.0f, 12.0f), 1.5f);
-  theme::sigil(g, { 34.0f, 24.0f }, 11.0f, accent(moduleId), 1.0f, 2);
+  theme::moduleGlyph(g, moduleId, { 34.0f, 24.0f }, 12.0f, accent(moduleId), 1.1f);
   g.setColour(kText);
   g.setFont(juce::FontOptions(22.0f, juce::Font::bold));
   g.drawText(juce::String(Chain::moduleName(moduleId)).toUpperCase(), 54, 10, 300, 28, juce::Justification::left);
@@ -638,8 +639,8 @@ void GrimoireView::paint(juce::Graphics& g) {
     g.strokePath(geo, juce::PathStrokeType(1.0f));
   }
 
-  // Title: sigil + letter-spaced name.
-  theme::sigil(g, { 42.0f, 27.0f }, 17.0f, theme::phosphor, 1.1f, 3);
+  // Title: logo mark + letter-spaced name.
+  theme::logoMark(g, { 44.0f, 27.0f }, 36.0f, theme::phosphor, 1.6f);
   g.setColour(kText);
   g.setFont(juce::FontOptions(26.0f, juce::Font::plain).withKerningFactor(0.32f));
   g.drawText("RECURSIVE", 70, 12, 320, 30, juce::Justification::left);
@@ -835,7 +836,7 @@ void GrimoireView::timerCallback() {
 }
 // ---- Resizable window ------------------------------------------------------
 
-// The window size is stored as "uiScale" (percent of the 1000x830 design) in the
+// The window size is stored as "uiScale" (percent of the 1000x880 design) in the
 // plugin state. 0 / missing = "Auto": fit about 78% of the usable screen height.
 // (The old "uiWidth" property is ignored on purpose: v0.5 saved a wrong, too
 // small value there, see GrimoireEditor::resized.)

@@ -44,6 +44,9 @@ class RetroRecorder {
     for (int i = 0; i < 2000 && busy_.load(); ++i) std::this_thread::yield();
   }
 
+  // Audio thread (between writes): stop recording right here.
+  void disarm() { armed_.store(false); }
+
   bool isArmed() const { return armed_.load(); }
   int capacity() const { return cap_; }
   int recorded() const { return std::min(filled_.load(), cap_); }

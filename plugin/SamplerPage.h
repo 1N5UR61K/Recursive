@@ -21,6 +21,10 @@ class SliceView : public juce::Component, public juce::SettableTooltipClient, pr
   void mouseWheelMove(const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
   int slotAt(float x) const;
   juce::Rectangle<float> slotBounds(int k) const;
+  // What clicks select: the slices, or (before anything is sliced) the grid cells.
+  int itemCount() const;
+  int itemAt(float x) const;
+  juce::Rectangle<float> itemBounds(int i) const;
   // Zoom: 1 = the whole loop; the view shows [viewStart, viewStart + 1/zoom) of it.
   void setZoom(double z, double anchorFrac);
 
@@ -34,6 +38,10 @@ class SliceView : public juce::Component, public juce::SettableTooltipClient, pr
   void buildPeaks();
   juce::Rectangle<float> waveArea() const;       // where slices are drawn (full width of the loop at zoom 1)
   juce::Rectangle<float> laneArea() const;
+  juce::Rectangle<float> loopBarArea() const;    // the loop bar above the waveform
+  int loopHandleAt(juce::Point<float> p) const;  // 1 = start edge, 2 = end edge, 3 = the bar (move), 0 = none
+  void setLoop(double s, double e);
+  std::set<int>& sel();
   float xOfFrac(double f) const;
   double fracAtX(float x) const;
   void peakRange(int a, int b, float& lo, float& hi) const;
@@ -55,6 +63,16 @@ class SliceView : public juce::Component, public juce::SettableTooltipClient, pr
   int playing = -1;
   float phase = 0.0f;
   double gridSig = -1.0;  // loop length x grid, to repaint when either changes
+  // Loop bar dragging.
+  int loopDrag = 0;
+  double loopGrab = 0.0, loopS0 = 0.0, loopE0 = 1.0;
+  // Box selection (Ctrl + drag, or a drag before anything is sliced).
+  bool boxing = false, ctrlDown = false;
+  float boxX0 = 0.0f, boxX1 = 0.0f;
+  std::set<int> boxBase;
+  int anchorItem = -1;
+  // Density display (repaint when the draws or the knob change).
+  float densSig = -1.0f;
 };
 
 // The big Play button of the sampler: a triangle and a glow, so it is easy to find.
@@ -135,21 +153,30 @@ class SamplerPage : public juce::Component, private juce::Timer {
 
   GrimoireProcessor& proc;
   std::set<int> selection;  // selected positions (slots)
+  std::set<int> gridSel;    // selected grid cells (only before anything is sliced)
   void selectionChanged();
   void loadFile(const juce::File& f);
   // Positions the tools act on: the selection, or every slot when nothing is selected.
-  std::vector<int> targets() const;
+  // Grid cells picked before slicing are cut into slots first (materializeGrid).
+  std::vector<int> targets();
+  bool sliced() const { return proc.getSliceMap().count > 1; }
+  int gridCells() const;
+  std::pair<int, int> cellRange(int i) const;  // frames
+  std::vector<std::pair<int, int>> gridRanges() const;
+  void materializeGrid();
   SliceView& sliceView() { return view; }
   bool retrigLanes() const { return retrigBtn.getToggleState(); }
   void showRetrigLanes(bool on) { retrigBtn.setToggleState(on, juce::dontSendNotification); view.repaint(); }
   void applyRetrigToSelection();
   juce::Rectangle<int> resamplerTransportArea() const;  // under the Resample button
+  void togglePlay();  // space bar
 
  private:
   void timerCallback() override;
   void openChooser();
   void shuffle();
   void refreshEditKnobs();
+  void updateEditLabels();
   void layoutColumn(juce::Rectangle<int> r, const juce::String& caption, std::vector<juce::Component*> rows);
 
   struct Labeled {
@@ -179,9 +206,12 @@ class SamplerPage : public juce::Component, private juce::Timer {
   PlayButton playBtn;
   juce::TextButton stopBtn { "Stop" };
   juce::TextButton rsPauseBtn { "Pause" }, rsStopBtn { "Stop" };
-  juce::Label lenLabel;
-  juce::Slider lenSlider;
-  std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> aLen;
+  juce::Label lenLabel, loopLenLabel, bpmLabel, bpmReadout;
+  juce::Slider lenSlider;      // loop speed (smp_speed)
+  juce::Slider loopLenSlider;  // loop length = loop end - loop start
+  juce::Slider bpmSlider;      // Free BPM (smp_bpm)
+  std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> aLen, aBpm;
+  bool loopLenDragging = false;
   // Generate pitch.
   juce::TextButton randomBtn { "Randomize pitch" };
   juce::ToggleButton evolveBtn { "Evolve" };
@@ -193,7 +223,7 @@ class SamplerPage : public juce::Component, private juce::Timer {
   std::unique_ptr<mmfx::SliceMap> dragBefore;  // map before a knob drag (for one undo step)
   bool knobDragging = false;
   juce::String shownName;
-  static constexpr int kCols = 4, kMinis = 3;
+  static constexpr int kCols = 4, kMinis = 4;  // HITPOINTS, QUANTIZE, PITCH & STRETCH (Slice), SHUFFLE (Rearrange)
   juce::Rectangle<int> colArea[kCols], miniArea[kMinis];
   juce::String colCaption[kCols], miniCaption[kMinis];
 };

@@ -12,14 +12,19 @@
 
 namespace mmfx {
 
+// The loop as a row of slots. Slot k sits at timeline frames start[k]..start[k+1] and
+// plays the sample's audio from src[k] for its own length (reversed: the same audio
+// backwards). Moving a slice swaps or rotates audio regions, so nothing is ever
+// stretched to fit another slot. One slot covering everything (src 0) = "not sliced".
 struct SliceMap {
   static constexpr int kMax = 128;
   const void* sampleId = nullptr;  // which sample this map was made for
   int length = 0;                  // sample length (frames)
-  int count = 0;                   // number of slices
-  int start[kMax + 1] = {};        // slice start frames; start[count] == length
-  int order[kMax] = {};            // order[position] = slice that plays there
-  // Per-slice edits (indexed by slice, so they travel with the slice when moved).
+  int count = 0;                   // number of slots
+  int start[kMax + 1] = {};        // slot start frames on the timeline; start[count] == length
+  int src[kMax] = {};              // where in the sample each slot's audio starts
+  int order[kMax] = {};            // (old sessions only: identity in new maps)
+  // Per-slot edits (they move with the audio when slices are moved).
   bool reverse[kMax] = {};
   float pitch[kMax] = {};          // semitones, -24..+24
   float stretch[kMax] = {};        // time factor: 1 = normal, 2 = half speed (longer), 0.5 = double
@@ -32,8 +37,38 @@ struct SliceMap {
       order[i] = i; reverse[i] = false; pitch[i] = 0.0f; stretch[i] = 1.0f; retrig[i] = 0.0f; mute[i] = false; norm[i] = 1.0f;
     }
   }
-  // Slots are the original slice positions; position k spans start[k]..start[k+1].
+  int len(int k) const { return start[k + 1] - start[k]; }
+  bool sliced() const { return count > 1; }
   double slotBeat(int k, double beats) const { return length > 0 ? double(start[k]) / length * beats : 0.0; }
+  int slotAtFrame(int f) const {
+    int lo = 0, hi = count - 1;
+    while (lo < hi) { const int mid = (lo + hi + 1) / 2; if (start[mid] <= f) lo = mid; else hi = mid - 1; }
+    return lo;
+  }
+
+  // ---- Editing (message thread) ----
+  // One slot over the whole sample (nothing sliced).
+  void initWhole(int frames);
+  // Splits the slot under frame f (if f isn't already an edge). Keeps every edit.
+  // Returns the slot that now starts at f, or -1 (outside, or no room).
+  int cutAt(int f);
+  // Copies the per-slot data of slot a into slot b (used when re-laying slots).
+  void copySlot(int from, int to, const SliceMap& srcMap);
+  // Moves slot a so that it starts where slot b starts, keeping its own length.
+  // The audio that was there takes its old place (a region swap); when the two
+  // regions overlap the slots in between shift along instead. False = not possible.
+  bool moveSlot(int a, int b);
+  // Removes the edge at the start of slot k (k >= 1): the slot before grows over it.
+  void removeEdge(int k);
+  // Every slot plays the audio of its own position again (undoes all moves).
+  void resetPositions() { for (int k = 0; k < count; ++k) src[k] = start[k]; }
+  // Re-lays the neighbouring slots first..first+n-1 in a new order, each keeping its
+  // own length: slot first+i gets what was at first+perm[i].
+  void permuteRun(int first, const std::vector<int>& perm);
+
+ private:
+  bool swapRegions(int x0, int y0, int n);
+  void rotateIn(int b, int a);
 };
 
 // Lock-free hand-over of SliceMaps from the UI to the audio thread (ring of copies).
@@ -66,8 +101,10 @@ class SamplePlayer {
   enum Algo { ALGO_OFF = 0, ALGO_TAPE, ALGO_GRANULAR, ALGO_ELASTIC };
   struct Params {
     int algo = ALGO_ELASTIC;
-    float density = 1.0f;     // chance that a slot plays
-    double beats = 0.0;       // loop length in beats, 0 = auto
+    float density = 1.0f;     // share of the slots that play (decided once per loop pass)
+    double beats = 0.0;       // whole-sample length in beats, 0 = auto / speed
+    double speed = 1.0;       // loop speed (x2 = twice as fast)
+    double loopStart = 0.0, loopEnd = 1.0;  // the part of the timeline that loops (0..1)
     bool evolve = false;      // generative pitch on every play
     float evolveChance = 0.5f;
     int evolveRange = 12;     // semitones
@@ -77,10 +114,10 @@ class SamplePlayer {
   } params;
 
   struct Transport {
-    bool synced = false;   // follow host tempo/position (else run at the sample's own tempo)
+    bool synced = false;   // follow host tempo/position (else run on its own clock)
     bool playing = true;   // synced: the DAW transport; free: the Play/Stop buttons (Play restarts from the top)
     double ppq = 0.0;      // host position (quarter notes) at the start of the block
-    double bpm = 120.0;
+    double bpm = 120.0;    // synced: the host tempo; free: the Free BPM; <= 0 = the sample's own tempo
   };
 
   void prepare(double sampleRate);
@@ -111,9 +148,17 @@ class SamplePlayer {
 
   // UI feedback.
   std::atomic<int> playingPosition { -1 };  // slot being played
-  std::atomic<float> loopPhase { 0.0f };    // 0..1
+  std::atomic<float> loopPhase { 0.0f };    // 0..1 along the whole timeline
+  std::atomic<float> clockBpmUI { 0.0f };   // tempo the sampler runs at now
+  // Density: each slot's draw for the current loop pass; it plays while draw < density.
+  std::atomic<float> densityDraw[SliceMap::kMax] {};
   double sampleTempo() const { return tempo_; }
   double activeBeats() const { return beats_; }
+  // The sampler's clock at the start of the last process() call (audio thread).
+  double clockPpq() const { return clockPpq_; }
+  double clockNow() const { return freePpq_; }  // free clock: where the next block starts
+  double clockBpm() const { return clockBpm_; }
+  bool clockRunning() const { return wasPlaying_; }
 
  private:
   struct Voice {
@@ -130,7 +175,7 @@ class SamplePlayer {
     struct Grain { bool on = false; bool first = false; double pos = 0.0; int age = 0; } g[2];
     int grainLen = 0, hop = 0, sinceGrain = 0, nextGrain = 0;
   };
-  void trigger(int position, int slice, double rateScale, float pitchSemis, double elapsed);
+  void trigger(int slot, double rateScale, float pitchSemis, double elapsed);
   void releaseAll();
   float renderVoice(Voice& v, float& outR);
   inline void readAt(double pos, float& l, float& r) const;
@@ -145,7 +190,10 @@ class SamplePlayer {
   bool mapValid_ = false;
   double tempo_ = 120.0, beats_ = 4.0;
   double freePpq_ = 0.0;
+  double clockPpq_ = 0.0, clockBpm_ = 120.0;
   bool wasPlaying_ = false;
+  long long lastPass_ = -(1LL << 62);
+  float draw_[SliceMap::kMax] = {};
   static constexpr long long kNoKey = -(1LL << 62);
   long long lastKey_ = kNoKey;
   bool slotMuted_ = false;

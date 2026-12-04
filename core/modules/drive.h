@@ -1,5 +1,6 @@
 // Drive: tube, tape and digital distortion flavours.
 #pragma once
+#include <atomic>
 #include "module.h"
 #include "../common/oversampler.h"
 #include "../common/rate_adapter.h"
@@ -16,7 +17,12 @@ class DriveModule : public Module {
     float character = 0.3f;  // algorithm-specific, 0 .. 1
     float tone = 1.0f;       // 0 = dark, 1 = open
     float outputDb = 0.0f;   // -24 .. +12
+    // Envelope follower (like Magma's): the input level pushes the drive up (or down).
+    float envAmount = 0.0f;         // -1 .. 1 = -36 .. +36 dB of drive at full level
+    float envThresholdDb = -40.0f;  // level where it starts (full effect 24 dB above)
+    float envReleaseMs = 120.0f;
   } params;
+  std::atomic<float> displayEnv { 0.0f };  // 0..1, for the UI
 
   // Static input -> output curve of an algorithm, for drawing (no state).
   static float transfer(int algo, float x, float character);
@@ -38,7 +44,8 @@ class DriveModule : public Module {
   static float shape(Channel& c, float x, int algo, float character);
   double sr_ = 48000;
   Channel ch_[2];
-  Smoother drive_, character_, tone_, out_;
+  Smoother drive_, character_, tone_, out_, env_;
+  float envLevel_ = 0.0f;
   int lastAlgo_ = -1;
   float algoFade_ = 1.0f;
 };

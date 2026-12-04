@@ -19,6 +19,7 @@ inline const juce::Colour warn { 0xffd9654f };
 inline const juce::Colour screen { 0xff0a0d0b };   // CRT background
 inline const juce::Colour grid { 0xff1b2620 };     // CRT grid
 inline const juce::Colour caption { 0xff5fa57b };  // visualiser captions
+inline const juce::Colour sliceLine { 0xfff2ecd8 }; // slice edges: bright ivory (grid lines stay dim green/brass)
 // NOTE: never copy these into other file-level constants (copy them by
 // reference, or read them inside functions): start-up order is not fixed,
 // and a copy can come out empty (that made text invisible in v0.6).
@@ -27,8 +28,8 @@ inline const juce::Colour caption { 0xff5fa57b };  // visualiser captions
 inline juce::Colour accent(int moduleId) {
   // Saturated and spread around the colour wheel so no two modules look alike.
   static const juce::Colour c[] = {
-    juce::Colour(0xffd8875a),  // Erosion (drive): copper / bronze
-    juce::Colour(0xffff4a32),  // Magma (filter): lava red
+    juce::Colour(0xffff4a32),  // Erosion (drive): lava red (swapped with Magma in v0.8)
+    juce::Colour(0xffd8875a),  // Magma (filter): copper / bronze
     juce::Colour(0xffa771ff),  // Morphic: violet
     juce::Colour(0xff2fd8ea),  // Plangent: resonant cyan
     juce::Colour(0xfff0a030),  // Sediment: its original orange

@@ -25,6 +25,118 @@ double Quantize::beats(int i) {
   return kind == 0 ? base * 1.5 : kind == 1 ? base : base * 2.0 / 3.0;
 }
 
+// ---- SliceMap editing ---------------------------------------------------------------
+
+void SliceMap::initWhole(int frames) {
+  length = std::max(0, frames);
+  resetEdits();
+  count = length > 0 ? 1 : 0;
+  start[0] = 0;
+  start[1] = length;
+  src[0] = 0;
+}
+
+void SliceMap::copySlot(int from, int to, const SliceMap& m) {
+  src[to] = m.src[from]; reverse[to] = m.reverse[from]; pitch[to] = m.pitch[from]; stretch[to] = m.stretch[from];
+  retrig[to] = m.retrig[from]; mute[to] = m.mute[from]; norm[to] = m.norm[from]; order[to] = to;
+}
+
+int SliceMap::cutAt(int f) {
+  if (count <= 0 || f < 0 || f > length) return -1;
+  if (f == length) return count;
+  const int k = slotAtFrame(f);
+  if (start[k] == f) return k;
+  if (count >= kMax || f - start[k] < 16 || start[k + 1] - f < 16) return -1;  // full, or a sliver
+  const int L = start[k + 1] - start[k], d = f - start[k];
+  for (int i = count; i > k; --i) start[i + 1] = start[i];
+  const SliceMap old = *this;
+  for (int i = count - 1; i > k; --i) copySlot(i, i + 1, old);
+  copySlot(k, k + 1, old);
+  start[k + 1] = f;
+  if (reverse[k]) { src[k] = old.src[k] + L - d; src[k + 1] = old.src[k]; }  // backwards: the end comes first
+  else src[k + 1] = old.src[k] + d;
+  ++count;
+  return k + 1;
+}
+
+void SliceMap::removeEdge(int k) {
+  if (k < 1 || k >= count) return;
+  const SliceMap old = *this;
+  for (int i = k; i < count; ++i) start[i] = old.start[i + 1];
+  for (int i = k; i < count - 1; ++i) copySlot(i + 1, i, old);
+  // The slot before keeps playing its own audio, now for longer.
+  if (old.reverse[k - 1]) src[k - 1] = std::max(0, old.src[k - 1] - old.len(k));
+  --count;
+}
+
+bool SliceMap::swapRegions(int x0, int y0, int n) {
+  for (int f : { x0, x0 + n, y0, y0 + n })
+    if (cutAt(f) < 0) return false;
+  // Give both regions the same inner edges, so the pieces pair up exactly.
+  std::vector<int> offs;
+  for (int k = 0; k < count; ++k) {
+    if (start[k] > x0 && start[k] < x0 + n) offs.push_back(start[k] - x0);
+    if (start[k] > y0 && start[k] < y0 + n) offs.push_back(start[k] - y0);
+  }
+  for (int o : offs)
+    if (cutAt(x0 + o) < 0 || cutAt(y0 + o) < 0) return false;
+  int i = slotAtFrame(x0), j = slotAtFrame(y0);
+  const SliceMap old = *this;
+  for (; i < count && start[i] < x0 + n; ++i, ++j) {
+    if (old.len(i) != old.len(j)) return false;
+    copySlot(i, j, old);
+    copySlot(j, i, old);
+  }
+  return true;
+}
+
+void SliceMap::rotateIn(int b, int a) {
+  // Slot a moves to slot b's place (b < a); the slots b..a-1 shift right behind it.
+  const SliceMap old = *this;
+  int pos = old.start[b];
+  copySlot(a, b, old);
+  start[b] = pos;
+  pos += old.len(a);
+  for (int t = b; t < a; ++t) {
+    copySlot(t, t + 1, old);
+    start[t + 1] = pos;
+    pos += old.len(t);
+  }
+}
+
+bool SliceMap::moveSlot(int a, int b) {
+  if (a == b || a < 0 || b < 0 || a >= count || b >= count) return false;
+  SliceMap m = *this;
+  int L = m.len(a);
+  const int a0 = m.start[a], b0 = m.start[b];
+  bool ok;
+  if (b > a) {
+    const int room = m.length - b0;  // near the end: only the part that fits moves
+    if (room < L) { if (m.cutAt(a0 + room) < 0) return false; L = room; }
+    ok = m.swapRegions(a0, b0, L);
+  } else if (b0 + L <= a0) {
+    ok = m.swapRegions(a0, b0, L);
+  } else {
+    m.rotateIn(b, a);
+    ok = true;
+  }
+  if (ok) *this = m;
+  return ok;
+}
+
+void SliceMap::permuteRun(int first, const std::vector<int>& perm) {
+  const int n = int(perm.size());
+  if (first < 0 || first + n > count) return;
+  const SliceMap old = *this;
+  int pos = old.start[first];
+  for (int i = 0; i < n; ++i) {
+    const int from = first + perm[size_t(i)];
+    copySlot(from, first + i, old);
+    start[first + i] = pos;
+    pos += old.len(from);
+  }
+}
+
 // ---- Analysis -------------------------------------------------------------------
 
 double SamplePlayer::autoBeats(int length, double rate) {
@@ -78,14 +190,15 @@ void SamplePlayer::setCuts(SliceMap& m, int length, std::vector<int> cuts) {
   }
   if (keep.empty()) keep.push_back(0);
   m.count = int(keep.size());
-  for (int i = 0; i < m.count; ++i) m.start[i] = keep[size_t(i)];
+  for (int i = 0; i < m.count; ++i) m.start[i] = m.src[i] = keep[size_t(i)];
   m.start[m.count] = length;
 }
 
 void SamplePlayer::computeNorm(const float* l, const float* r, SliceMap& m) {
   for (int s = 0; s < m.count; ++s) {
     float peak = 0.0f;
-    for (int i = m.start[s]; i < m.start[s + 1]; ++i) peak = std::max(peak, std::max(std::fabs(l[i]), std::fabs(r[i])));
+    const int a = std::max(0, m.src[s]), b = std::min(m.length, m.src[s] + m.len(s));
+    for (int i = a; i < b; ++i) peak = std::max(peak, std::max(std::fabs(l[i]), std::fabs(r[i])));
     m.norm[s] = peak > 1e-4f ? std::min(16.0f, 0.95f / peak) : 1.0f;  // at most +24 dB
   }
 }
@@ -97,7 +210,8 @@ void SamplePlayer::findSilent(const float* l, const float* r, const SliceMap& m,
   const float thr = top * std::pow(10.0f, (-60.0f + 48.0f * std::max(0.0f, std::min(1.0f, sensitivity))) / 20.0f);
   for (int s = 0; s < m.count; ++s) {
     float peak = 0.0f;
-    for (int i = m.start[s]; i < m.start[s + 1]; ++i) peak = std::max(peak, std::max(std::fabs(l[i]), std::fabs(r[i])));
+    const int a = std::max(0, m.src[s]), b = std::min(m.length, m.src[s] + m.len(s));
+    for (int i = a; i < b; ++i) peak = std::max(peak, std::max(std::fabs(l[i]), std::fabs(r[i])));
     silent[s] = peak < thr;
   }
 }
@@ -107,7 +221,7 @@ void SamplePlayer::sliceGrid(int length, double beats, double stepBeats, SliceMa
   m.resetEdits();
   const double step = std::max(16.0, stepBeats / std::max(0.01, beats) * double(length));
   int count = std::max(1, std::min(SliceMap::kMax, int(std::ceil(double(length) / step - 1e-6))));
-  for (int i = 0; i < count; ++i) m.start[i] = int(std::llround(i * step));
+  for (int i = 0; i < count; ++i) m.start[i] = m.src[i] = int(std::llround(i * step));
   m.count = count;
   m.start[count] = length;
 }
@@ -154,6 +268,7 @@ void SamplePlayer::prepare(double sampleRate) {
 void SamplePlayer::reset() {
   for (auto& v : voices_) v.on = false;
   lastKey_ = kNoKey;
+  lastPass_ = -(1LL << 62);
   freePpq_ = 0.0;
   wasPlaying_ = false;
   playingPosition.store(-1);
@@ -177,7 +292,7 @@ void SamplePlayer::releaseAll() {
     if (v.on && !v.releasing) { v.releasing = true; v.gainStep = std::max(v.gain, 1e-3f) / float(fadeLen_); }
 }
 
-void SamplePlayer::trigger(int /*position*/, int slice, double rateScale, float pitchSemis, double elapsed) {
+void SamplePlayer::trigger(int slice, double rateScale, float pitchSemis, double elapsed) {
   Voice* v = nullptr;
   for (auto& c : voices_) if (!c.on) { v = &c; break; }
   if (!v) {  // steal the quietest
@@ -187,9 +302,9 @@ void SamplePlayer::trigger(int /*position*/, int slice, double rateScale, float 
   Voice& nv = *v;
   nv = Voice();
   nv.on = true;
-  if (mapValid_) {
-    nv.sliceStart = map_.start[slice];
-    nv.sliceLen = std::max(1, map_.start[slice + 1] - map_.start[slice]);
+  if (mapValid_) {  // slot `slice` plays its own audio (src) for its own length
+    nv.sliceStart = std::max(0, std::min(len_ - 1, map_.src[slice]));
+    nv.sliceLen = std::max(1, std::min(map_.len(slice), len_ - nv.sliceStart));
     nv.rev = map_.reverse[slice];
     nv.level = params.normalize ? map_.norm[slice] : 1.0f;
   } else {
@@ -293,11 +408,11 @@ void SamplePlayer::process(float* outL, float* outR, int n, const Transport& t, 
     return;
   }
   mapValid_ = map_.sampleId == id_ && map_.count > 0 && map_.length == len_;
-  beats_ = params.beats > 0.0 ? params.beats : autoBeats(len_, rate_);
+  // The whole sample spans beats_ beats: its own guessed length divided by the speed.
+  beats_ = params.beats > 0.0 ? params.beats : autoBeats(len_, rate_) / std::max(1.0 / 64.0, params.speed);
   tempo_ = beats_ * 60.0 / (double(len_) / rate_);
-  // Free: play at the sample's own tempo, so the loop length sets the speed
-  // (twice the beats = half speed).
-  const double bpm = t.synced ? std::max(20.0, t.bpm) : naturalTempo(len_, rate_);
+  // Synced: the DAW tempo. Free: the Free BPM. Own: the sample's own tempo.
+  const double bpm = t.synced ? std::max(20.0, t.bpm) : (t.bpm > 0.0 ? std::max(20.0, t.bpm) : naturalTempo(len_, rate_));
   const double rateScale = bpm / tempo_;
   const bool running = t.playing;
   if (running && !wasPlaying_) {
@@ -305,16 +420,28 @@ void SamplePlayer::process(float* outL, float* outR, int n, const Transport& t, 
     if (!t.synced) freePpq_ = 0.0;  // Play restarts from the top
   }
   wasPlaying_ = running;
+  clockPpq_ = t.synced ? t.ppq : freePpq_;
+  clockBpm_ = bpm;
+  clockBpmUI.store(float(bpm));
   const double beatPerSample = bpm / 60.0 / sr_;
   const int count = mapValid_ ? map_.count : 1;
+  // The looping part of the timeline.
+  const double ls = std::max(0.0, std::min(1.0, params.loopStart));
+  const double le = std::max(ls, std::min(1.0, params.loopEnd));
+  const double regStart = ls * beats_;
+  const double regLen = std::max(1.0 / 64.0, (le - ls) * beats_);
 
   int pos = -1;
   for (int i = 0; i < n; ++i) {
     if (running) {
       double ppq = t.synced ? t.ppq + i * beatPerSample : freePpq_;
       if (!t.synced) freePpq_ += beatPerSample;
-      const double loopIdx = std::floor(ppq / beats_);
-      const double inLoop = ppq - loopIdx * beats_;
+      const double loopIdx = std::floor(ppq / regLen);
+      const double inLoop = std::min(beats_ - 1e-9, regStart + (ppq - loopIdx * regLen));
+      if ((long long)loopIdx != lastPass_) {  // a new pass: draw which slots play this time
+        lastPass_ = (long long)loopIdx;
+        for (int s = 0; s < count; ++s) { draw_[s] = rnd(); densityDraw[s].store(draw_[s], std::memory_order_relaxed); }
+      }
       // Which slot are we in? (slots are sorted)
       int k = 0;
       if (mapValid_) {
@@ -325,7 +452,7 @@ void SamplePlayer::process(float* outL, float* outR, int n, const Transport& t, 
         }
         k = lo;
       }
-      const int slice = mapValid_ ? std::max(0, std::min(count - 1, map_.order[k])) : 0;
+      const int slice = k;
       const double q = mapValid_ ? double(map_.retrig[slice]) : 0.0;
       const double slotStart = mapValid_ ? map_.slotBeat(k, beats_) : 0.0;
       const long long sub = q > 1e-6 ? (long long)std::floor((inLoop - slotStart) / q) : 0;
@@ -334,7 +461,7 @@ void SamplePlayer::process(float* outL, float* outR, int n, const Transport& t, 
         const bool newSlot = lastKey_ == kNoKey || (key >> 16) != (lastKey_ >> 16);
         lastKey_ = key;
         if (newSlot) {
-          slotMuted_ = (params.density < 0.999f && rnd() >= params.density) || (mapValid_ && map_.mute[slice]);
+          slotMuted_ = (params.density < 0.999f && draw_[k] >= params.density) || (mapValid_ && map_.mute[slice]);
           slotPitch_ = 0.0f;
           if (params.evolve && rnd() < params.evolveChance) {
             const int range = std::max(1, params.evolveRange);
@@ -344,9 +471,10 @@ void SamplePlayer::process(float* outL, float* outR, int n, const Transport& t, 
         }
         releaseAll();
         // Start exactly where the slot (or repeat) began, even mid-way (sub-sample accurate).
+        // (A loop that starts inside a slot starts its audio part-way in.)
         const double eventBeat = slotStart + double(sub) * q;
         const double elapsed = std::max(0.0, (inLoop - eventBeat) / beatPerSample);
-        if (!slotMuted_) trigger(k, slice, rateScale, (mapValid_ ? map_.pitch[slice] : 0.0f) + slotPitch_, elapsed);
+        if (!slotMuted_) trigger(slice, rateScale, (mapValid_ ? map_.pitch[slice] : 0.0f) + slotPitch_, elapsed);
       }
       pos = k;
       if (i == n - 1) loopPhase.store(float(inLoop / beats_));

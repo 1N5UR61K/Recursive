@@ -12,13 +12,14 @@ multi-module effects plugin (VST3 + Standalone, later AU and Linux). **No compan
 ("Sourcery Audio" was dropped: clashes with an existing audio brand; vendor shown in DAWs = "Recursive"; the hidden
 manufacturer code `Srcy` and bundle id stay so sessions still load). It will later become the FX
 section of **Sourcerer** (possible new name: "Sourceweaver"), the owner's 64×64 grid sample sequencer (a separate
-project). Version 0.7.1. The plugin code `Grmr` and bundle id were kept, so old DAW sessions still find it.
+project). Version 0.8 (`project(MMFX VERSION ...)` in the top CMakeLists; if the exe still shows the old version,
+delete `build/plugin/Recursive_artefacts/JuceLibraryCode/Recursive_resources.rc` and rebuild). The plugin code `Grmr` and bundle id were kept, so old DAW sessions still find it.
 Internal C++ class names still say `Grimoire*` (not visible to users; fine to leave).
 
 Five modules in a reorderable chain (drag the cards or use `<` `>`), each with on/off and dry/wet:
 | UI name | Type | Code |
 |---|---|---|
-| Erosion | Drive: Tube, Tape, Hard Clip, Wavefold (4x oversampled), Bitcrush, Decimate | `core/modules/drive.*` (`drv_*`) |
+| Erosion | Drive: Tube, Tape, Hard Clip, Wavefold (4x oversampled), Bitcrush, Decimate, envelope follower (`drv_env/thresh/release`, adds up to ±36 dB drive) | `core/modules/drive.*` (`drv_*`) |
 | Magma | Filter: MS-20, Polivoks, Ladder, Diode, Comb × LP/BP/HP/Notch, envelope follower | `core/modules/filter.*` (`flt_*`) |
 | Morphic | Cross-modulation (Mutable Instruments Warps DSP, MIT) + Synth mode (our osc following the input level) | `core/modules/warps_module.cpp` (`wrp_*`) |
 | Plangent | Resonator (Mutable Instruments Rings DSP, MIT), played by MIDI, audio hits, or both | `core/modules/rings_module.cpp` (`rng_*`) |
@@ -35,12 +36,28 @@ knob `*_nvar` shapes the last five). Planned: an instrument version.
 ### Sampler (sample player / slicer / mangler)
 - Footer: `in_src` = Live Input / Sample / Live + Sample / Sample as Sidechain; the "SAMPLER" button opens its page
   (page id 5 in `GrimoireView::select`). Files can be dropped anywhere on the window.
-- Engine: `core/sampler/sample_player.*` (JUCE-free). A loop is cut into slices (`SliceMap`: starts, order,
-  per-slice reverse / pitch / stretch / retrigger). Slot k = the original position of slice k; `order[k]` = which
-  slice plays there. Playback is locked to DAW ppq (Sync = DAW) or runs at the sample's own tempo (Free /
-  standalone). Loop length auto-guessed (`autoBeats`) or set by `smp_len`. Stretch: Off / Tape / Granular / Elastic
-  (WSOLA). Density = chance a slot plays; Evolve = random scale pitch per play. Quantize list: `Quantize`
-  (1/1..1/128 incl. dotted/triplet).
+- Engine: `core/sampler/sample_player.*` (JUCE-free). **v0.8 slice model**: slot k occupies timeline frames
+  `start[k]..start[k+1]` and plays audio from `src[k]` for its own length; all edits (reverse/pitch/stretch/
+  retrig/mute/norm) are per slot. `order[]` is legacy (identity, only read to migrate old sessions). `count == 1` =
+  not sliced (a fresh load is NOT auto-sliced). Moves keep each slice's length (`moveSlot` = region swap, or rotate
+  when overlapping; `permuteRun` for Shuffle); `cutAt`, `removeEdge` (right-click delete = merge into the slot before),
+  `resetPositions`. `mmfx_render sampler` checks all of these at -120 dB.
+  Sync `smp_sync` = DAW / Free (`smp_bpm`) / Own (sample's natural tempo; Transport bpm <= 0 means Own). Loop speed
+  `smp_speed` (1/8x..8x; beats = autoBeats / speed). Loop region `smp_lstart`/`smp_lend` (fractions; dragged on the
+  loop bar above the waveform, live). `smp_len` is legacy (migrated to the nearest speed). Stretch: Off / Tape /
+  Granular / Elastic (WSOLA). Density = per-loop-pass draw per slot (`densityDraw[k]`, shown live in the view);
+  Evolve = random scale pitch per play. Quantize list: `Quantize` (1/1..1/128 incl. dotted/triplet).
+  Sediment Tempo `sed_sync` = DAW / Free / Own (Own = the sampler's clock: `clockPpq/clockBpm/clockRunning`).
+- Slice view (v0.8): unsliced = only dim green grid lines; clicks select grid cells (`gridSel`, size = Grid); the tools
+  first cut them into slots (`materializeGrid` → `cutRanges`). Click / Ctrl+click / Shift+click (range) / drag or
+  Ctrl+drag = box select; right-click deletes; slice edges are bright ivory (`theme::sliceLine`) with a flag.
+- Standalone (v0.8): JUCE's title bar is removed (`setTitleBarHeight(0)`), our own Settings (clicks JUCE's hidden
+  "Options" button) / minimise / close in the top strip (`GrimoireView::kTop` = 28 px), drag the window by the empty
+  header. The standalone forgets the previous run's sample (first `setStateInformation` within 5 s of start-up).
+  Space = play/stop when the sampler isn't following the DAW. Resampler Stop waits for the next bar line
+  (`pollResampleStop`, whole bars only, 12 s timeout).
+- **Gotcha:** the Edit tool sometimes leaves a file's modified time unchanged, so MSBuild skips it. If a change
+  doesn't show up, touch the file (`(Get-Item f).LastWriteTime = Get-Date`) and rebuild.
 - UI edits a master `SliceMap` on the message thread and publishes copies through `SliceMapBox` (lock-free ring);
   the audio thread copies the latest at block start. Every edit goes through `editSlices`/`commitSliceEdit` (undo).
 - Slice edits are saved in the project (`SLICES` child of the state). Only the sample *path* is saved, not audio.
@@ -50,17 +67,18 @@ knob `*_nvar` shapes the last five). Planned: an instrument version.
   1/2..1/64 = `SliceView::laneBeats`); picking a Quantize (retrigger) value with slices selected applies it at once.
   Retrigger engine was always right (`mmfx_render sampler` checks 4 exact repeats); Granular jitter only when stretching.
   Page order: header, waveform, the four columns, resampler at the bottom (its Pause/Stop under Resample).
-  PLAYBACK & GRID starts with a big `PlayButton`, then Stop, then Sync. Main header: logo | `SamplerCard` (card-style
-  SAMPLER button with accent light, sigil, sample name, play position; centred) | Default order. Footer: IN OUT
-  knobs (no text, value pops up) | input menu | Undo Redo | tooltip text | latency | Size. There is **no tooltip
+  PLAYBACK & GRID starts with a big `PlayButton`, then Stop, then Sync. Main header (v0.8): logo | `SamplerCard`
+  (card-style SAMPLER button with accent light, sigil, sample name, play position; centred) | Undo Redo | Default
+  order. Module cards show their sigil top-left (no I, II, III numerals). Footer: IN OUT
+  knobs (no text, value pops up) | input menu | tooltip text | latency | Size. There is **no tooltip
   pop-up window**: `GrimoireView::updateTip` shows the last hovered control's tip in the footer (`hintArea`).
   App icon = `plugin/resources/icon*.png` (black logo sigil, ICON_BIG/ICON_SMALL).
-- v0.7 page layout: PLAYBACK & GRID (Sync, Play/Stop = `setFreePlaying`, greyed when `samplerSynced`; Loop length
-  slider = `smp_len` (sets the speed: Free plays at `SamplePlayer::naturalTempo`, so 2x beats = half speed);
-  Grid `smp_gridq` = slice-view lines; Stretch; resampler Pause/Stop; Density, Level) | SLICE (mini modules:
-  HITPOINTS = Sensitivity, Normalize `smp_norm` (per-slice `SliceMap::norm`), Remove silences (`SliceMap::mute`),
-  Slice; QUANTIZE = `smp_slq` + Scatter `smp_scatter`, Slice; SHUFFLE) | REARRANGE (Reverse, Retrigger at
-  `smp_quant`, Clear edits, Pitch, Stretch) | GENERATE PITCH. Slicing with slices selected cuts only those
+- v0.8 page layout: PLAYBACK & GRID (Play/Stop = `setFreePlaying`, greyed when `samplerSynced`; Sync; Loop speed |
+  Tempo (editable BPM in Free, read-out in DAW/Own); Loop length slider (= lend - lstart); Grid `smp_gridq`;
+  Stretch; Density, Level) | SLICE (mini modules: HITPOINTS = Sensitivity, Normalize `smp_norm`, Remove silences,
+  Slice; QUANTIZE = `smp_slq` + Scatter `smp_scatter`, Slice; PITCH & STRETCH) | REARRANGE (Retrigger, Reverse,
+  Clear edits, Quantize (retrigger) `smp_quant`, SHUFFLE mini: Variation, Shuffle, Reset order, All, None) |
+  GENERATE PITCH. Slicing with slices selected cuts only those
   (`sliceSample(quantized, slots)`). `smp_slmode` is no longer shown (kept for old sessions).
 - Sample load / remove are undoable (`SampleAction` holds shared_ptr samples; replaced samples are retired and
   freed a few audio blocks later). Undo history keeps few samples (20000 units each, min 30 transactions).
@@ -89,7 +107,7 @@ listener `parameterGestureChanged`), plus module re-orders (`changeOrder`) and s
 recorded. Header buttons + Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z (keys only when the plugin window has focus).
 
 ### Look
-`plugin/Theme.h`: charcoal/concrete backdrop, aged brass, phosphor green glow. Logo = `theme::logoMark` (stem into a down triangle + hook, from the owner's Sourceweaver mood board); each module has its own sigil `theme::moduleGlyph` (Erosion earth triangle, Magma fire triangles, Morphic vesica, Plangent rings, Sediment strata diamond, Sampler hexagon+wave). Accents: Erosion copper/bronze, Magma red, Morphic violet, Plangent cyan, Sediment orange, Sampler green. The backdrop (`theme::backdrop`) has concrete pores, ink drips, spray and faint graffiti sigils (an ink layer at 13% opacity); panels are 86% opaque so a trace shows through. Keep it subtle. Font: system default sans (see Rendering).
+`plugin/Theme.h`: charcoal/concrete backdrop, aged brass, phosphor green glow. Logo = `theme::logoMark` (stem into a down triangle + hook, from the owner's Sourceweaver mood board); each module has its own sigil `theme::moduleGlyph` (Erosion earth triangle, Magma fire triangles, Morphic vesica, Plangent rings, Sediment strata diamond, Sampler hexagon+wave). Accents (swapped in v0.8): Erosion red, Magma copper/bronze, Morphic violet, Plangent cyan, Sediment orange, Sampler green. The backdrop (`theme::backdrop`) has concrete pores, ink drips, spray and faint graffiti sigils (an ink layer at 13% opacity); panels are 86% opaque so a trace shows through. Keep it subtle. Font: system default sans (see Rendering).
 Plangent: the note pattern (Notes/Scale) steps on every strike, MIDI notes and audio hits, even with Played By = MIDI (like Morphic).
 Based on the owner's mood board (dark concrete, brass, phosphor CRT, occult geometry).
 
@@ -128,6 +146,9 @@ Based on the owner's mood board (dark concrete, brass, phosphor CRT, occult geom
   `Grimoire.vst3` there can be deleted (same plugin id).
 
 ## Open items / next steps
+0. v0.8 (Dec 2026) awaiting the owner's test: grid selection before slicing, size-keeping moves, loop bar dragging
+   while playing, Own sync, space bar, standalone without title bar (Settings menu, minimise, close, dragging),
+   resampler stopping on the bar, Erosion envelope.
 1. Owner is testing v0.6 (sampler, undo, new names, new look, scales/note modes) together with Sourcerer.
    Watch for: sampler staying on the beat in their DAW, slice drag-out into their DAW, Elastic/Granular quality,
    clicks at slice edges, undo inside their DAW (some DAWs grab Ctrl+Z: the header buttons always work).

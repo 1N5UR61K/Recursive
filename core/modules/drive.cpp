@@ -34,6 +34,7 @@ void DriveModule::prepare(double sr, int) {
   character_.init(sr, 20.0f, params.character);
   tone_.init(sr, 20.0f, params.tone);
   out_.init(sr, 20.0f, params.outputDb);
+  env_.init(sr, 15.0f, params.envAmount);
   reset();
 }
 
@@ -44,6 +45,7 @@ void DriveModule::reset() {
     c.dcX = c.dcY = 0; c.toneZ = 0; c.holdSample = 0; c.holdPhase = 0;
     std::fill(std::begin(c.crushDelay), std::end(c.crushDelay), 0.0f); c.crushPos = 0;
   }
+  envLevel_ = 0.0f;
 }
 
 // Runs at 4x the host rate for the analogue-style algorithms.
@@ -87,9 +89,18 @@ void DriveModule::process(float* l, float* r, int n, const ProcessContext&) {
   const float fadeStep = float(1.0 / (0.005 * sr_));
   const int crushLat = Oversampler4x::latency();
   const float dcR = float(1.0 - 2.0 * M_PI * 10.0 / sr_);
+  // Envelope follower: very fast attack, adjustable release, dB threshold (as in Magma).
+  const float atk = float(1.0 - std::exp(-1.0 / (0.0005 * sr_)));
+  const float rel = float(1.0 - std::exp(-1.0 / (std::max(5.0f, params.envReleaseMs) * 0.001 * sr_)));
+  const float thr = params.envThresholdDb;
 
   for (int i = 0; i < n; ++i) {
-    float driveDb = drive_.next(params.driveDb);
+    const float level = std::max(std::fabs(l[i]), std::fabs(r[i]));
+    envLevel_ += (level > envLevel_ ? atk : rel) * (level - envLevel_);
+    const float env = std::max(0.0f, std::min(1.0f, (20.0f * std::log10(envLevel_ + 1e-6f) - thr) / 24.0f));
+    const float envDb = env_.next(params.envAmount) * 36.0f * env;
+    if (i == n - 1) displayEnv.store(env, std::memory_order_relaxed);
+    float driveDb = std::max(-12.0f, std::min(48.0f, drive_.next(params.driveDb) + envDb));
     float k = character_.next(params.character);
     float tone = tone_.next(params.tone);
     float outDb = out_.next(params.outputDb);

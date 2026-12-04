@@ -117,27 +117,24 @@ int main() {
     sp.setFreePlaying(true);
     pk = 0; st = 0; runBlocks(200, pk, st, bad);
     printf("source Sample, Play: peak %.3f (expect ~0.5), max step %.4f, %s\n", pk, st, bad ? "NaN!" : "ok");
-    // Loop length sets the speed: 8 beats plays at half the speed of the auto 4 beats.
+    // Loop speed: 1/2x moves through the loop half as fast as 1x, 2x twice as fast.
     {
-      auto phaseAdvance = [&](int lenIndex) {
-        auto* lp = sp.apvts.getParameter("smp_len");
-        lp->setValueNotifyingHost(lp->convertTo0to1(float(lenIndex)));
+      auto phaseAdvance = [&](int speedIndex) {
+        auto* lp = sp.apvts.getParameter("smp_speed");
+        lp->setValueNotifyingHost(lp->convertTo0to1(float(speedIndex)));
         sp.setFreePlaying(false); runBlocks(2, pk, st, bad);
         sp.setFreePlaying(true); runBlocks(1, pk, st, bad);
         const float a = sp.getPlayer().loopPhase.load();
-        runBlocks(20, pk, st, bad);
+        runBlocks(10, pk, st, bad);
         return sp.getPlayer().loopPhase.load() - a;
       };
-      double rate = 0;
-      const auto* au = sp.getSampleAudio(rate);
-      const float own = float(mmfx::SamplePlayer::autoBeats(au->getNumSamples(), rate));
-      const float fAuto = phaseAdvance(0), f16 = phaseAdvance(5), f1 = phaseAdvance(1);
-      // Phase is a fraction of the loop: a loop N beats long moves own/N as fast as the auto one.
-      printf("loop length speed (own %g beats): auto %.4f, 16 beats %.4f (expect %.4f), 1 beat %.4f (expect %.4f)  %s\n",
-             own, fAuto, f16, fAuto * own / 16.0f, f1, fAuto * own,
-             (std::abs(f16 - fAuto * own / 16.0f) < 0.002f && std::abs(f1 - fAuto * own) < 0.003f) ? "ok" : "FAILED");
-      sp.apvts.getParameter("smp_len")->setValueNotifyingHost(0.0f);
+      const float f1 = phaseAdvance(3), fHalf = phaseAdvance(2), f2 = phaseAdvance(4);
+      printf("loop speed: 1x %.4f, 1/2x %.4f (expect %.4f), 2x %.4f (expect %.4f)  %s\n", f1, fHalf, f1 * 0.5f, f2, f1 * 2.0f,
+             (std::abs(fHalf - f1 * 0.5f) < 0.003f && std::abs(f2 - f1 * 2.0f) < 0.004f) ? "ok" : "FAILED");
+      auto* lp = sp.apvts.getParameter("smp_speed");
+      lp->setValueNotifyingHost(lp->convertTo0to1(3.0f));
     }
+    printf("slices right after load: %d (expect 1 = not sliced)\n", sp.getSliceMap().count);
     // Slicing tools.
     {
       auto* q = sp.apvts.getParameter("smp_slq");
@@ -238,11 +235,13 @@ int main() {
     sp.changeOrder({ 4, 3, 2, 1, 0 });
     sp.undo();
     printf("undo order:  %s\n", sp.getOrder() == o0 ? "ok" : "FAILED");
-    const int ord0 = sp.getSliceMap().order[0];
-    sp.editSlices("test", [](mmfx::SliceMap& m) { std::swap(m.order[0], m.order[1]); m.reverse[m.order[0]] = true; });
-    const int ord1 = sp.getSliceMap().order[0];
+    sp.sliceSample(true, {});
+    const int ord0 = sp.getSliceMap().src[0];
+    sp.editSlices("test", [](mmfx::SliceMap& m) { m.moveSlot(0, 1); m.reverse[0] = true; });
+    const int ord1 = sp.getSliceMap().src[0];
     sp.undo();
-    printf("undo slices: order[0] %d -> %d -> %d (expect back to %d)\n", ord0, ord1, sp.getSliceMap().order[0], ord0);
+    printf("undo slices: src[0] %d -> %d -> %d (expect back to %d)  %s\n", ord0, ord1, sp.getSliceMap().src[0], ord0,
+           ord0 != ord1 && sp.getSliceMap().src[0] == ord0 ? "ok" : "FAILED");
     for (int i = 0; i < 40; ++i) { drv->beginChangeGesture(); drv->setValueNotifyingHost(i / 40.0f); drv->endChangeGesture(); }
     int steps = 0;
     while (sp.undo()) ++steps;
@@ -263,9 +262,18 @@ int main() {
            rp->getSliceMap().count, int(rp->getSliceMap().reverse[1]), rp->getSliceMap().pitch[2]);
   }
   { juce::String e; proc.loadSample(wav, e); }  // so the screenshots show a loaded sample
+  {
+    auto* q = proc.apvts.getParameter("smp_slq");
+    q->setValueNotifyingHost(q->convertTo0to1(11.0f));  // 1/16
+    proc.sliceSample(true, {});
+  }
   proc.editSlices("demo", [](mmfx::SliceMap& m) {
-    if (m.count > 3) { m.reverse[1] = true; m.pitch[2] = 7.0f; m.retrig[3] = 0.25f; std::swap(m.order[0], m.order[2]); }
+    if (m.count > 3) { m.reverse[1] = true; m.pitch[2] = 7.0f; m.retrig[3] = 0.25f; m.moveSlot(0, 2); }
   });
+  {  // loop region: the middle half
+    proc.apvts.getParameter("smp_lstart")->setValueNotifyingHost(0.25f);
+    proc.apvts.getParameter("smp_lend")->setValueNotifyingHost(0.75f);
+  }
   proc.apvts.getParameter("in_src")->setValueNotifyingHost(proc.apvts.getParameter("in_src")->convertTo0to1(2.0f));
 
   // --- Tempo sync: a fake DAW at 140 BPM.
@@ -329,7 +337,7 @@ int main() {
     }
   };
   ed->setVisible(true);
-  ed->setSize(1300, 1079);  // resized window: everything should scale
+  ed->setSize(1300, 1300 * GrimoireView::kHeight / GrimoireView::kWidth);  // resized window: everything should scale
   // Show the new hybrid modes in the screenshots.
   proc.apvts.getParameter("wrp_mode")->setValueNotifyingHost(0.5f);   // Synth
   proc.apvts.getParameter("wrp_notes")->setValueNotifyingHost(1.0f);  // Scale Random
@@ -363,7 +371,17 @@ int main() {
                proc.getRecorder().recorded(), (before == during && proc.getRecorder().recorded() > during) ? "ok" : "FAILED");
       }
       feed(800);  // > 11 s: the buffer must wrap and keep only the last 11 s
-      proc.setResampling(false);
+      proc.setResampling(false);  // stops on the next bar line
+      int waited = 0;
+      while (!proc.pollResampleStop() && waited < 400) { feed(1); ++waited; }
+      {
+        const double barFrames = 4.0 * 60.0 / 140.0 * 44100.0;  // the fake DAW plays 4/4 at 140 BPM
+        double cr0 = 0;
+        const auto* c0 = proc.getCapture(cr0);
+        const double bars = c0 ? c0->getNumSamples() / barFrames : 0.0;
+        printf("resampler stop on the bar: waited %d blocks, %.3f bars  %s\n", waited, bars,
+               c0 && std::abs(bars - std::round(bars)) < 0.01 && waited < 400 ? "ok" : "FAILED");
+      }
       double cr = 0;
       auto* cap = proc.getCapture(cr);
       float pk = 0; bool nan = false;
@@ -379,7 +397,7 @@ int main() {
     shot("ui_" + juce::String(m) + ".png");
     if (auto* spg = dynamic_cast<SamplerPage*>(se->getPage())) {  // retrigger lanes, zoomed in
       proc.editSlices("test lanes", [](mmfx::SliceMap& mm) {
-        for (int k = 0; k < mm.count; ++k) mm.retrig[mm.order[k]] = SliceView::laneBeats(k % (SliceView::kLaneSteps + 1));
+        for (int k = 0; k < mm.count; ++k) mm.retrig[k] = SliceView::laneBeats(k % (SliceView::kLaneSteps + 1));
       });
       spg->showRetrigLanes(true);
       spg->sliceView().setZoom(2.0, 0.0);
@@ -387,6 +405,16 @@ int main() {
       shot("ui_5_lanes.png");
       spg->sliceView().setZoom(1.0, 0.0);
       spg->showRetrigLanes(false);
+      // Freshly loaded = not sliced: only grid lines; grid spaces picked with clicks.
+      { juce::String e; proc.loadSample(wav, e, false); }
+      auto* gq = proc.apvts.getParameter("smp_gridq");
+      gq->setValueNotifyingHost(gq->convertTo0to1(9.0f));
+      spg->selection.clear();
+      spg->gridSel = { 2, 3, 6 };
+      spg->selectionChanged();
+      feed(20);
+      shot("ui_5_grid.png");
+      printf("unsliced grid: %d cells, %d slices\n", spg->gridCells(), proc.getSliceMap().count);
     }
   }
   printf("snapshots written\n");

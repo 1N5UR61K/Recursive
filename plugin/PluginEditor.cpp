@@ -16,11 +16,11 @@ juce::Colour accent(int moduleId) { return theme::accent(moduleId); }
 
 const char* blurb(int moduleId) {
   switch (moduleId) {
-    case 0: return "DRIVE  -  Saturation and destruction. Tube and Tape are smooth and warm, the digital types are not.";
+    case 0: return "DRIVE  -  Saturation and destruction. Tube and Tape are smooth and warm, the digital types are not. Env Amount pushes the drive harder (or softer, below 0) when the input rises above the threshold.";
     case 1: return "FILTER  -  MS-20 (screams), Polivoks (gritty), Ladder (creamy 24 dB), Diode (rubbery, 303-ish) or Comb (pitched). Env Amount opens the filter when the input rises above the threshold.";
     case 2: return "CROSS-MODULATION / SYNTH  -  Cross-mod combines your sound with an oscillator or the sidechain (crossfade > fold > ring mod > XOR > compare > spectral > vocoder). Synth mode turns the oscillator into a voice played by your audio's loudness.";
     case 3: return "RESONATOR  -  Whatever comes in rings like strings, bells or plates. Exciter = Internal makes it a synth voice: play it with MIDI, or set Played By = Audio and your beat plays it (Notes = Scale for melodies).";
-    case 4: return "GLITCH SLICER  -  Chops the input into tempo-synced cuts: Stutter (repeats and end-of-phrase bursts), Warp (speeding/slowing rolls) or Pusher (drum'n'bass fills). Tempo: DAW follows your project, Free uses the Free BPM knob.";
+    case 4: return "GLITCH SLICER  -  Chops the input into tempo-synced cuts: Stutter (repeats and end-of-phrase bursts), Warp (speeding/slowing rolls) or Pusher (drum'n'bass fills). Tempo: DAW follows your project, Free uses the Free BPM knob, Own follows the sampler's clock.";
     default: return "";
   }
 }
@@ -221,11 +221,7 @@ void SlotCard::paint(juce::Graphics& g) {
   if (selected) theme::glowStroke(g, top, col, 1.6f);
   else { g.setColour(col.withAlpha(0.6f)); g.strokePath(top, juce::PathStrokeType(1.4f)); }
 
-  g.setColour(theme::brass.withAlpha(0.8f));
-  g.setFont(juce::FontOptions(11.0f, juce::Font::bold));
-  static const char* numerals[] = { "I", "II", "III", "IV", "V" };
-  g.drawText(numerals[juce::jlimit(0, 4, position)], 10, 12, 30, 16, juce::Justification::left);
-  theme::moduleGlyph(g, moduleId, { 52.0f, 20.0f }, 8.0f, selected ? col : col.withAlpha(0.75f), 1.0f);
+  theme::moduleGlyph(g, moduleId, { 20.0f, 20.0f }, 8.0f, selected ? col : col.withAlpha(0.8f), 1.1f);
   g.setColour(kText);
   g.setFont(juce::FontOptions(19.0f, juce::Font::bold).withHorizontalScale(1.0f));
   g.drawText(juce::String(Chain::moduleName(moduleId)).toUpperCase(), 10, 28, getWidth() - 20, 22,
@@ -465,9 +461,10 @@ void ModulePage::timerCallback() {
   }
   if (moduleId == mmfx::MODULE_GLITCH) {
     int style = juce::roundToInt(apv.getRawParameterValue("sed_style")->load());
-    const bool free = juce::roundToInt(apv.getRawParameterValue("sed_sync")->load()) == 1;
+    const int mode = juce::roundToInt(apv.getRawParameterValue("sed_sync")->load());
+    const bool free = mode == 1, own = mode == 2;
     const bool host = proc.hostHasTempo.load();
-    const bool usingFreeKnob = free || !host;
+    const bool usingFreeKnob = free || (!host && !own);
     for (auto& c : controls)
       if (c->kind == params::Ctl::Knob) {
         bool on = c->id == "sed_bpm" ? usingFreeKnob : params::sedimentKnobActive(c->id, style);
@@ -476,7 +473,8 @@ void ModulePage::timerCallback() {
       }
     shownStyle = style;
     juce::String t;
-    if (!free && host) t = "Synced to DAW: " + juce::String(proc.hostBpm.load(), 1) + " BPM";
+    if (own) t = "Own: follows the sampler, " + juce::String(proc.activeBpm.load(), 1) + " BPM";
+    else if (!free && host) t = "Synced to DAW: " + juce::String(proc.hostBpm.load(), 1) + " BPM";
     else if (free) t = "Free tempo: " + juce::String(proc.activeBpm.load(), 1) + " BPM";
     else t = "No DAW tempo - using Free BPM: " + juce::String(apv.getRawParameterValue("sed_bpm")->load(), 1) + " BPM";
     tempoInfo.setText(t, juce::dontSendNotification);
@@ -632,6 +630,33 @@ GrimoireView::GrimoireView(GrimoireProcessor& p) : proc(p) {
   addAndMakeVisible(redoBtn);
   setWantsKeyboardFocus(true);
 
+  // Standalone: our own window buttons in the top strip (the system title bar is removed).
+  standalone = p.wrapperType == juce::AudioProcessor::wrapperType_Standalone;
+  if (standalone) {
+    for (auto* b : { &winMenuBtn, &winMinBtn, &winCloseBtn }) {
+      b->setColour(juce::TextButton::buttonColourId, juce::Colours::transparentBlack);
+      b->setColour(juce::TextButton::textColourOffId, kDim);
+      b->setWantsKeyboardFocus(false);
+      addAndMakeVisible(*b);
+    }
+    winMenuBtn.setTooltip("Audio / MIDI settings, save or load the state, reset.");
+    winMinBtn.setTooltip("Minimise the window.");
+    winCloseBtn.setTooltip("Close Recursive.");
+    winMenuBtn.setTriggeredOnMouseDown(true);
+    winMenuBtn.onClick = [this] {
+      // JUCE's own Options menu (audio settings, save/load, reset): click its hidden button.
+      if (auto* w = findParentComponentOfClass<juce::DocumentWindow>())
+        for (auto* c : w->getChildren())
+          if (auto* tb = dynamic_cast<juce::TextButton*>(c); tb != nullptr && tb->getButtonText() == "Options") tb->triggerClick();
+    };
+    winMinBtn.onClick = [this] {
+      if (auto* w = findParentComponentOfClass<juce::DocumentWindow>()) w->setMinimised(true);
+    };
+    winCloseBtn.onClick = [this] {
+      if (auto* w = findParentComponentOfClass<juce::DocumentWindow>()) w->closeButtonPressed();
+    };
+  }
+
   // Input source + sampler.
   if (auto* srcParam = dynamic_cast<juce::AudioParameterChoice*>(p.apvts.getParameter("in_src")))
     sourceBox.addItemList(srcParam->choices, 1);
@@ -664,7 +689,37 @@ void GrimoireView::updateUndoButtons() {
   redoBtn.setTooltip(um.canRedo() ? "Redo: " + um.getRedoDescription() + "   (Ctrl+Y / Ctrl+Shift+Z)" : "Nothing to redo");
 }
 
+void GrimoireView::setupStandaloneWindow() {
+  if (!standalone || windowDone) return;
+  auto* w = findParentComponentOfClass<juce::DocumentWindow>();
+  if (w == nullptr) return;
+  windowDone = true;
+  w->setTitleBarHeight(0);  // our own header replaces it
+  for (auto* c : w->getChildren())
+    if (auto* tb = dynamic_cast<juce::TextButton*>(c); tb != nullptr && tb->getButtonText() == "Options") tb->setVisible(false);
+}
+
+void GrimoireView::mouseDown(const juce::MouseEvent& e) {
+  draggingWindow = false;
+  if (!standalone || e.eventComponent != this || e.y > stripArea.getY()) return;  // only the empty header
+  if (auto* w = findParentComponentOfClass<juce::DocumentWindow>()) {
+    windowDragger.startDraggingComponent(w, e.getEventRelativeTo(w));
+    draggingWindow = true;
+  }
+}
+
+void GrimoireView::mouseDrag(const juce::MouseEvent& e) {
+  if (!draggingWindow) return;
+  if (auto* w = findParentComponentOfClass<juce::DocumentWindow>()) windowDragger.dragComponent(w, e.getEventRelativeTo(w), nullptr);
+}
+
 bool GrimoireView::keyPressed(const juce::KeyPress& k) {
+  // Space = play / stop the sampler (when the DAW isn't running it; then the DAW gets the key).
+  if (k == juce::KeyPress::spaceKey) {
+    if (proc.samplerSynced.load()) return false;
+    proc.setFreePlaying(!proc.isFreePlaying());
+    return true;
+  }
   const bool cmd = k.getModifiers().isCommandDown() || k.getModifiers().isCtrlDown();
   if (!cmd) return false;
   const int c = k.getKeyCode();
@@ -689,10 +744,15 @@ void GrimoireView::paint(juce::Graphics& g) {
   }
 
   // Title: logo mark + letter-spaced name.
-  theme::logoMark(g, { 44.0f, 27.0f }, 36.0f, theme::phosphor, 1.6f);
+  theme::logoMark(g, { 44.0f, 27.0f + kTop }, 36.0f, theme::phosphor, 1.6f);
   g.setColour(kText);
   g.setFont(juce::FontOptions(26.0f, juce::Font::plain).withKerningFactor(0.32f));
-  g.drawText("RECURSIVE", 70, 12, 320, 30, juce::Justification::left);
+  g.drawText("RECURSIVE", 70, 12 + kTop, 320, 30, juce::Justification::left);
+  // A faint brass rule under the top strip (standalone: where the window buttons sit).
+  if (standalone) {
+    g.setColour(theme::brassDark.withAlpha(0.35f));
+    g.drawHorizontalLine(kTop - 2, 24.0f, float(getWidth() - 24));
+  }
 
   // Tooltip of the last hovered control (instead of pop-ups next to the mouse).
   g.setColour(tipText.isEmpty() ? kDim.withAlpha(0.6f) : kText.withAlpha(0.85f));
@@ -789,18 +849,25 @@ void GrimoireView::textDropped(const juce::String& text, int, int) {
 
 void GrimoireView::resized() {
   auto r = getLocalBounds();
-  // Header: logo | SAMPLER card (centred, above modules II..IV) | Default order.
-  resetOrder.setBounds(getWidth() - 24 - 120, 14, 120, 26);
-  r.removeFromTop(52);
+  // Top strip (standalone): Settings ... minimise, close.
+  if (standalone) {
+    winCloseBtn.setBounds(getWidth() - 24 - 30, 2, 30, 22);
+    winMinBtn.setBounds(winCloseBtn.getX() - 32, 2, 30, 22);
+    winMenuBtn.setBounds(20, 2, 80, 22);
+  }
+  // Header: logo | SAMPLER card (centred) | Undo Redo | Default order.
+  const int hy = kTop;
+  resetOrder.setBounds(getWidth() - 24 - 120, hy + 14, 120, 26);
+  redoBtn.setBounds(resetOrder.getX() - 12 - 54, hy + 14, 54, 26);
+  undoBtn.setBounds(redoBtn.getX() - 4 - 54, hy + 14, 54, 26);
+  r.removeFromTop(52 + kTop);
   stripArea = r.removeFromTop(118).reduced(48, 4);
   {
-    const int gap = 14;
-    const int w = (stripArea.getWidth() - gap * (Chain::kSlots - 1)) / Chain::kSlots;
-    // Spans modules II..IV, but kept clear of the RECURSIVE title (and centred).
+    // Centred in the window, clear of the RECURSIVE title on the left and Undo on the right.
     const juce::Font titleFont(juce::FontOptions(26.0f, juce::Font::plain).withKerningFactor(0.32f));
     const int titleRight = 70 + juce::roundToInt(juce::GlyphArrangement::getStringWidth(titleFont, "RECURSIVE"));
-    const int margin = juce::jmax(stripArea.getX() + (w + gap), titleRight + 24);
-    sampleButton.setBounds(margin, 8, getWidth() - 2 * margin, 40);
+    const int margin = juce::jmax(titleRight + 24, getWidth() - undoBtn.getX() + 24);
+    sampleButton.setBounds(margin, hy + 6, getWidth() - 2 * margin, 42);
   }
   r.removeFromTop(10);
   auto footer = r.removeFromBottom(56).reduced(24, 6);
@@ -816,10 +883,6 @@ void GrimoireView::resized() {
   outGain.setBounds(row(40));
   footer.removeFromLeft(14);
   sourceBox.setBounds(row(160).withSizeKeepingCentre(160, 26));
-  footer.removeFromLeft(10);
-  undoBtn.setBounds(row(54).withSizeKeepingCentre(54, 26));
-  footer.removeFromLeft(4);
-  redoBtn.setBounds(row(54).withSizeKeepingCentre(54, 26));
   footer.removeFromLeft(18);
   sizeBox.setBounds(footer.removeFromRight(132).withSizeKeepingCentre(132, 26));
   footer.removeFromRight(6);
@@ -899,6 +962,7 @@ void GrimoireView::timerCallback() {
   if (sampleButton.dropHover != dropHover) { sampleButton.dropHover = dropHover; sampleButton.repaint(); }
   updateUndoButtons();
   updateTip();
+  setupStandaloneWindow();
 }
 // ---- Resizable window ------------------------------------------------------
 

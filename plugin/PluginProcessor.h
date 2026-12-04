@@ -80,7 +80,11 @@ class GrimoireProcessor : public juce::AudioProcessor, private juce::AudioProces
   void reslice();                                 // re-cut with the current slice mode
   // Cut the selected slots (positions), or everything when empty: at the hits
   // (Sensitivity) or to the slice quantize (with Scatter). Resets the slice edits.
-  void sliceSample(bool quantized, const std::set<int>& slots);
+  // extraRanges: timeline frame ranges to cut too (grid cells picked before anything was sliced).
+  void sliceSample(bool quantized, const std::set<int>& slots, const std::vector<std::pair<int, int>>& extraRanges = {});
+  // Cuts a map at the edges of the ranges; returns the slots now inside them.
+  static std::vector<int> cutRanges(mmfx::SliceMap& m, const std::vector<std::pair<int, int>>& ranges);
+  double ownTempo() const;  // the loaded sample's own tempo (0 = none)
   void removeSilences(const std::vector<int>& positions);  // mutes the silent ones among them
   int countSilent(const std::vector<int>& positions);
   // Play / Stop when the sampler is not following the DAW (Free, or no DAW tempo).
@@ -98,8 +102,11 @@ class GrimoireProcessor : public juce::AudioProcessor, private juce::AudioProces
 
   // Rolling resampler (message thread). While on it keeps the last rs_len of the
   // output (or input); turning it off keeps that audio as the "capture".
+  // Off = stop on the next bar line (see pollResampleStop), so the take stays in time.
   void setResampling(bool on);
-  bool isResampling() const { return recorder_.isArmed(); }
+  bool isResampling() const { return recorder_.isArmed() || rsStopReq_.load(); }
+  bool isResampleStopping() const { return rsStopReq_.load(); }
+  bool pollResampleStop();  // message thread timer: true once the stop has finished (capture ready)
   void setResamplePaused(bool p);
   bool isResamplePaused() const { return recorder_.isPaused(); }
   mmfx::RetroRecorder& getRecorder() { return recorder_; }
@@ -133,6 +140,7 @@ class GrimoireProcessor : public juce::AudioProcessor, private juce::AudioProces
 
   static std::shared_ptr<LoadedSample> readAudioFile(const juce::File& f, juce::String& error, double maxSeconds);
   void finishMap(mmfx::SliceMap& m) const;  // tag with the sample, compute normalize gains
+  std::vector<int> cutsFor(bool quantized, const std::vector<std::pair<int, int>>& ranges, const mmfx::SliceMap& cur);
   void setAudition(std::unique_ptr<LoadedSample> a);
   std::shared_ptr<LoadedSample> sampleOwned_;                   // message thread (+ undo history) keeps it alive
   std::vector<std::pair<std::shared_ptr<LoadedSample>, juce::int64>> retired_;  // replaced, freed a few blocks later
@@ -157,7 +165,17 @@ class GrimoireProcessor : public juce::AudioProcessor, private juce::AudioProces
   std::vector<float> scL, scR;
   int maxBlock_ = 512;
   double freeBpm_ = 120.0;
-  bool forceFree_ = false;  // Sediment Tempo = "Free"
+  bool forceFree_ = false;  // Sediment Tempo = "Free" or "Own"
+  int sedMode_ = 0;         // Sediment Tempo: 0 DAW, 1 Free, 2 Own (the sampler's clock)
+  int smpMode_ = 0;         // Sampler Sync: 0 DAW, 1 Free (smp_bpm), 2 Own
+  float smpBpm_ = 120.0f;
+  // Resampler "stop on the bar": the audio thread stops it at the next bar line.
+  std::atomic<bool> rsStopReq_ { false }, rsStopped_ { false };
+  std::atomic<float> rsBarFrames_ { 0.0f };  // length of a bar (frames) when it stopped, 0 = unknown
+  bool firstState_ = true;  // standalone: the state restored at start-up (no old sample)
+  juce::uint32 rsStopAsked_ = 0;
+  juce::uint32 createdAt_ = juce::Time::getMillisecondCounter();
+  int resampleFrames_ = 0;
 
   // MIDI state
   int notesHeld_ = 0;

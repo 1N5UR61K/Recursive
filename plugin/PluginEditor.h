@@ -106,7 +106,8 @@ class GrimoireView : public juce::Component,
                    public juce::TextDragAndDropTarget,
                    private juce::Timer {
  public:
-  static constexpr int kWidth = 1000, kHeight = 880;
+  static constexpr int kWidth = 1000, kHeight = 908;
+  static constexpr int kTop = 28;  // breathing room above the header (standalone: window buttons live there)
   explicit GrimoireView(GrimoireProcessor&);
   ~GrimoireView() override;
   void paint(juce::Graphics&) override;
@@ -130,10 +131,18 @@ class GrimoireView : public juce::Component,
   void textDragExit(const juce::String&) override { dropHover = false; repaint(); }
   static juce::File audioFileFromText(const juce::String& text);
   void loadSampleFile(const juce::File& f);  // also used by the test app
-  bool keyPressed(const juce::KeyPress&) override;  // Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z
+  bool keyPressed(const juce::KeyPress&) override;  // Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z, space = play / stop
   juce::Component* getPage() { return page.get(); }
+  // Standalone: no system title bar; drag the window by the empty header.
+  void mouseDown(const juce::MouseEvent&) override;
+  void mouseDrag(const juce::MouseEvent&) override;
 
  private:
+  void setupStandaloneWindow();
+  bool standalone = false, windowDone = false;
+  juce::TextButton winMenuBtn { "Settings" }, winMinBtn { "-" }, winCloseBtn { juce::CharPointer_UTF8("\xc3\x97") };
+  juce::ComponentDragger windowDragger;
+  bool draggingWindow = false;
   void timerCallback() override;
   void layoutCards();
   void updateSampleButton();

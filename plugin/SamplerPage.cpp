@@ -54,7 +54,71 @@ void SliceView::timerCallback() {
     zoom = 1.0; viewStart = 0.0;
     zoomSlider.setValue(1.0, juce::dontSendNotification);
   }
-  if (pp != playing || std::abs(ph - phase) > 0.0005f || sig != gridSig) { playing = pp; phase = ph; gridSig = sig; repaint(); }
+  // Density: which slots sit out this pass (and the loop edges) change what is drawn.
+  const auto& apv = page.proc.apvts;
+  float ds = apv.getRawParameterValue("smp_density")->load() * 7.0f + apv.getRawParameterValue("smp_lstart")->load() * 3.0f +
+             apv.getRawParameterValue("smp_lend")->load() * 5.0f;
+  const auto& m = page.proc.getSliceMap();
+  for (int k = 0; k < m.count; ++k) ds += pl.densityDraw[k].load(std::memory_order_relaxed) * float(k + 1);
+  if (pp != playing || std::abs(ph - phase) > 0.0005f || sig != gridSig || ds != densSig) {
+    playing = pp; phase = ph; gridSig = sig; densSig = ds; repaint();
+  }
+}
+
+std::set<int>& SliceView::sel() { return page.sliced() ? page.selection : page.gridSel; }
+
+int SliceView::itemCount() const { return page.sliced() ? page.proc.getSliceMap().count : page.gridCells(); }
+
+juce::Rectangle<float> SliceView::itemBounds(int i) const {
+  if (page.sliced()) return slotBounds(i);
+  const auto& m = page.proc.getSliceMap();
+  const auto [a, b] = page.cellRange(i);
+  const auto wa = waveArea();
+  const double L = std::max(1, m.length);
+  const float x0 = xOfFrac(a / L), x1 = xOfFrac(b / L);
+  return { x0, wa.getY(), std::max(1.0f, x1 - x0), wa.getHeight() };
+}
+
+int SliceView::itemAt(float x) const {
+  if (page.sliced()) return slotAt(x);
+  const int n = page.gridCells();
+  const double f = fracAtX(x);
+  if (f < 0.0 || f >= 1.0 || n <= 0) return -1;
+  for (int i = 0; i < n; ++i) { auto b = itemBounds(i); if (x >= b.getX() && x < b.getRight()) return i; }
+  return -1;
+}
+
+juce::Rectangle<float> SliceView::loopBarArea() const {
+  const auto wa = waveArea();
+  return { wa.getX(), 5.0f, wa.getWidth(), 12.0f };
+}
+
+int SliceView::loopHandleAt(juce::Point<float> p) const {
+  auto& apv = page.proc.apvts;
+  double rate = 0.0;
+  if (page.proc.getSampleAudio(rate) == nullptr) return 0;
+  const float xs = xOfFrac(apv.getRawParameterValue("smp_lstart")->load());
+  const float xe = xOfFrac(apv.getRawParameterValue("smp_lend")->load());
+  const auto bar = loopBarArea();
+  const bool inBar = p.y >= bar.getY() - 2.0f && p.y <= bar.getBottom() + 2.0f;
+  const bool inWave = waveArea().contains(p);
+  if (!inBar && !inWave) return 0;
+  // Edges: grab them in the bar, or anywhere along the edge line in the waveform.
+  const float grab = inBar ? 7.0f : 4.0f;
+  if (std::abs(p.x - xe) <= grab && (inBar || p.y < waveArea().getBottom())) return 2;
+  if (std::abs(p.x - xs) <= grab && (inBar || p.y < waveArea().getBottom())) return 1;
+  if (inBar && p.x > xs && p.x < xe) return 3;
+  return 0;
+}
+
+void SliceView::setLoop(double s, double e) {
+  auto& apv = page.proc.apvts;
+  s = juce::jlimit(0.0, 1.0, s);
+  e = juce::jlimit(0.0, 1.0, e);
+  if (e - s < 0.0005) e = std::min(1.0, s + 0.0005);
+  if (auto* p = apv.getParameter("smp_lstart")) p->setValueNotifyingHost(p->convertTo0to1(float(s)));
+  if (auto* p = apv.getParameter("smp_lend")) p->setValueNotifyingHost(p->convertTo0to1(float(e)));
+  repaint();
 }
 
 void SliceView::buildPeaks() {
@@ -95,7 +159,7 @@ void SliceView::peakRange(int a, int b, float& lo, float& hi) const {
 }
 
 juce::Rectangle<float> SliceView::waveArea() const {
-  return getLocalBounds().toFloat().withTrimmedLeft(6.0f).withTrimmedRight(6.0f).withTrimmedTop(6.0f).withTrimmedBottom(22.0f);
+  return getLocalBounds().toFloat().withTrimmedLeft(6.0f).withTrimmedRight(6.0f).withTrimmedTop(20.0f).withTrimmedBottom(22.0f);
 }
 
 juce::Rectangle<float> SliceView::laneArea() const {
@@ -166,7 +230,8 @@ void SliceView::paint(juce::Graphics& g) {
         const bool bar = std::fmod(b + 1e-6, 4.0) < 2e-6;
         const bool beat = std::fmod(b + 1e-6, 1.0) < 2e-6;
         if (!fine && !beat) continue;
-        g.setColour(bar ? theme::brassDark.withAlpha(0.75f) : beat ? theme::grid.brighter(0.5f) : theme::grid);
+        // Grid = thin dim green (one colour, stronger on beats and bars); slice edges are bright ivory.
+        g.setColour(theme::phosphor.withAlpha(bar ? 0.6f : beat ? 0.42f : 0.28f));
         g.drawVerticalLine(int(x), wa.getY(), wa.getBottom());
       }
       g.setColour(theme::grid);
@@ -181,23 +246,29 @@ void SliceView::paint(juce::Graphics& g) {
       g.drawText("Load a sample, or drop an audio file anywhere on the window", r, juce::Justification::centred);
     } else {
       const int count = std::max(1, m.count);
-      const int total = audio->getNumSamples();
+      const bool isSliced = m.count > 1;
       // With the lanes open the waveform sits above them.
       const float waveBottom = lanes ? la.getY() - 2.0f : wa.getBottom();
       const float mid = (wa.getY() + waveBottom) * 0.5f, hh = (waveBottom - wa.getY()) * 0.46f;
+      const float density = page.proc.apvts.getRawParameterValue("smp_density")->load();
+      auto& pl = page.proc.getPlayer();
+      // Grid cells picked before slicing.
+      if (!isSliced)
+        for (int c : page.gridSel) { g.setColour(theme::brass.withAlpha(0.16f)); g.fillRect(itemBounds(c)); }
       for (int k = 0; k < count; ++k) {
         auto b = slotBounds(k);
         if (b.getRight() < wa.getX() || b.getX() > wa.getRight()) continue;  // off-screen when zoomed
-        const int slice = m.count > 0 ? m.order[k] : 0;
-        const int s0 = m.count > 0 ? m.start[slice] : 0, s1 = m.count > 0 ? m.start[slice + 1] : total;
-        const bool rev = m.count > 0 && m.reverse[slice];
-        const bool sel = page.selection.count(k) > 0;
+        const int s0 = m.count > 0 ? m.src[k] : 0, s1 = s0 + (m.count > 0 ? m.len(k) : m.length);
+        const bool rev = m.count > 0 && m.reverse[k];
+        const bool sel = isSliced && page.selection.count(k) > 0;
         const bool play = k == playing;
+        // Density: this pass's draw says whether the slot sits out.
+        const bool out = density < 0.999f && pl.densityDraw[k].load(std::memory_order_relaxed) >= density;
         if (sel) { g.setColour(theme::brass.withAlpha(0.13f)); g.fillRect(b); }
         if (k == dropTarget && dragging) { g.setColour(acc.withAlpha(0.18f)); g.fillRect(b); }
-        const bool muted = m.count > 0 && m.mute[slice];
+        const bool muted = m.count > 0 && m.mute[k];
         juce::Colour wc = play ? acc : (sel ? theme::brass : acc.withSaturation(0.35f).withBrightness(0.55f));
-        g.setColour(wc.withAlpha(muted ? 0.18f : play ? 1.0f : 0.85f));
+        g.setColour(wc.withAlpha(muted ? 0.18f : out ? 0.22f : play ? 1.0f : 0.85f));
         const int xa = int(std::max(b.getX(), wa.getX())), xb = int(std::min(b.getRight(), wa.getRight()));
         for (int x = xa; x < xb; ++x) {
           float f0 = (float(x) - b.getX()) / b.getWidth(), f1 = (float(x + 1) - b.getX()) / b.getWidth();
@@ -206,19 +277,28 @@ void SliceView::paint(juce::Graphics& g) {
           peakRange(int(s0 + f0 * (s1 - s0)), int(s0 + f1 * (s1 - s0)) + 1, lo, hi);
           g.drawVerticalLine(x, mid - hi * hh, mid - lo * hh + 1.0f);
         }
+        if (out && !muted) {  // left out by Density this pass: shaded
+          g.setColour(theme::screen.withAlpha(0.5f));
+          g.fillRect(b.withBottom(waveBottom));
+        }
         if (muted) {  // removed: a faint cross
           g.setColour(theme::warn.withAlpha(0.45f));
           g.drawLine(b.getX() + 3.0f, b.getY() + 4.0f, b.getRight() - 3.0f, waveBottom - 4.0f, 1.0f);
           g.drawLine(b.getX() + 3.0f, waveBottom - 4.0f, b.getRight() - 3.0f, b.getY() + 4.0f, 1.0f);
         }
-        g.setColour(theme::line);
-        g.drawVerticalLine(int(b.getX()), wa.getY(), wa.getBottom());
+        if (isSliced && k > 0) {  // slice edge: bright, never mistaken for a grid line
+          g.setColour(theme::sliceLine);
+          g.fillRect(juce::Rectangle<float>(b.getX() - 0.75f, wa.getY(), 1.5f, wa.getHeight()));
+          juce::Path tick;  // a little flag at the top
+          tick.addTriangle(b.getX(), wa.getY(), b.getX() + 6.0f, wa.getY(), b.getX(), wa.getY() + 6.0f);
+          g.fillPath(tick);
+        }
         if (m.count > 0 && b.getWidth() > 6.0f) {
           if (rev) {  // a small "reversed" bar at the top of the slot
             g.setColour(theme::warn.withAlpha(0.7f));
             g.fillRect(b.getX() + 2.0f, wa.getY() + 1.0f, b.getWidth() - 4.0f, 2.0f);
           }
-          if (!lanes && m.retrig[slice] > 0.0f) {  // retriggered: a thin line at the bottom
+          if (!lanes && m.retrig[k] > 0.0f) {  // retriggered: a thin line at the bottom
             g.setColour(acc.withAlpha(0.7f));
             g.fillRect(b.getX() + 2.0f, wa.getBottom() - 3.0f, b.getWidth() - 4.0f, 2.0f);
           }
@@ -236,7 +316,7 @@ void SliceView::paint(juce::Graphics& g) {
         for (int k = 0; k < m.count; ++k) {
           auto b = slotBounds(k);
           if (b.getRight() < wa.getX() || b.getX() > wa.getRight()) continue;
-          const int slice = m.order[k];
+          const int slice = k;
           const float lv = laneLevel(m.retrig[slice]);
           const bool sel = page.selection.count(k) > 0;
           const float h = (la.getHeight() - 4.0f) * lv / kLaneSteps;
@@ -253,6 +333,30 @@ void SliceView::paint(juce::Graphics& g) {
           }
         }
       }
+      // The loop: outside it is shaded, its edges are brass lines.
+      {
+        auto& apv = page.proc.apvts;
+        const float xs = xOfFrac(apv.getRawParameterValue("smp_lstart")->load());
+        const float xe = xOfFrac(apv.getRawParameterValue("smp_lend")->load());
+        if (xs > wa.getX() + 1.0f || xe < wa.getRight() - 1.0f) {  // the playing part looks selected
+          g.setColour(theme::brass.withAlpha(0.07f));
+          g.fillRect(juce::Rectangle<float>(xs, wa.getY(), xe - xs, wa.getHeight()));
+        }
+        g.setColour(juce::Colours::black.withAlpha(0.55f));
+        if (xs > wa.getX()) g.fillRect(juce::Rectangle<float>(wa.getX(), wa.getY(), xs - wa.getX(), wa.getHeight()));
+        if (xe < wa.getRight()) g.fillRect(juce::Rectangle<float>(xe, wa.getY(), wa.getRight() - xe, wa.getHeight()));
+        g.setColour(theme::brass.withAlpha(0.9f));
+        if (xs > wa.getX() + 1.0f) g.drawVerticalLine(int(xs), wa.getY(), wa.getBottom());
+        if (xe < wa.getRight() - 1.0f) g.drawVerticalLine(int(xe), wa.getY(), wa.getBottom());
+      }
+      // Selection box.
+      if (boxing) {
+        auto box = juce::Rectangle<float>(std::min(boxX0, boxX1), wa.getY(), std::abs(boxX1 - boxX0), wa.getHeight());
+        g.setColour(theme::brass.withAlpha(0.12f));
+        g.fillRect(box);
+        g.setColour(theme::brass.withAlpha(0.7f));
+        g.drawRect(box, 1.0f);
+      }
       // Playhead.
       if (playing >= 0) {
         juce::Path ph;
@@ -260,6 +364,26 @@ void SliceView::paint(juce::Graphics& g) {
         ph.startNewSubPath(x, wa.getY()); ph.lineTo(x, wa.getBottom());
         theme::glowStroke(g, ph, acc, 1.2f);
       }
+    }
+  }
+  // Loop bar above the waveform: drag its edges to set the loop, drag the bar to move it.
+  if (audio != nullptr) {
+    auto& apv = page.proc.apvts;
+    const auto bar = loopBarArea();
+    g.setColour(theme::grid.withAlpha(0.8f));
+    g.fillRoundedRectangle(bar, 3.0f);
+    const float xs = juce::jlimit(bar.getX(), bar.getRight(), xOfFrac(apv.getRawParameterValue("smp_lstart")->load()));
+    const float xe = juce::jlimit(bar.getX(), bar.getRight(), xOfFrac(apv.getRawParameterValue("smp_lend")->load()));
+    auto lp = juce::Rectangle<float>(xs, bar.getY(), std::max(2.0f, xe - xs), bar.getHeight());
+    g.setColour(theme::brass.withAlpha(loopDrag == 3 ? 0.75f : 0.55f));
+    g.fillRoundedRectangle(lp, 3.0f);
+    g.setColour(theme::brass.brighter(0.3f));
+    g.fillRect(juce::Rectangle<float>(xs, bar.getY(), 3.0f, bar.getHeight()));
+    g.fillRect(juce::Rectangle<float>(xe - 3.0f, bar.getY(), 3.0f, bar.getHeight()));
+    if (lp.getWidth() > 40.0f) {
+      g.setColour(theme::screen);
+      g.setFont(juce::FontOptions(9.5f, juce::Font::bold));
+      g.drawText("LOOP", lp, juce::Justification::centred);
     }
   }
   // Bottom strip: where the view sits in the loop, and the zoom slider.
@@ -281,13 +405,23 @@ void SliceView::paint(juce::Graphics& g) {
   if (dragging && dragFrom >= 0) {
     g.setColour(theme::text);
     g.setFont(juce::FontOptions(12.0f));
-    g.drawText("drop on another slice to swap  -  drag outside the window to export it to your DAW",
+    g.drawText("drop it on another slice to move it there (it keeps its length)  -  drag outside the window to export it",
                wa.withHeight(18.0f), juce::Justification::centred);
   }
 }
 
 void SliceView::mouseMove(const juce::MouseEvent& e) {
-  const bool inLane = page.retrigLanes() && laneArea().contains(e.position);
+  const bool inLane = page.retrigLanes() && page.sliced() && laneArea().contains(e.position);
+  const int lh0 = loopHandleAt(e.position);
+  setMouseCursor(lh0 == 1 || lh0 == 2 ? juce::MouseCursor::LeftRightResizeCursor
+                 : lh0 == 3          ? juce::MouseCursor::DraggingHandCursor
+                                     : juce::MouseCursor::NormalCursor);
+  if (lh0 != 0) {
+    setTooltip("Loop: drag its left or right edge to set where it starts and ends; drag the bar to move the loop "
+               "(it keeps playing, so you can play it like a grain position).");
+    hoverSlot = -2;
+    return;
+  }
   const int k = slotAt(float(e.x));
   const int lh = inLane ? k : -1;
   if (lh != laneHover) { laneHover = lh; repaint(); }
@@ -295,8 +429,11 @@ void SliceView::mouseMove(const juce::MouseEvent& e) {
     hoverSlot = k;
     setTooltip(inLane ? "Retrigger lane: drag a bar up to repeat that slice faster (1/2, 1/4 ... 1/64), all the way "
                         "down = off. Drag across several slices to draw them in one go."
-               : k >= 0 ? "Click to select (Shift/Ctrl adds), drag onto another slice to swap them, "
-                          "drag out of the plugin window to drop the slice into your DAW as audio. Ctrl + scroll = zoom."
+               : !page.sliced() ? "Not sliced yet: click a grid space to select it (Ctrl adds, Shift selects up to it, drag or "
+                                  "Ctrl + drag draws a box). The tools then cut and edit just those spaces. Grid sets their size."
+               : k >= 0 ? "Click to select (Ctrl adds, Shift selects up to it, Ctrl + drag draws a box). Drag onto another "
+                          "slice to move it there (it keeps its length). Right-click deletes the slice (merges it into the "
+                          "one before). Drag out of the window to drop it into your DAW. Ctrl + scroll = zoom."
                         : juce::String());
   }
 }
@@ -327,16 +464,47 @@ void SliceView::laneSet(float x0, float x1, float y) {
   for (int k = 0; k < m->count; ++k) {
     auto b = slotBounds(k);
     if (b.getRight() <= lo || b.getX() > hi) continue;
-    float& r = m->retrig[m->order[k]];
+    float& r = m->retrig[k];
     if (std::abs(r - q) > 1e-6f) { r = q; changed = true; }
   }
   if (changed) { page.proc.previewSliceMap(*m); repaint(); }
 }
 
 void SliceView::mouseDown(const juce::MouseEvent& e) {
-  dragging = false; exported = false; dropTarget = -1; laneDrawing = false;
+  dragging = false; exported = false; dropTarget = -1; laneDrawing = false; boxing = false; loopDrag = 0;
+  ctrlDown = e.mods.isCtrlDown() || e.mods.isCommandDown();
   const auto& map = page.proc.getSliceMap();
-  if (page.retrigLanes() && map.count > 0 && laneArea().contains(e.position)) {
+  // Loop bar / loop edges.
+  if (const int h = loopHandleAt(e.position); h != 0 && !e.mods.isPopupMenu()) {
+    auto& apv = page.proc.apvts;
+    loopDrag = h;
+    loopS0 = apv.getRawParameterValue("smp_lstart")->load();
+    loopE0 = apv.getRawParameterValue("smp_lend")->load();
+    loopGrab = fracAtX(e.position.x);
+    for (const char* id : { "smp_lstart", "smp_lend" }) if (auto* p = apv.getParameter(id)) p->beginChangeGesture();
+    dragFrom = -3;
+    repaint();
+    return;
+  }
+  // Right-click: delete the slice (its edge goes, the slice before grows over it).
+  if (e.mods.isPopupMenu()) {
+    dragFrom = -1;
+    if (!page.sliced()) { page.gridSel.clear(); page.selectionChanged(); return; }
+    const int k = slotAt(float(e.x));
+    if (k < 0) return;
+    std::vector<int> edges;
+    if (page.selection.count(k)) for (int s : page.selection) edges.push_back(s == 0 ? 1 : s);
+    else edges.push_back(k == 0 ? 1 : k);
+    std::sort(edges.begin(), edges.end());
+    edges.erase(std::unique(edges.begin(), edges.end()), edges.end());
+    page.proc.editSlices(edges.size() > 1 ? "Delete slices" : "Delete slice", [edges](mmfx::SliceMap& m) {
+      for (auto it = edges.rbegin(); it != edges.rend(); ++it) m.removeEdge(*it);
+    });
+    page.selection.clear();
+    page.selectionChanged();
+    return;
+  }
+  if (page.retrigLanes() && map.count > 1 && laneArea().contains(e.position)) {
     laneDrawing = true;
     laneBefore = std::make_unique<mmfx::SliceMap>(map);
     laneLastX = e.position.x;
@@ -352,14 +520,22 @@ void SliceView::mouseDown(const juce::MouseEvent& e) {
     dragFrom = -2;
     return;
   }
-  const int k = slotAt(float(e.x));
-  dragFrom = k;
-  auto& sel = page.selection;
-  if (k < 0) { sel.clear(); page.selectionChanged(); repaint(); return; }
-  if (e.mods.isShiftDown() || e.mods.isCommandDown() || e.mods.isCtrlDown()) {
-    if (sel.count(k)) sel.erase(k); else sel.insert(k);
-  } else if (!sel.count(k) || sel.size() > 1) {
-    sel = { k };
+  const int k = itemAt(float(e.x));
+  auto& s = sel();
+  boxX0 = boxX1 = e.position.x;
+  boxBase = ctrlDown ? s : std::set<int>();
+  // Before slicing there is nothing to move: a drag draws a selection box.
+  dragFrom = page.sliced() && !ctrlDown ? k : -4;
+  if (k < 0) { s.clear(); page.selectionChanged(); repaint(); return; }
+  if (e.mods.isShiftDown() && anchorItem >= 0) {  // everything from the last click up to here
+    if (!ctrlDown) s.clear();
+    for (int i = std::min(anchorItem, k); i <= std::max(anchorItem, k); ++i) s.insert(i);
+  } else if (ctrlDown) {
+    if (s.count(k)) s.erase(k); else s.insert(k);
+    anchorItem = k;
+  } else {
+    if (!s.count(k) || s.size() > 1) s = { k };
+    anchorItem = k;
   }
   page.selectionChanged();
   repaint();
@@ -378,6 +554,32 @@ void SliceView::mouseDrag(const juce::MouseEvent& e) {
       viewStart = juce::jlimit(0.0, 1.0 - 1.0 / zoom, f - 0.5 / zoom);
       repaint();
     }
+    return;
+  }
+  if (dragFrom == -3) {  // the loop: edges or the whole bar (live, while it plays)
+    const double f = juce::jlimit(0.0, 1.0, fracAtX(e.position.x));
+    if (loopDrag == 1) setLoop(std::min(f, loopE0 - 0.0005), loopE0);
+    else if (loopDrag == 2) setLoop(loopS0, std::max(f, loopS0 + 0.0005));
+    else {
+      const double w = loopE0 - loopS0;
+      const double s = juce::jlimit(0.0, 1.0 - w, loopS0 + (f - loopGrab));
+      setLoop(s, s + w);
+    }
+    return;
+  }
+  if (dragFrom == -4) {  // selection box
+    if (e.getDistanceFromDragStart() < 4 && !boxing) return;
+    boxing = true;
+    boxX1 = e.position.x;
+    auto& s = sel();
+    s = boxBase;
+    const float lo = std::min(boxX0, boxX1), hi = std::max(boxX0, boxX1);
+    for (int i = 0; i < itemCount(); ++i) {
+      auto b = itemBounds(i);
+      if (b.getRight() > lo && b.getX() < hi) s.insert(i);
+    }
+    page.selectionChanged();
+    repaint();
     return;
   }
   if (dragFrom < 0 || exported || e.getDistanceFromDragStart() < 6) return;
@@ -413,10 +615,21 @@ void SliceView::mouseUp(const juce::MouseEvent&) {
     repaint();
     return;
   }
+  if (dragFrom == -3) {
+    for (const char* id : { "smp_lstart", "smp_lend" })
+      if (auto* p = page.proc.apvts.getParameter(id)) p->endChangeGesture();
+    loopDrag = 0;
+    dragFrom = -1;
+    repaint();
+    return;
+  }
+  if (boxing) { boxing = false; dragFrom = -1; repaint(); return; }
   if (dragging && dropTarget >= 0 && dropTarget != dragFrom) {
     const int a = dragFrom, b = dropTarget;
-    page.proc.editSlices("Move slice", [a, b](mmfx::SliceMap& m) { std::swap(m.order[a], m.order[b]); });
-    page.selection = { b };
+    const int target = page.proc.getSliceMap().start[b];
+    bool moved = false;
+    page.proc.editSlices("Move slice", [a, b, &moved](mmfx::SliceMap& m) { moved = m.moveSlot(a, b); });
+    if (moved) page.selection = { page.proc.getSliceMap().slotAtFrame(target) };
     page.selectionChanged();
   }
   dragging = false; dropTarget = -1; dragFrom = -1;
@@ -492,11 +705,9 @@ ResampleStrip::~ResampleStrip() = default;
 
 void ResampleStrip::toggleRecord() {
   auto& proc = page.proc;
+  if (proc.isResampleStopping()) return;  // already waiting for the bar line
   if (proc.isResampling()) {
-    proc.setResampling(false);
-    capFor = nullptr;  // rebuild the overview
-    double rate = 0;
-    if (auto* cap = proc.getCapture(rate)) { selA = 0; selB = cap->getNumSamples(); }
+    proc.setResampling(false);  // stops on the next bar line (timerCallback picks up the take)
   } else {
     proc.setResampling(true);
   }
@@ -525,9 +736,15 @@ void ResampleStrip::buildCapturePeaks() {
 
 void ResampleStrip::timerCallback() {
   auto& proc = page.proc;
+  if (proc.pollResampleStop()) {  // the take ended on a bar line: show all of it
+    capFor = nullptr;
+    double r0 = 0;
+    if (auto* c = proc.getCapture(r0)) { selA = 0; selB = c->getNumSamples(); }
+  }
+  const bool stopping = proc.isResampleStopping();
   const bool rec = proc.isResampling();
   // Length changed while recording: start a fresh buffer of the new length.
-  if (rec) {
+  if (rec && !stopping) {
     const double sr = proc.getSampleRate() > 0 ? proc.getSampleRate() : 44100.0;
     if (proc.getRecorder().capacity() != int(sr * proc.resampleSeconds())) proc.setResampling(true);
   }
@@ -548,9 +765,10 @@ void ResampleStrip::timerCallback() {
     auto& r = proc.getRecorder();
     liveValid = r.peaks(livePeaks.data());
     const double sr = proc.getSampleRate() > 0 ? proc.getSampleRate() : 44100.0;
-    status = (r.isPaused() ? "PAUSED   " : "REC   ") + mmss(r.recorded() / sr) + " of " + mmss(r.capacity() / sr) +
-             (r.isPaused() ? "   -  press Resume to keep recording, or Stop to keep it"
-                           : "   -  keeps rolling; press Stop + keep to grab it");
+    status = stopping ? "REC   " + mmss(r.recorded() / sr) + "   -  stopping on the next bar line..."
+             : (r.isPaused() ? "PAUSED   " : "REC   ") + mmss(r.recorded() / sr) + " of " + mmss(r.capacity() / sr) +
+                   (r.isPaused() ? "   -  press Resume to keep recording, or Stop to keep it"
+                                 : "   -  keeps rolling; press Stop + keep to grab it (it stops on the bar, in time)");
   } else if (cap && cap->getNumSamples() > 0) {
     status = "captured " + mmss(cap->getNumSamples() / rate) + "   -  highlight " + mmss((selB - selA) / rate) +
              "   -  drag the highlight out, onto the slices, or drag across to choose a part";
@@ -857,26 +1075,69 @@ SamplerPage::SamplerPage(GrimoireProcessor& p) : proc(p), view(*this) {
     update();
   }
 
-  // Loop length: a slider through the musical lengths. Longer = slower.
-  lenSlider.setSliderStyle(juce::Slider::LinearBar);
-  lenSlider.setColour(juce::Slider::trackColourId, theme::accent(kSamplerId).withAlpha(0.6f));
-  lenSlider.setColour(juce::Slider::textBoxTextColourId, theme::text);
-  aLen = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(proc.apvts, "smp_len", lenSlider);
-  lenSlider.setTooltip(params::tooltip("smp_len"));
-  lenSlider.setDoubleClickReturnValue(true, 0.0);
-  lenSlider.setTextBoxIsEditable(false);  // clicking it never turns into a highlighted text field
-  lenSlider.setColour(juce::Slider::textBoxHighlightColourId, juce::Colours::transparentBlack);
-  lenSlider.setColour(juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
-  lenSlider.setMouseCursor(juce::MouseCursor::LeftRightResizeCursor);
-  addAndMakeVisible(lenSlider);
-  lenLabel.setFont(juce::FontOptions(12.0f));
-  lenLabel.setColour(juce::Label::textColourId, theme::dim);
-  addAndMakeVisible(lenLabel);
-  lenLabel.setText("Loop length (sets the speed)", juce::dontSendNotification);
+  // Loop speed (1/8x .. 8x), loop length (a part of the sample) and the Free tempo.
+  for (auto* s : { &lenSlider, &loopLenSlider, &bpmSlider }) {
+    s->setSliderStyle(juce::Slider::LinearBar);
+    s->setColour(juce::Slider::trackColourId, theme::accent(kSamplerId).withAlpha(0.6f));
+    s->setColour(juce::Slider::textBoxTextColourId, theme::text);
+    s->setTextBoxIsEditable(false);  // clicking it never turns into a highlighted text field
+    s->setColour(juce::Slider::textBoxHighlightColourId, juce::Colours::transparentBlack);
+    s->setColour(juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
+    s->setMouseCursor(juce::MouseCursor::LeftRightResizeCursor);
+    addAndMakeVisible(*s);
+  }
+  aLen = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(proc.apvts, "smp_speed", lenSlider);
+  lenSlider.setTooltip(params::tooltip("smp_speed"));
+  lenSlider.setDoubleClickReturnValue(true, 3.0);
+  aBpm = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(proc.apvts, "smp_bpm", bpmSlider);
+  bpmSlider.setTooltip(params::tooltip("smp_bpm"));
+  bpmSlider.setDoubleClickReturnValue(true, 120.0);
+  bpmSlider.textFromValueFunction = [](double v) { return juce::String(v, 1) + " BPM"; };
+  bpmSlider.updateText();
+  // Loop length: how much of the sample loops (from the loop start). Same as dragging the
+  // loop's right edge above the waveform.
+  loopLenSlider.setRange(0.002, 1.0, 0.0);
+  loopLenSlider.setSkewFactorFromMidPoint(0.25);
+  loopLenSlider.setDoubleClickReturnValue(true, 1.0);
+  loopLenSlider.textFromValueFunction = [this](double v) {
+    const double b = v * proc.currentBeats();
+    if (b >= 1.0) return juce::String(b, b < 10 ? 2 : 1) + " beats";
+    return "1/" + juce::String(juce::roundToInt(1.0 / std::max(1e-6, b))) + " beat";
+  };
+  loopLenSlider.setTooltip(params::tooltip("smp_lend"));
+  loopLenSlider.onDragStart = [this] {
+    loopLenDragging = true;
+    for (const char* id : { "smp_lstart", "smp_lend" }) if (auto* p = proc.apvts.getParameter(id)) p->beginChangeGesture();
+  };
+  loopLenSlider.onDragEnd = [this] {
+    loopLenDragging = false;
+    for (const char* id : { "smp_lstart", "smp_lend" }) if (auto* p = proc.apvts.getParameter(id)) p->endChangeGesture();
+  };
+  loopLenSlider.onValueChange = [this] {
+    auto& apv = proc.apvts;
+    const double w = loopLenSlider.getValue();
+    double s = apv.getRawParameterValue("smp_lstart")->load();
+    if (s + w > 1.0) s = 1.0 - w;  // no room after the start: slide the loop back
+    for (auto [id, v] : { std::pair<const char*, double>{ "smp_lstart", s }, { "smp_lend", s + w } })
+      if (auto* p = apv.getParameter(id)) p->setValueNotifyingHost(p->convertTo0to1(float(v)));
+    view.repaint();
+  };
+  for (auto* l : { &lenLabel, &loopLenLabel, &bpmLabel, &bpmReadout }) {
+    l->setFont(juce::FontOptions(12.0f));
+    l->setColour(juce::Label::textColourId, theme::dim);
+    addAndMakeVisible(*l);
+  }
+  lenLabel.setText("Loop speed", juce::dontSendNotification);
+  loopLenLabel.setText("Loop length (or drag the loop's edges)", juce::dontSendNotification);
+  bpmLabel.setText("Tempo", juce::dontSendNotification);
+  bpmReadout.setJustificationType(juce::Justification::centredLeft);
+  bpmReadout.setColour(juce::Label::textColourId, theme::phosphor);
+  bpmReadout.setFont(juce::FontOptions(13.0f, juce::Font::bold));
 
   for (auto* k : { &pitchKnob, &stretchKnob }) {
     k->setSliderStyle(juce::Slider::RotaryHorizontalVerticalDrag);
-    k->setTextBoxStyle(juce::Slider::TextBoxBelow, false, 70, 15);
+    k->setTextBoxStyle(juce::Slider::NoTextBox, false, 0, 0);
+    k->setPopupDisplayEnabled(true, true, this);
     k->setColour(juce::Slider::rotarySliderFillColourId, theme::brass);
     k->setColour(juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
     addAndMakeVisible(*k);
@@ -892,7 +1153,7 @@ SamplerPage::SamplerPage(GrimoireProcessor& p) : proc(p), view(*this) {
   stretchKnob.setTooltip("Time-stretch of the selected slices: x2 plays them at half speed (only the start fits in the slot), x0.5 at double speed.");
   for (auto* l : { &pitchLabel, &stretchLabel }) {
     l->setJustificationType(juce::Justification::centred);
-    l->setFont(juce::FontOptions(12.5f));
+    l->setFont(juce::FontOptions(11.5f));
     addAndMakeVisible(*l);
   }
   pitchLabel.setText("Pitch", juce::dontSendNotification);
@@ -903,12 +1164,18 @@ SamplerPage::SamplerPage(GrimoireProcessor& p) : proc(p), view(*this) {
     s.onValueChange = [this, &s, isPitch] {
       if (proc.getSliceMap().count <= 0) return;
       auto m = std::make_unique<mmfx::SliceMap>(proc.getSliceMap());
+      if (gridSel.size() > 0 && !sliced()) {  // first move on picked grid cells: cut them out (own undo step)
+        materializeGrid();
+        if (knobDragging) dragBefore = std::make_unique<mmfx::SliceMap>(proc.getSliceMap());
+        m = std::make_unique<mmfx::SliceMap>(proc.getSliceMap());
+      }
       for (int k : targets()) {
-        const int slice = m->order[k];
-        if (isPitch) m->pitch[slice] = float(s.getValue()); else m->stretch[slice] = float(s.getValue());
+        if (k >= m->count) continue;
+        if (isPitch) m->pitch[k] = float(s.getValue()); else m->stretch[k] = float(s.getValue());
       }
       if (knobDragging) proc.previewSliceMap(*m);
       else proc.commitSliceEdit(proc.getSliceMap(), *m, isPitch ? "Slice pitch" : "Slice stretch");
+      updateEditLabels();
       view.repaint();
     };
     s.onDragEnd = [this, isPitch] {
@@ -930,21 +1197,31 @@ SamplerPage::SamplerPage(GrimoireProcessor& p) : proc(p), view(*this) {
 
   loadBtn.onClick = [this] { openChooser(); };
   removeBtn.onClick = [this] { proc.clearSample(); selection.clear(); selectionChanged(); };
-  sliceHitsBtn.onClick = [this] { proc.sliceSample(false, selection); selection.clear(); selectionChanged(); };
-  sliceQuantBtn.onClick = [this] { proc.sliceSample(true, selection); selection.clear(); selectionChanged(); };
+  auto doSlice = [this](bool quantized) {
+    const auto ranges = sliced() ? std::vector<std::pair<int, int>>() : gridRanges();
+    proc.sliceSample(quantized, sliced() ? selection : std::set<int>(), ranges);
+    selection.clear(); gridSel.clear(); selectionChanged();
+  };
+  sliceHitsBtn.onClick = [doSlice] { doSlice(false); };
+  sliceQuantBtn.onClick = [doSlice] { doSlice(true); };
   silenceBtn.onClick = [this] { proc.removeSilences(targets()); view.repaint(); };
   shuffleBtn.onClick = [this] { shuffle(); };
   resetOrderBtn.onClick = [this] {
-    proc.editSlices("Reset order", [](mmfx::SliceMap& m) { for (int i = 0; i < m.count; ++i) m.order[i] = i; });
+    proc.editSlices("Reset order", [](mmfx::SliceMap& m) { m.resetPositions(); });
   };
-  allBtn.onClick = [this] { selection.clear(); for (int i = 0; i < proc.getSliceMap().count; ++i) selection.insert(i); selectionChanged(); };
-  noneBtn.onClick = [this] { selection.clear(); selectionChanged(); };
+  allBtn.onClick = [this] {
+    auto& s = sliced() ? selection : gridSel;
+    s.clear();
+    for (int i = 0, n = sliced() ? proc.getSliceMap().count : gridCells(); i < n; ++i) s.insert(i);
+    selectionChanged();
+  };
+  noneBtn.onClick = [this] { selection.clear(); gridSel.clear(); selectionChanged(); };
   reverseBtn.onClick = [this] {
     auto t = targets();
     proc.editSlices("Reverse", [t](mmfx::SliceMap& m) {
       bool all = true;
-      for (int k : t) all = all && m.reverse[m.order[k]];
-      for (int k : t) m.reverse[m.order[k]] = !all;
+      for (int k : t) all = all && m.reverse[k];
+      for (int k : t) m.reverse[k] = !all;
     });
   };
   // Retrigger = show the lanes under the slices (draw repeats like velocity). Turning it on
@@ -953,12 +1230,12 @@ SamplerPage::SamplerPage(GrimoireProcessor& p) : proc(p), view(*this) {
   retrigBtn.setColour(juce::TextButton::buttonOnColourId, theme::accent(kSamplerId).withAlpha(0.35f));
   retrigBtn.setColour(juce::TextButton::textColourOnId, theme::phosphor);
   retrigBtn.onClick = [this] {
-    if (retrigBtn.getToggleState() && !selection.empty()) applyRetrigToSelection();
+    if (retrigBtn.getToggleState() && (!selection.empty() || !gridSel.empty())) applyRetrigToSelection();
     view.repaint();
   };
   // Picking a Quantize value with slices selected retriggers them at once.
   byId["smp_quant"]->combo->onChange = [this] {
-    if (proc.undoManager.isPerformingUndoRedo() || selection.empty()) return;
+    if (proc.undoManager.isPerformingUndoRedo() || (selection.empty() && gridSel.empty())) return;
     applyRetrigToSelection();
     if (!retrigBtn.getToggleState()) retrigBtn.setToggleState(true, juce::dontSendNotification);
     view.repaint();
@@ -966,8 +1243,8 @@ SamplerPage::SamplerPage(GrimoireProcessor& p) : proc(p), view(*this) {
   clearBtn.onClick = [this] {
     auto t = targets();
     proc.editSlices("Clear edits", [t](mmfx::SliceMap& m) {
-      for (int k : t) {
-        const int s = m.order[k];
+      for (int s : t) {
+        if (s >= m.count) continue;
         m.reverse[s] = false; m.pitch[s] = 0; m.stretch[s] = 1; m.retrig[s] = 0; m.mute[s] = false;
       }
     });
@@ -981,8 +1258,8 @@ SamplerPage::SamplerPage(GrimoireProcessor& p) : proc(p), view(*this) {
     const int scale = juce::roundToInt(apv.getRawParameterValue("smp_scale")->load());
     proc.editSlices("Randomize pitch", [t, chance, range, scale](mmfx::SliceMap& m) {
       auto& rng = juce::Random::getSystemRandom();
-      for (int k : t) {
-        const int s = m.order[k];
+      for (int s : t) {
+        if (s >= m.count) continue;
         if (rng.nextFloat() < chance) {
           const int semis = juce::roundToInt((rng.nextFloat() * 2.0f - 1.0f) * float(range));
           m.pitch[s] = float(juce::jlimit(-24, 24, mmfx::Scales::snap(semis, scale)));
@@ -1021,7 +1298,8 @@ SamplerPage::SamplerPage(GrimoireProcessor& p) : proc(p), view(*this) {
   timerCallback();
 }
 
-std::vector<int> SamplerPage::targets() const {
+std::vector<int> SamplerPage::targets() {
+  if (!gridSel.empty() && !sliced()) materializeGrid();
   std::vector<int> t;
   const int n = proc.getSliceMap().count;
   if (selection.empty()) for (int i = 0; i < n; ++i) t.push_back(i);
@@ -1029,11 +1307,55 @@ std::vector<int> SamplerPage::targets() const {
   return t;
 }
 
+int SamplerPage::gridCells() const {
+  const auto& m = proc.getSliceMap();
+  if (m.length <= 0) return 0;
+  const double beats = proc.currentBeats();
+  const double q = mmfx::Quantize::beats(juce::roundToInt(proc.apvts.getRawParameterValue("smp_gridq")->load()));
+  if (beats <= 0 || q <= 0) return 1;
+  return juce::jlimit(1, mmfx::SliceMap::kMax, int(std::ceil(beats / q - 1e-6)));
+}
+
+std::pair<int, int> SamplerPage::cellRange(int i) const {
+  const auto& m = proc.getSliceMap();
+  const double beats = proc.currentBeats();
+  const double q = mmfx::Quantize::beats(juce::roundToInt(proc.apvts.getRawParameterValue("smp_gridq")->load()));
+  if (beats <= 0 || q <= 0 || m.length <= 0) return { 0, std::max(0, m.length) };
+  const double fpb = double(m.length) / beats;  // frames per beat
+  const int a = juce::jlimit(0, m.length, int(std::llround(i * q * fpb)));
+  const int b = juce::jlimit(a, m.length, int(std::llround((i + 1) * q * fpb)));
+  return { a, b };
+}
+
+std::vector<std::pair<int, int>> SamplerPage::gridRanges() const {
+  std::vector<std::pair<int, int>> r;
+  for (int i : gridSel) {
+    auto c = cellRange(i);
+    if (c.second - c.first < 16) continue;
+    if (!r.empty() && r.back().second == c.first) r.back().second = c.second;  // join neighbours
+    else r.push_back(c);
+  }
+  return r;
+}
+
+void SamplerPage::materializeGrid() {
+  const auto ranges = gridRanges();
+  gridSel.clear();
+  if (ranges.empty()) return;
+  std::vector<int> slots;
+  proc.editSlices("Cut at grid", [&](mmfx::SliceMap& m) { slots = GrimoireProcessor::cutRanges(m, ranges); });
+  selection = std::set<int>(slots.begin(), slots.end());
+  view.repaint();
+}
+
+void SamplerPage::togglePlay() { proc.setFreePlaying(!proc.isFreePlaying()); timerCallback(); }
+
 void SamplerPage::applyRetrigToSelection() {
+  if (!gridSel.empty() && !sliced()) materializeGrid();
   std::vector<int> t(selection.begin(), selection.end());
   const float q = float(mmfx::Quantize::beats(juce::roundToInt(proc.apvts.getRawParameterValue("smp_quant")->load())));
   proc.editSlices("Retrigger", [t, q](mmfx::SliceMap& m) {
-    for (int k : t) if (k < m.count) m.retrig[m.order[k]] = q;
+    for (int k : t) if (k < m.count) m.retrig[k] = q;
   });
 }
 
@@ -1049,11 +1371,18 @@ void SamplerPage::selectionChanged() {
 
 void SamplerPage::refreshEditKnobs() {
   const auto& m = proc.getSliceMap();
-  auto t = targets();
-  if (t.empty() || m.count <= 0) return;
-  const int s = m.order[t.front()];
+  if (m.count <= 0) return;
+  // Don't cut grid cells just to show values: read the first selected slot (or slot 0).
+  int s = selection.empty() ? 0 : *selection.begin();
+  if (s >= m.count) s = 0;
   pitchKnob.setValue(m.pitch[s], juce::dontSendNotification);
   stretchKnob.setValue(m.stretch[s], juce::dontSendNotification);
+  updateEditLabels();
+}
+
+void SamplerPage::updateEditLabels() {
+  pitchLabel.setText("Pitch " + pitchKnob.getTextFromValue(pitchKnob.getValue()), juce::dontSendNotification);
+  stretchLabel.setText("Stretch " + stretchKnob.getTextFromValue(stretchKnob.getValue()), juce::dontSendNotification);
 }
 
 void SamplerPage::shuffle() {
@@ -1062,23 +1391,40 @@ void SamplerPage::shuffle() {
   const float var = proc.apvts.getRawParameterValue("smp_var")->load();
   proc.editSlices("Shuffle", [t, var](mmfx::SliceMap& m) {
     auto& rng = juce::Random::getSystemRandom();
-    std::vector<int> pool = t;
-    // How many slices take part, and how far each may travel, both grow with Variation.
-    const int n = juce::jlimit(2, int(pool.size()), juce::roundToInt(0.15f * pool.size() + var * 0.85f * pool.size()));
-    for (int i = int(pool.size()) - 1; i > 0; --i) std::swap(pool[size_t(i)], pool[size_t(rng.nextInt(i + 1))]);
-    pool.resize(size_t(n));
-    std::sort(pool.begin(), pool.end());
-    std::vector<int> ids;
-    for (int k : pool) ids.push_back(m.order[k]);
-    const auto before = ids;
-    const int dist = std::max(1, juce::roundToInt(var * float(n)));
-    for (int pass = 0; pass < 3 && ids == before; ++pass)
-      for (int i = 0; i < n; ++i) {
-        const int j = juce::jlimit(0, n - 1, i + rng.nextInt(2 * dist + 1) - dist);
-        std::swap(ids[size_t(i)], ids[size_t(j)]);
+    // Slices only trade places with neighbours in the same selected run, each keeping its length.
+    std::vector<std::vector<int>> runs;
+    for (int k : t) {
+      if (!runs.empty() && runs.back().back() == k - 1) runs.back().push_back(k);
+      else runs.push_back({ k });
+    }
+    bool changed = false;
+    for (int attempt = 0; attempt < 3 && !changed; ++attempt)
+      for (auto& run : runs) {
+        const int n = int(run.size());
+        if (n < 2) continue;
+        std::vector<int> perm(static_cast<size_t>(n), 0);
+        for (int i = 0; i < n; ++i) perm[size_t(i)] = i;
+        // How many slices take part and how far each may travel both grow with Variation.
+        const int dist = std::max(1, juce::roundToInt(var * float(n)));
+        const float chance = 0.15f + 0.85f * var;
+        for (int i = 0; i < n; ++i) {
+          if (rng.nextFloat() > chance) continue;
+          const int j = juce::jlimit(0, n - 1, i + rng.nextInt(2 * dist + 1) - dist);
+          std::swap(perm[size_t(i)], perm[size_t(j)]);
+        }
+        bool same = true;
+        for (int i = 0; i < n; ++i) same = same && perm[size_t(i)] == i;
+        if (same && attempt == 2) std::swap(perm[0], perm[1]);
+        else if (same) continue;
+        m.permuteRun(run.front(), perm);
+        changed = true;
       }
-    if (ids == before) std::swap(ids[0], ids[1]);
-    for (int i = 0; i < n; ++i) m.order[pool[size_t(i)]] = ids[size_t(i)];
+    if (!changed && t.size() >= 2) {  // scattered single slices: swap two of them (each keeps its length)
+      const int a = t[size_t(rng.nextInt(int(t.size())))];
+      int b = a;
+      while (b == a) b = t[size_t(rng.nextInt(int(t.size())))];
+      m.moveSlot(std::min(a, b), std::max(a, b));
+    }
   });
 }
 
@@ -1120,23 +1466,47 @@ void SamplerPage::timerCallback() {
   juce::String t;
   if (!audio) {
     t = proc.lastSampleError.isNotEmpty() ? proc.lastSampleError : "No sample loaded.";
-  } else {
+  }
+  const int syncMode = juce::roundToInt(proc.apvts.getRawParameterValue("smp_sync")->load());
+  const double own = proc.ownTempo();
+  if (audio) {
     const double beats = proc.currentBeats();
-    const double own = mmfx::SamplePlayer::naturalTempo(audio->getNumSamples(), rate);
-    const double ownBeats = mmfx::SamplePlayer::autoBeats(audio->getNumSamples(), rate);
-    const double speed = ownBeats / beats;  // loop length vs the sample's own length
-    const bool syncWanted = juce::roundToInt(proc.apvts.getRawParameterValue("smp_sync")->load()) == 0;
-    t << name << "   |   own tempo " << juce::String(own, 1) << " BPM   |   loop " << juce::String(beats, beats < 1 ? 2 : 0)
-      << " beats = x" << juce::String(speed * (synced ? proc.hostBpm.load() / own : 1.0), 2) << " speed   |   "
-      << (synced ? "synced to DAW" : syncWanted ? "no DAW tempo: Play / Stop" : "free: Play / Stop")
-      << "   |   " << m.count << " slices";
+    const double clock = proc.getPlayer().clockBpm();
+    t << name << "   |   own tempo " << juce::String(own, 1) << " BPM   |   " << juce::String(beats, beats < 1 ? 2 : 1)
+      << " beats   |   playing at " << juce::String(clock > 0 ? clock : own, 1) << " BPM   |   "
+      << (synced ? "synced to DAW" : syncMode == 0 ? "no DAW tempo: Play / Stop" : syncMode == 2 ? "own tempo: Play / Stop" : "free: Play / Stop")
+      << "   |   " << (m.count > 1 ? juce::String(m.count) + " slices" : juce::String("not sliced"));
   }
   info.setText(t, juce::dontSendNotification);
-  selInfo.setText(selection.empty() ? "Nothing selected: tools act on all"
-                                    : juce::String(int(selection.size())) + " slice" + (selection.size() > 1 ? "s" : "") + " selected",
-                  juce::dontSendNotification);
+  // Tempo: an editable BPM in Free, a read-out of the DAW's or the sample's tempo otherwise.
+  const bool freeMode = syncMode == 1;
+  bpmSlider.setVisible(freeMode);
+  bpmReadout.setVisible(!freeMode);
+  bpmLabel.setText(freeMode ? "Tempo (Free)" : syncMode == 2 ? "Tempo (Own)" : "Tempo (DAW)", juce::dontSendNotification);
+  {
+    juce::String r;
+    if (syncMode == 0) r = proc.hostHasTempo.load() ? juce::String(proc.hostBpm.load(), 1) + " BPM" : juce::String("no DAW tempo");
+    else r = audio ? juce::String(own, 1) + " BPM" : juce::String("-");
+    bpmReadout.setText(r, juce::dontSendNotification);
+  }
+  // Loop length slider follows the loop (dragged above the waveform, undo, automation).
+  if (!loopLenDragging) {
+    auto& apv = proc.apvts;
+    const double w = apv.getRawParameterValue("smp_lend")->load() - apv.getRawParameterValue("smp_lstart")->load();
+    loopLenSlider.setValue(juce::jlimit(0.002, 1.0, w), juce::dontSendNotification);
+    loopLenSlider.updateText();
+  }
   // Drop selections that no longer exist (e.g. after re-slicing or undo).
   for (auto it = selection.begin(); it != selection.end();) it = (*it >= m.count) ? selection.erase(it) : std::next(it);
+  if (sliced()) gridSel.clear();
+  else {
+    const int nc = gridCells();
+    for (auto it = gridSel.begin(); it != gridSel.end();) it = (*it >= nc) ? gridSel.erase(it) : std::next(it);
+  }
+  const int nSel = int(sliced() ? selection.size() : gridSel.size());
+  selInfo.setText(nSel == 0 ? "Nothing selected: tools act on all"
+                            : juce::String(nSel) + (sliced() ? " slice" : " grid space") + (nSel > 1 ? "s" : "") + " selected",
+                  juce::dontSendNotification);
   removeBtn.setEnabled(audio != nullptr);
   for (auto* b : { &sliceHitsBtn, &sliceQuantBtn, &silenceBtn }) b->setEnabled(audio != nullptr);
   if (name != shownName) { shownName = name; view.repaint(); }
@@ -1212,7 +1582,7 @@ void SamplerPage::resized() {
 
   const int gap = 10;
   const int total = r.getWidth() - 3 * gap;
-  const int widths[kCols] = { int(total * 0.27f), int(total * 0.345f), int(total * 0.195f), 0 };
+  const int widths[kCols] = { int(total * 0.26f), int(total * 0.30f), int(total * 0.255f), 0 };
   const char* caps[kCols] = { "PLAYBACK & GRID", "SLICE", "REARRANGE", "GENERATE PITCH" };
   {
     int x = r.getX();
@@ -1249,42 +1619,51 @@ void SamplerPage::resized() {
     stopBtn.setBounds(row.removeFromLeft(row.getWidth() * 40 / 100).withTrimmedTop(15));
     row.removeFromLeft(6);
     placeCombo(byId["smp_sync"], row);
-    a.removeFromTop(6);
-    lenLabel.setBounds(a.removeFromTop(15));
-    lenSlider.setBounds(a.removeFromTop(24));
-    a.removeFromTop(6);
+    a.removeFromTop(5);
+    {  // Loop speed | Tempo
+      auto [l1, l2] = halves(a.removeFromTop(39));
+      lenLabel.setBounds(l1.removeFromTop(15));
+      lenSlider.setBounds(l1);
+      bpmLabel.setBounds(l2.removeFromTop(15));
+      bpmSlider.setBounds(l2);
+      bpmReadout.setBounds(l2);
+    }
+    a.removeFromTop(5);
+    loopLenLabel.setBounds(a.removeFromTop(15));
+    loopLenSlider.setBounds(a.removeFromTop(22));
+    a.removeFromTop(5);
     auto [c1, c2] = halves(a.removeFromTop(40));
     placeCombo(byId["smp_gridq"], c1);
     placeCombo(byId["smp_algo"], c2);
-    a.removeFromTop(4);
+    a.removeFromTop(2);
     auto [k1, k2] = halves(a);
     placeKnob(byId["smp_density"]->label, *byId["smp_density"]->knob, k1);
     placeKnob(byId["smp_level"]->label, *byId["smp_level"]->knob, k2);
   }
+  auto body = [](juce::Rectangle<int> m) { return m.reduced(8, 4).withTrimmedTop(12); };
+  auto knobCell = [](juce::Label& label, juce::Slider& knob, juce::Rectangle<int> c) {  // compact knob: "Name value" below
+    label.setBounds(c.removeFromBottom(15));
+    knob.setBounds(c);
+  };
   // SLICE: three mini modules stacked.
   {
     auto a = inner(colArea[1]);
     const int mg = 6;
     const int mh = (a.getHeight() - 2 * mg) / 3;
-    const char* mc[kMinis] = { "HITPOINTS", "QUANTIZE", "SHUFFLE" };
-    for (int i = 0; i < kMinis; ++i) {
+    const char* mc[3] = { "HITPOINTS", "QUANTIZE", "PITCH & STRETCH" };
+    for (int i = 0; i < 3; ++i) {
       miniArea[i] = a.removeFromTop(mh);
       miniCaption[i] = mc[i];
       a.removeFromTop(mg);
     }
-    auto body = [](juce::Rectangle<int> m) { return m.reduced(8, 4).withTrimmedTop(12); };
-    auto knobCell = [&](Labeled* l, juce::Rectangle<int> c) {  // compact knob: no text box, "Name value" below
-      l->label.setBounds(c.removeFromBottom(15));
-      l->knob->setBounds(c);
-    };
     // Hitpoints: [Sensitivity] [Normalize / Remove silences] [Slice]
     {
       auto b = body(miniArea[0]);
-      knobCell(byId["smp_slsens"], b.removeFromLeft(80));
-      b.removeFromLeft(8);
-      auto sliceCol = b.removeFromRight(60);
-      sliceHitsBtn.setBounds(sliceCol.withSizeKeepingCentre(60, 26));
-      b.removeFromRight(8);
+      knobCell(byId["smp_slsens"]->label, *byId["smp_slsens"]->knob, b.removeFromLeft(72));
+      b.removeFromLeft(6);
+      auto sliceCol = b.removeFromRight(54);
+      sliceHitsBtn.setBounds(sliceCol.withSizeKeepingCentre(54, 26));
+      b.removeFromRight(6);
       const int h = 24;
       auto col = b.withSizeKeepingCentre(b.getWidth(), 2 * h + 6);
       normBtn.setBounds(col.removeFromTop(h));
@@ -1297,21 +1676,16 @@ void SamplerPage::resized() {
       auto sliceCol = b.removeFromRight(60);
       sliceQuantBtn.setBounds(sliceCol.withSizeKeepingCentre(60, 26));
       b.removeFromRight(8);
-      knobCell(byId["smp_scatter"], b.removeFromRight(80));
+      knobCell(byId["smp_scatter"]->label, *byId["smp_scatter"]->knob, b.removeFromRight(80));
       b.removeFromRight(8);
       placeCombo(byId["smp_slq"], b.withSizeKeepingCentre(b.getWidth(), 40));
     }
-    // Shuffle: [Variation] [Shuffle | Reset order] / [All | None]
+    // Pitch & stretch of the selected slices.
     {
       auto b = body(miniArea[2]);
-      knobCell(byId["smp_var"], b.removeFromLeft(80));
-      b.removeFromLeft(8);
-      auto col = b.withSizeKeepingCentre(b.getWidth(), 24 * 2 + 6);
-      auto [s1, s2] = halves(col.removeFromTop(24), 6);
-      shuffleBtn.setBounds(s1); resetOrderBtn.setBounds(s2);
-      col.removeFromTop(6);
-      auto [s3, s4] = halves(col.removeFromTop(24), 6);
-      allBtn.setBounds(s3); noneBtn.setBounds(s4);
+      auto [p1, p2] = halves(b, 8);
+      knobCell(pitchLabel, pitchKnob, p1);
+      knobCell(stretchLabel, stretchKnob, p2);
     }
   }
   // REARRANGE
@@ -1323,11 +1697,21 @@ void SamplerPage::resized() {
     clearBtn.setBounds(a.removeFromTop(24));
     a.removeFromTop(6);
     placeCombo(byId["smp_quant"], a.removeFromTop(40));
-    a.removeFromTop(4);
+    a.removeFromTop(6);
     selInfo.setBounds(a.removeFromBottom(18));
-    auto [k1, k2] = halves(a);
-    placeKnob(pitchLabel, pitchKnob, k1);
-    placeKnob(stretchLabel, stretchKnob, k2);
+    a.removeFromBottom(4);
+    // Shuffle: [Variation] [Shuffle | Reset order] / [All | None]
+    miniArea[3] = a;
+    miniCaption[3] = "SHUFFLE";
+    auto b = body(a);
+    auto rows = b.removeFromBottom(24 * 2 + 6);
+    b.removeFromBottom(4);
+    knobCell(byId["smp_var"]->label, *byId["smp_var"]->knob, b.withSizeKeepingCentre(110, std::min(b.getHeight(), 90)));
+    auto [s1, s2] = halves(rows.removeFromTop(24), 6);
+    shuffleBtn.setBounds(s1); resetOrderBtn.setBounds(s2);
+    rows.removeFromTop(6);
+    auto [s3, s4] = halves(rows.removeFromTop(24), 6);
+    allBtn.setBounds(s3); noneBtn.setBounds(s4);
   }
   // GENERATE PITCH
   {

@@ -202,7 +202,7 @@ static void testSampler(int sr) {
     play((std::string(names[a]) + "_95").c_str(), a, 95.0, 6.0, false, nullptr);
   }
   auto edits = [](SliceMap& m) {
-    std::swap(m.order[1], m.order[5]);
+    m.moveSlot(1, 5);
     m.reverse[2] = true;
     m.pitch[3] = 7.0f;
     m.pitch[4] = -12.0f;
@@ -249,6 +249,106 @@ static void testSampler(int sr) {
       printf("retrigger 1/16 x4 %-9s %-6s worst repeat diff %.1f dB  %s\n", a == 0 ? "off" : a == 1 ? "tape" : a == 2 ? "granular" : "elastic",
              synced ? "synced" : "free", worst, worst < -20.0 ? "ok" : "FAILED");
     }
+
+  // ---- v0.8: slots play their own audio (moves keep their size), loop region, density per pass.
+  {
+    auto renderMap = [&](const SliceMap& m, double ls, double le, float density, int n) {
+      auto bx = std::make_unique<SliceMapBox>();
+      bx->publish(m);
+      auto p = std::make_unique<SamplePlayer>();
+      p->prepare(sr);
+      p->params.algo = SamplePlayer::ALGO_OFF;
+      p->params.loopStart = ls; p->params.loopEnd = le; p->params.density = density;
+      p->setSample(l.data(), r.data(), len, sr, l.data());
+      std::vector<float> ol(static_cast<size_t>(n), 0.0f), orr(static_cast<size_t>(n), 0.0f);
+      SamplePlayer::Transport t; t.synced = true; t.playing = true; t.bpm = 120.0;
+      for (int o = 0; o < n; o += 256) { t.ppq = double(o) / sr * 2.0; p->process(&ol[size_t(o)], &orr[size_t(o)], std::min(256, n - o), t, *bx); }
+      return ol;
+    };
+    // Compares out[i] with in[src(i)] away from the edges (anti-click fades).
+    auto diffDb = [&](const std::vector<float>& out, std::function<int(int)> srcOf, const std::vector<int>& edges) {
+      double e = 0, ref = 0;
+      const int guard = int(0.006 * sr);
+      for (int i = 0; i < int(out.size()); ++i) {
+        bool nearEdge = false;
+        for (int ed : edges) nearEdge = nearEdge || std::abs((i % len) - ed) < guard || std::abs((i % len) - ed - len) < guard;
+        if (nearEdge) continue;
+        const double x = l[size_t(srcOf(i))], y = out[size_t(i)];
+        e += (y - x) * (y - x); ref += x * x;
+      }
+      return 10.0 * std::log10(e / std::max(ref, 1e-9) + 1e-12);
+    };
+    const int q = len / 4;
+    SliceMap base;
+    base.sampleId = l.data();
+    SamplePlayer::setCuts(base, len, { 0, q, 2 * q });  // slots: 1/4, 1/4, 1/2
+    {  // short slot 0 moved onto slot 2: [0,q) <-> [2q,3q), the rest untouched
+      SliceMap m = base;
+      const bool ok = m.moveSlot(0, 2);
+      auto out = renderMap(m, 0.0, 1.0, 1.0f, len);
+      const double d = diffDb(out, [&](int i) { return i < q ? i + 2 * q : (i >= 2 * q && i < 3 * q) ? i - 2 * q : i; },
+                              { 0, q, 2 * q, 3 * q });
+      printf("move short slice onto long one (keeps its size): %s, %d slots, diff %.1f dB  %s\n", ok ? "moved" : "FAILED",
+             m.count, d, ok && d < -40.0 ? "ok" : "FAILED");
+    }
+    {  // long slot 2 moved onto slot 0: halves swap
+      SliceMap m = base;
+      const bool ok = m.moveSlot(2, 0);
+      auto out = renderMap(m, 0.0, 1.0, 1.0f, len);
+      const double d = diffDb(out, [&](int i) { return (i + 2 * q) % len; }, { 0, q, 2 * q, 3 * q });
+      printf("move long slice onto short one (keeps its size): %s, diff %.1f dB  %s\n", ok ? "moved" : "FAILED", d,
+             ok && d < -40.0 ? "ok" : "FAILED");
+    }
+    {  // overlapping move to the left: slot 1 to slot 0 = rotate
+      SliceMap m;
+      m.sampleId = l.data();
+      SamplePlayer::setCuts(m, len, { 0, q, 3 * q });  // 1/4, 1/2, 1/4
+      const bool ok = m.moveSlot(1, 0);               // the 1/2 slot first, then the old first quarter
+      auto out = renderMap(m, 0.0, 1.0, 1.0f, len);
+      const double d = diffDb(out, [&](int i) { return i < 2 * q ? i + q : i < 3 * q ? i - 2 * q : i; }, { 0, q, 2 * q, 3 * q });
+      printf("move with overlap (rotate): %s, diff %.1f dB  %s\n", ok ? "moved" : "FAILED", d, ok && d < -40.0 ? "ok" : "FAILED");
+    }
+    {  // loop region 1/4..1/2 of the loop: one beat repeats
+      SliceMap m;
+      m.initWhole(len);
+      m.sampleId = l.data();
+      auto out = renderMap(m, 0.25, 0.5, 1.0f, len);
+      const double d = diffDb(out, [&](int i) { return q + i % q; }, { 0, q, 2 * q, 3 * q });
+      printf("loop region 1/4..1/2 repeats that beat: diff %.1f dB  %s\n", d, d < -40.0 ? "ok" : "FAILED");
+      auto grain = renderMap(m, 0.5, 0.51, 1.0f, len);
+      float pk = 0; bool bad = false;
+      for (float v : grain) { pk = std::max(pk, std::fabs(v)); bad = bad || !std::isfinite(v); }
+      printf("tiny loop region (grain): peak %.3f  %s\n", pk, bad ? "NaN!" : "ok");
+    }
+    {  // density: a pass's draws decide; more density never removes a slot
+      SliceMap m;
+      SamplePlayer::sliceGrid(len, 4.0, 0.25, m);
+      m.sampleId = l.data();
+      auto bx = std::make_unique<SliceMapBox>();
+      bx->publish(m);
+      auto p = std::make_unique<SamplePlayer>();
+      p->prepare(sr);
+      p->setSample(l.data(), r.data(), len, sr, l.data());
+      std::vector<float> ol(512), orr(512);
+      SamplePlayer::Transport t; t.synced = true; t.playing = true; t.bpm = 120.0;
+      p->process(ol.data(), orr.data(), 512, t, *bx);
+      int at25 = 0, at75 = 0; bool mono = true;
+      for (int s = 0; s < m.count; ++s) {
+        const float dr = p->densityDraw[s].load();
+        at25 += dr < 0.25f; at75 += dr < 0.75f;
+        mono = mono && (dr >= 0.25f || dr < 0.75f);
+      }
+      printf("density draws (16 slots): %d play at 25%%, %d at 75%%  %s\n", at25, at75, mono && at75 >= at25 ? "ok" : "FAILED");
+    }
+    {  // edge removal + cut keep the audio where it was
+      SliceMap m = base;
+      m.cutAt(q / 2);
+      m.removeEdge(1);
+      bool same = m.count == base.count;
+      for (int k = 0; k < m.count && same; ++k) same = m.start[k] == base.start[k] && m.src[k] == base.src[k];
+      printf("cut + remove edge round trip: %s\n", same ? "ok" : "FAILED");
+    }
+  }
 
   printf("\n-- Note modes (root C3 = 48, Hungarian Minor, 2 octaves): first 16 notes --\n");
   for (int mode = 0; mode < ScaleWalker::MODE_COUNT; ++mode) {

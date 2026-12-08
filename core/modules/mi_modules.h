@@ -2,8 +2,10 @@
 // Each engine runs at its native sample rate and block size inside a
 // RateAdapter, so the host can run at any rate.
 #pragma once
+#include <atomic>
 #include <memory>
 #include "module.h"
+#include "../common/wavetable.h"
 #include "../common/rate_adapter.h"
 #include "../common/trigger.h"
 
@@ -12,8 +14,11 @@ namespace mmfx {
 // ---------------------------------------------------------------- Warps ----
 class WarpsModule : public Module {
  public:
-  enum Carrier { CARRIER_SINE = 0, CARRIER_TRIANGLE, CARRIER_SAW, CARRIER_SIDECHAIN };
+  // Square and Wavetable are our own oscillators (fed to the cross-mod as its carrier).
+  enum Carrier { CARRIER_SINE = 0, CARRIER_TRIANGLE, CARRIER_SAW, CARRIER_SIDECHAIN, CARRIER_SQUARE, CARRIER_WAVETABLE };
   struct Params {
+    float pulseWidth = 0.5f;   // Square: 0.05 .. 0.95
+    float wtPos = 0.0f;        // Wavetable: which frame, 0..1
     float algorithm = 0.25f;   // 0..1 morph: xfade, fold, ring mods, xor, compare, spectral, vocoder
     float timbre = 0.5f;       // 0..1
     int carrier = CARRIER_SINE;
@@ -42,17 +47,22 @@ class WarpsModule : public Module {
   void process(float* l, float* r, int n, const ProcessContext& ctx) override;
 
   OnsetTrigger detector;  // public so the UI can show hits
+  // The wavetable for CARRIER_WAVETABLE (owned by the caller, swapped from the message thread).
+  std::atomic<const Wavetable*> wavetable { nullptr };
+  std::atomic<bool> wavetableBusy { false };  // audio thread is reading it (the owner waits before freeing)
 
   struct Impl;
  private:
   std::unique_ptr<Impl> impl_;
   int latency_ = 0;
   void renderSynth(const float* inL, const float* inR, float* outL, float* outR, int n, float root);
+  float oscillator(int shape, double& phase, double inc, const Wavetable* wt) const;
   // Synth voice state.
   double sr_ = 48000.0;
   ScaleWalker walker_;
   float heldNote_ = -1.0f;
-  double phase_ = 0.0;
+  double phase_ = 0.0, xPhase_ = 0.0;  // synth voice / own cross-mod carrier
+  Smoother pw_, wtPos_;
   float level_ = 0.0f;   // fast input level follower
   float gain_ = 0.0f;    // voice volume (attack / release)
   Smoother wX_, wS_;     // cross-mod / synth crossfade weights

@@ -82,6 +82,17 @@ class PlayButton : public juce::Button {
   void paintButton(juce::Graphics&, bool over, bool down) override;
 };
 
+// Record (the live input into the sampler): a classic red circle. state: 0 idle,
+// 1 armed (blinks: waiting for play or the next grid line), 2 recording, 3 stopping.
+class RecButton : public juce::Button {
+ public:
+  RecButton() : juce::Button("Rec") {}
+  void paintButton(juce::Graphics&, bool over, bool down) override;
+  int state = 0;
+  bool blink = false;
+  double seconds = 0.0;
+};
+
 // Shown next to the file browser: plays the highlighted file so you can hear it
 // before loading it.
 class AuditionPreview : public juce::FilePreviewComponent, private juce::Timer {
@@ -194,6 +205,10 @@ class SamplerPage : public juce::Component, private juce::Timer {
   SliceView view;
   ResampleStrip resampler { *this };
   juce::TextButton loadBtn { "Load sample..." }, removeBtn { "Remove" };
+  RecButton recBtn;
+  juce::TextButton clearSlicesBtn { "Clear slices" };
+  juce::Label tempoBig;  // the tempo, big, in the page header
+  int blinkCount = 0;
   // Slice: hitpoints / quantize / shuffle mini modules.
   juce::TextButton sliceHitsBtn { "Slice" }, sliceQuantBtn { "Slice" }, silenceBtn { "Remove silences" };
   juce::ToggleButton normBtn { "Normalize" };

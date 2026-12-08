@@ -48,6 +48,7 @@ struct WarpsModule::Impl {
   RateAdapter ad[2];
   std::vector<float> a[2], b[2];
   std::vector<float> sL, sR;  // synth voice buffers
+  std::vector<float> car;     // our own cross-mod carrier (Square / Wavetable)
 };
 
 WarpsModule::WarpsModule() : impl_(new Impl) {}
@@ -63,6 +64,7 @@ void WarpsModule::prepare(double sr, int maxBlock) {
   latency_ = measureAdapterLatency(sr, kWarpsRate, kWarpsBlock);
   impl_->sL.assign(maxBlock, 0.0f);
   impl_->sR.assign(maxBlock, 0.0f);
+  impl_->car.assign(maxBlock, 0.0f);
   sr_ = sr;
   detector.prepare(sr);
   synthDelay_.prepare(latency_ + 4);
@@ -70,13 +72,45 @@ void WarpsModule::prepare(double sr, int maxBlock) {
   const bool xm = params.mode != MODE_SYNTH, sy = params.mode != MODE_CROSSMOD;
   wX_.init(sr, 20.0f, xm ? 1.0f : 0.0f);
   wS_.init(sr, 20.0f, sy ? 1.0f : 0.0f);
+  pw_.init(sr, 15.0f, params.pulseWidth);
+  wtPos_.init(sr, 15.0f, params.wtPos);
   reset();
 }
 
 void WarpsModule::reset() {
   for (int c = 0; c < 2; ++c) { impl_->eng[c].init(); impl_->ad[c].reset(); }
   detector.reset(); walker_.reset(); synthDelay_.reset();
-  heldNote_ = -1.0f; phase_ = 0.0; level_ = gain_ = 0.0f;
+  heldNote_ = -1.0f; phase_ = 0.0; xPhase_ = 0.0; level_ = gain_ = 0.0f;
+}
+
+// One sample of an oscillator shape (band-limited where it matters). Advances phase.
+float WarpsModule::oscillator(int shape, double& phase, double inc, const Wavetable* wt) const {
+  phase += inc;
+  if (phase >= 1.0) phase -= std::floor(phase);
+  const float p = float(phase);
+  const float t = float(inc);
+  // polyBLEP: smooths a jump of size 2 at phase 0 (the correction for a rising edge).
+  auto blep = [t](float x) {
+    if (x < t) { const float u = x / t; return u + u - u * u - 1.0f; }
+    if (x > 1.0f - t) { const float u = (x - 1.0f) / t; return u * u + u + u + 1.0f; }
+    return 0.0f;
+  };
+  switch (shape) {
+    case CARRIER_TRIANGLE: return 4.0f * std::fabs(p - 0.5f) - 1.0f;
+    case CARRIER_SAW: return 2.0f * p - 1.0f - blep(p);
+    case CARRIER_SQUARE: {
+      const float pw = pw_.value;
+      float y = p < pw ? 1.0f : -1.0f;
+      y += blep(p);                         // rising edge at 0
+      float q = p - pw; if (q < 0.0f) q += 1.0f;
+      y -= blep(q);                         // falling edge at pw
+      return y;
+    }
+    case CARRIER_WAVETABLE:
+      if (wt != nullptr) return wt->sample(phase, wtPos_.value, inc);
+      return std::sin(6.2831853f * p);
+    default: return std::sin(6.2831853f * p);
+  }
 }
 
 // The synth voice: an oscillator whose volume follows the input, and whose note
@@ -89,6 +123,7 @@ void WarpsModule::renderSynth(const float* inL, const float* inR, float* outL, f
   const float thr = params.trigThresholdDb;
   const float drive = 1.0f + 4.0f * params.timbre * params.timbre;  // Timbre = wavefold amount
   const int shape = params.carrier == CARRIER_SIDECHAIN ? CARRIER_SINE : params.carrier;
+  const Wavetable* wt = wavetable.load();
   constexpr int kChunk = 32;
   for (int off = 0; off < n; off += kChunk) {
     const int len = std::min(kChunk, n - off);
@@ -105,20 +140,9 @@ void WarpsModule::renderSynth(const float* inL, const float* inR, float* outL, f
       const float target = std::max(0.0f, std::min(1.0f, (db - thr) / 24.0f));
       gain_ += (target > gain_ ? atk : rel) * (target - gain_);
 
-      phase_ += inc;
-      if (phase_ >= 1.0) phase_ -= 1.0;
-      const float p = float(phase_);
-      float osc;
-      if (shape == CARRIER_TRIANGLE) {
-        osc = 4.0f * std::fabs(p - 0.5f) - 1.0f;
-      } else if (shape == CARRIER_SAW) {
-        osc = 2.0f * p - 1.0f;  // band-limited with a polyBLEP step correction
-        const float t = float(inc);
-        if (p < t) { float u = p / t; osc -= u + u - u * u - 1.0f; }
-        else if (p > 1.0f - t) { float u = (p - 1.0f) / t; osc -= u * u + u + u + 1.0f; }
-      } else {
-        osc = std::sin(6.2831853f * p);
-      }
+      pw_.next(std::max(0.05f, std::min(0.95f, params.pulseWidth)));
+      wtPos_.next(std::max(0.0f, std::min(1.0f, params.wtPos)));
+      const float osc = oscillator(shape, phase_, inc, wt);
       const float y = std::sin(1.5707963f * osc * drive) * 0.5f * gain_;
       outL[i] = y; outR[i] = y;
     }
@@ -126,7 +150,11 @@ void WarpsModule::renderSynth(const float* inL, const float* inR, float* outL, f
 }
 
 void WarpsModule::process(float* l, float* r, int n, const ProcessContext& ctx) {
-  const bool external = params.carrier == CARRIER_SIDECHAIN && ctx.sideL != nullptr;
+  wavetableBusy.store(true, std::memory_order_seq_cst);
+  struct Done { std::atomic<bool>& b; ~Done() { b.store(false, std::memory_order_release); } } done { wavetableBusy };
+  // Square / Wavetable: our own oscillator is the cross-mod carrier (fed in like a sidechain).
+  const bool ownCarrier = params.carrier == CARRIER_SQUARE || params.carrier == CARRIER_WAVETABLE;
+  const bool external = (params.carrier == CARRIER_SIDECHAIN && ctx.sideL != nullptr) || ownCarrier;
   float note = params.pitch;
   if (params.followMidi && ctx.midiActive) note = ctx.note + (params.pitch - 48.0f);
   note = std::max(0.0f, std::min(120.0f, note));
@@ -154,6 +182,13 @@ void WarpsModule::process(float* l, float* r, int n, const ProcessContext& ctx) 
 
   float* io[2] = { l, r };
   const float* side[2] = { ctx.sideL, ctx.sideR ? ctx.sideR : ctx.sideL };
+  if (ownCarrier) {
+    float* car = impl_->car.data();
+    const double inc = 440.0 * std::pow(2.0, (double(note) - 69.0) / 12.0) / sr_;
+    const Wavetable* wt = wavetable.load();
+    for (int i = 0; i < n; ++i) car[i] = 0.8f * oscillator(params.carrier, xPhase_, inc, wt);
+    side[0] = side[1] = car;
+  }
   for (int c = 0; c < 2; ++c) {
     Impl& I = *impl_;
     I.eng[c].target = p;

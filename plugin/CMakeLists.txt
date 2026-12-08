@@ -1,4 +1,4 @@
-include(FetchContent)
+﻿include(FetchContent)
 FetchContent_Declare(JUCE
   GIT_REPOSITORY https://github.com/juce-framework/JUCE.git
   GIT_TAG 8.0.4
@@ -27,7 +27,8 @@ target_sources(Recursive PRIVATE
   PluginProcessor.cpp
   PluginEditor.cpp
   Visualizers.cpp
-  SamplerPage.cpp)
+  SamplerPage.cpp
+  ModPanel.cpp)
 
 target_compile_definitions(Recursive PUBLIC
   JUCE_WEB_BROWSER=0

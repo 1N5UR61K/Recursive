@@ -1,4 +1,4 @@
-// Offline test: renders a test signal through the chain in several setups,
+﻿// Offline test: renders a test signal through the chain in several setups,
 // writes WAV files and checks for silence / NaNs / clipping / CPU cost.
 #include <chrono>
 #include <cmath>
@@ -10,6 +10,9 @@
 #include <vector>
 #include "chain.h"
 #include "sampler/sample_player.h"
+#include "common/wavetable.h"
+#include "mod/modulators.h"
+#include <memory>
 #if defined(__SSE__) || defined(_M_X64)
 #include <xmmintrin.h>
 #include <pmmintrin.h>
@@ -471,6 +474,85 @@ int main(int argc, char** argv) {
     c.slot[MODULE_WARPS].enabled = true; auto& p = c.warps.params;
     p.mode = WarpsModule::MODE_BOTH; p.carrier = 1; p.algorithm = 0.35f; p.noteMode = 1;
   }, midiSeq, 8.0, morphHits);
+  // v0.9: Square (pulse width) and Wavetable waves, as synth and as cross-mod carrier.
+  static std::unique_ptr<Wavetable> testTable;
+  {
+    std::vector<float> snd(48000 * 2);
+    for (size_t i = 0; i < snd.size(); ++i) {  // a sweep that gets brighter: 64 different waves
+      const float t = float(i) / 48000.0f, ph = 6.2831853f * 110.0f * t;
+      snd[i] = std::sin(ph) + (t / 2.0f) * 0.6f * std::sin(3.0f * ph) + (t / 2.0f) * 0.4f * std::sin(7.0f * ph);
+    }
+    testTable = Wavetable::fromSound(snd.data(), int(snd.size()), 64);
+  }
+  run("31b_morphic_square_synth", sr, block, [](Chain& c) {
+    c.slot[MODULE_WARPS].enabled = true; auto& p = c.warps.params;
+    p.mode = WarpsModule::MODE_SYNTH; p.carrier = WarpsModule::CARRIER_SQUARE; p.pulseWidth = 0.2f;
+    p.followMidi = false; p.pitch = 45; p.timbre = 0.2f;
+  }, nullptr, 8.0, morphHits);
+  run("31c_morphic_square_xmod", sr, block, [](Chain& c) {
+    c.slot[MODULE_WARPS].enabled = true; auto& p = c.warps.params;
+    p.mode = WarpsModule::MODE_CROSSMOD; p.carrier = WarpsModule::CARRIER_SQUARE; p.pulseWidth = 0.5f; p.algorithm = 0.3f;
+  }, nullptr, 8.0, nullptr);
+  run("31d_morphic_wavetable_synth", sr, block, [](Chain& c) {
+    c.slot[MODULE_WARPS].enabled = true; auto& p = c.warps.params;
+    c.warps.wavetable.store(testTable.get());
+    p.mode = WarpsModule::MODE_SYNTH; p.carrier = WarpsModule::CARRIER_WAVETABLE; p.wtPos = 0.7f;
+    p.followMidi = false; p.pitch = 45; p.timbre = 0.0f;
+  }, nullptr, 8.0, morphHits);
+  run("31e_morphic_wavetable_xmod", sr, block, [](Chain& c) {
+    c.slot[MODULE_WARPS].enabled = true; auto& p = c.warps.params;
+    c.warps.wavetable.store(testTable.get());
+    p.mode = WarpsModule::MODE_CROSSMOD; p.carrier = WarpsModule::CARRIER_WAVETABLE; p.wtPos = 0.3f; p.algorithm = 0.5f;
+  }, nullptr, 8.0, nullptr);
+  run("31f_morphic_wavetable_empty", sr, block, [](Chain& c) {  // no table loaded yet: must still play (a saw)
+    c.slot[MODULE_WARPS].enabled = true; auto& p = c.warps.params;
+    c.warps.wavetable.store(nullptr);
+    p.mode = WarpsModule::MODE_SYNTH; p.carrier = WarpsModule::CARRIER_WAVETABLE; p.followMidi = false; p.pitch = 45;
+  }, nullptr, 8.0, nullptr);
+  // Modulators: every type / wave / model stays in range with no NaN; Free and Sync run at the right speed.
+  {
+    auto mod = std::make_unique<Modulator>();
+    mod->prepare(48000.0);
+    ModClock clock { 0.0, 120.0, true };
+    int bad = 0, tested = 0;
+    auto runFor = [&](double secs, std::function<void(float)> each) {
+      const int n = 64;
+      for (int i = 0; i < int(secs * 48000.0 / n); ++i) {
+        mod->tick(n, clock, false);
+        clock.ppq += n / 48000.0 * clock.bpm / 60.0;
+        each(mod->value());
+      }
+    };
+    for (int type = 1; type < Modulator::TYPE_COUNT; ++type)
+      for (int v = 0; v < 8; ++v)
+        for (float shape : { 0.0f, 0.5f, 1.0f }) {
+          mod->params = {};
+          mod->params.type = type; mod->params.wave = v; mod->params.model = v % 5; mod->params.shape = shape;
+          mod->params.curve = shape * 2.0f - 1.0f; mod->params.skew = 1.0f - shape * 2.0f; mod->params.sync = (v & 1) != 0;
+          mod->params.rateHz = 7.0f; mod->params.speed = shape; mod->params.slope = v % 4;
+          ModData d; d.setPreset(v % ModData::kPresets);
+          for (int s = 0; s < ModData::kMaxSteps; ++s) d.steps[s] = float((s * 7) % 11) / 10.0f;
+          mod->setData(d);
+          const float lo = Modulator::bipolar(type) ? -1.0001f : -0.0001f;
+          runFor(3.0, [&](float y) { if (!std::isfinite(y) || y < lo || y > 1.0001f) ++bad; });
+          ++tested;
+        }
+    // Speed: count rising zero crossings of a sine LFO.
+    auto crossings = [&](bool sync, float hz, int note) {
+      mod->params = {};
+      mod->params.type = Modulator::LFO; mod->params.sync = sync; mod->params.rateHz = hz; mod->params.note = note;
+      mod->reset();
+      int c = 0; float prev = 0.0f;
+      runFor(10.0, [&](float y) { if (prev < 0.0f && y >= 0.0f) ++c; prev = y; });
+      return c;
+    };
+    const int free2 = crossings(false, 2.0f, 6), sync14 = crossings(true, 1.0f, 6);
+    const double beats14 = Modulator::noteBeats(6);
+    printf("modulators: %d settings, %d out-of-range values  %s\n", tested, bad, bad == 0 ? "ok" : "FAILED");
+    printf("LFO free 2 Hz: %d cycles in 10 s (expect 20), sync %s at 120 BPM: %d (expect %.0f)  %s\n", free2,
+           Modulator::noteName(6), sync14, 20.0 / beats14,
+           (std::abs(free2 - 20) <= 1 && std::abs(sync14 - 20.0 / beats14) <= 1) ? "ok" : "FAILED");
+  }
   // Switching mode while playing must not click: the largest jump between
   // neighbouring samples should stay in the same range as without switching.
   {

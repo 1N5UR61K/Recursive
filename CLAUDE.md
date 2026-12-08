@@ -12,7 +12,7 @@ multi-module effects plugin (VST3 + Standalone, later AU and Linux). **No compan
 ("Sourcery Audio" was dropped: clashes with an existing audio brand; vendor shown in DAWs = "Recursive"; the hidden
 manufacturer code `Srcy` and bundle id stay so sessions still load). It will later become the FX
 section of **Sourcerer** (possible new name: "Sourceweaver"), the owner's 64×64 grid sample sequencer (a separate
-project). Version 0.8 (`project(MMFX VERSION ...)` in the top CMakeLists; if the exe still shows the old version,
+project). Version 0.9 (`project(MMFX VERSION ...)` in the top CMakeLists; if the exe still shows the old version,
 delete `build/plugin/Recursive_artefacts/JuceLibraryCode/Recursive_resources.rc` and rebuild). The plugin code `Grmr` and bundle id were kept, so old DAW sessions still find it.
 Internal C++ class names still say `Grimoire*` (not visible to users; fine to leave).
 
@@ -51,8 +51,8 @@ knob `*_nvar` shapes the last five). Planned: an instrument version.
 - Slice view (v0.8): unsliced = only dim green grid lines; clicks select grid cells (`gridSel`, size = Grid); the tools
   first cut them into slots (`materializeGrid` → `cutRanges`). Click / Ctrl+click / Shift+click (range) / drag or
   Ctrl+drag = box select; right-click deletes; slice edges are bright ivory (`theme::sliceLine`) with a flag.
-- Standalone (v0.8): JUCE's title bar is removed (`setTitleBarHeight(0)`), our own Settings (clicks JUCE's hidden
-  "Options" button) / minimise / close in the top strip (`GrimoireView::kTop` = 28 px), drag the window by the empty
+- Standalone (v0.8): JUCE's title bar is removed (`setTitleBarHeight(0)`), minimise / close in the top strip (Settings
+  moved to the footer in v0.9 and builds its own menu via `StandalonePluginHolder`) (`GrimoireView::kTop` = 28 px), drag the window by the empty
   header. The standalone forgets the previous run's sample (first `setStateInformation` within 5 s of start-up).
   Space = play/stop when the sampler isn't following the DAW. Resampler Stop waits for the next bar line
   (`pollResampleStop`, whole bars only, 12 s timeout).
@@ -89,6 +89,29 @@ knob `*_nvar` shapes the last five). Planned: an instrument version.
   last `rs_len` (11 s..11 min) of the output or input (`rs_src`) in a ring buffer allocated on the message thread
   (up to ~250 MB). Stop = copy to `capture_`, free the ring. The highlight can be dragged out of the window, dropped
   on the slice view (loads it), saved, or sent "To sampler" (written to Documents\Recursive\Resamples first).
+
+### v0.9 additions
+- **Modulation** (`core/mod/modulators.*`, JUCE-free; UI `plugin/ModPanel.*`): header button "Modulation" opens a
+  sidebar (`GrimoireView::kSide` = 410 px) that widens the window; the editor now scales by **height**
+  (`GrimoireEditor::viewWidthChanged`). 4 slots (`mod1_..mod4_*`: type Off/LFO/Env Follower/Random/AD/Shape/Step
+  Mod/Macro, sync, rate, note, wave, shape, phase, ...) + 8 matrix rows (`mm1_..mm8_src/dst/amt`). Targets =
+  `params::modDestinations()` (**append-only**). Modulation runs every 64 samples when any slot is on, writes
+  overrides read by `pullParameters` via `modded()`; DAW automation still sees the plain knob. Knobs with a
+  `componentID` = param id get a live ring (`modPos` property, `GrimoireView::updateModRings`). Shape nodes and
+  steps live in `ModData` (state child `MODDATA`, undoable, published with `LatestBox`). LFO/Shape retrigger on MIDI
+  note-on (Free); Sync locks to the sampler/DAW clock. Sine/Triangle/Saw are pure at Shape 50%.
+- **Morphic**: carrier Square (`wrp_pw`) and Wavetable (`wrp_wtpos`, same knob place; "Load wavetable..." /
+  "From sample" buttons; `core/common/wavetable.h`, 2048-sample frames, band-limited). Path saved as `wavetablePath`.
+- **Sampler**: REC button records the live input, starting/stopping on the `smp_gridq` grid (waits for Play when
+  stopped); takes go to Documents\Recursive\Recordings and load undoably. Clear slices button; Normalize shows in the
+  waveform; Ctrl+drag on the loop bar moves the loop; loop speed is now `smp_spd` (18 values, 1/16x..16x;
+  `smp_speed` kept for old sessions and migrated); big tempo read-out in the header; "PRE-LISTEN" in the browser.
+- **Layout**: logo top-left corner; header = SAMPLER | Undo Redo Modulation; footer = IN OUT | source | tips |
+  latency | Default order | **Settings** (window size, also remembered in `appSettings()` as the default; standalone:
+  "Load last state on start" (off = always defaults), audio/MIDI, save/load state, reset). Size box removed.
+- Standalone edge lines were Windows' own 1-px frame from JUCE's native drop shadow (DwmExtendFrameIntoClientArea
+  {1,1,0,0}): `setDropShadowEnabled(false)` in `setupStandaloneWindow` (re-creates the HWND, so re-apply the
+  software renderer). The DAW's light edges were unpainted editor slivers: `GrimoireEditor::paint` fills bg.
 
 ### Rendering (important)
 The editor forces JUCE's **software renderer** (`GrimoireEditor::useSoftwareRenderer`). JUCE 8's default Direct2D
@@ -146,6 +169,9 @@ Based on the owner's mood board (dark concrete, brass, phosphor CRT, occult geom
   `Grimoire.vst3` there can be deleted (same plugin id).
 
 ## Open items / next steps
+00. v0.9 (8 Dec 2026) awaiting the owner's test: modulation sidebar (all 7 types, matrix, rings), Morphic Square /
+   Wavetable, REC into the sampler (synced start/stop), Settings menu (size, load last state), edge lines gone,
+   Ctrl+drag loop, Clear slices, normalize view, new loop speeds.
 0. v0.8 (Dec 2026) awaiting the owner's test: grid selection before slicing, size-keeping moves, loop bar dragging
    while playing, Own sync, space bar, standalone without title bar (Settings menu, minimise, close, dragging),
    resampler stopping on the bar, Erosion envelope.

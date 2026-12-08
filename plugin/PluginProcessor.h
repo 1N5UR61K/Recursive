@@ -7,6 +7,8 @@
 #include "chain.h"
 #include "sampler/sample_player.h"
 #include "sampler/retro_recorder.h"
+#include "mod/modulators.h"
+#include "common/wavetable.h"
 #include "Params.h"
 
 class GrimoireProcessor : public juce::AudioProcessor, private juce::AudioProcessorParameter::Listener {
@@ -118,7 +120,87 @@ class GrimoireProcessor : public juce::AudioProcessor, private juce::AudioProces
   static juce::File resampleFolder();
   int resampleSeconds() const;
 
+  // Record the live input into the sampler, in time: armed while stopped it starts with
+  // the transport; armed while playing it starts on the next grid line (smp_gridq).
+  // Stopping also waits for the next grid line. Message thread.
+  enum RecState { REC_IDLE = 0, REC_ARMED, REC_RECORDING, REC_STOPPING };
+  void toggleSamplerRecord();
+  int recordState() const { return recState_.load(); }
+  double recordSeconds() const { return double(recPos_.load()) / std::max(1.0, recRate_); }
+  bool pollSamplerRecord();  // message thread timer: true when a take was just loaded
+  static constexpr int kRecMaxSeconds = 240;
+
+  // App-wide settings (not saved with projects): Documents-independent settings file.
+  static juce::PropertiesFile& appSettings();
+  static bool loadLastStateOnStart();
+  static void setLoadLastStateOnStart(bool on);
+
+  // Morphic wavetable (message thread).
+  bool loadWavetable(const juce::File& f, juce::String& error);
+  bool wavetableFromSample(juce::String& error);
+  juce::String wavetableName() const { return wtName_; }
+  const mmfx::Wavetable* getWavetable() const { return wtOwned_.get(); }
+
+  // ---- Modulation: 4 modulators + an 8-row matrix (all parameters "mod<i>_*" / "mm<r>_*").
+  static constexpr int kMods = 4, kRows = 8;
+  mmfx::Modulator& modulator(int i) { return mods_[size_t(i)]; }
+  // Shape nodes / steps (message thread). Edits are undoable and saved with the project.
+  const mmfx::ModData& getModData(int i) const { return modData_[size_t(i)]; }
+  void setModData(int i, const mmfx::ModData& d);                  // apply now (no undo step)
+  void previewModData(int i, const mmfx::ModData& d) { setModData(i, d); }
+  void commitModData(int i, const mmfx::ModData& before, const juce::String& name);
+  // The modulated value of a matrix row's target right now (normalised 0..1, -1 = idle): for the knobs.
+  std::array<std::atomic<float>, kRows> rowShown;
+  // Sidebar open (saved with the project, like the window size).
+  bool modPanelOpen() const { return bool(apvts.state.getProperty("modOpen", false)); }
+  void setModPanelOpen(bool o) { apvts.state.setProperty("modOpen", o, nullptr); }
+
  private:
+  void modStateLoaded();
+  void writeModDataToState(int i);
+  void loadWavetableFromState();
+  void installWavetable(std::unique_ptr<mmfx::Wavetable> w, const juce::String& path, const juce::String& name);
+  void runModulation(int len, const mmfx::ModClock& clock, bool retrigger);
+  float modded(const std::atomic<float>* raw, float plain) const;
+  std::array<mmfx::Modulator, kMods> mods_;
+  std::array<mmfx::ModData, kMods> modData_;                 // message thread copy
+  mmfx::ModData modScratch_;                                  // audio thread
+  std::array<std::unique_ptr<mmfx::LatestBox<mmfx::ModData>>, kMods> modBox_;
+  struct Override { const std::atomic<float>* raw = nullptr; float value = 0.0f; };
+  std::array<Override, kRows> overrides_ {};
+  int nOverrides_ = 0;
+  bool modActive_ = false;
+  std::vector<juce::RangedAudioParameter*> destParams_;      // index = matrix destination choice - 1
+  std::vector<std::atomic<float>*> destRaw_;
+  struct ModRaw {
+    std::atomic<float>* type; std::atomic<float>* sync; std::atomic<float>* rate; std::atomic<float>* note;
+    std::atomic<float>* wave; std::atomic<float>* shape; std::atomic<float>* phase; std::atomic<float>* rndph;
+    std::atomic<float>* atk; std::atomic<float>* rel; std::atomic<float>* thresh; std::atomic<float>* gain;
+    std::atomic<float>* model; std::atomic<float>* speed; std::atomic<float>* curve; std::atomic<float>* skew;
+    std::atomic<float>* oneshot; std::atomic<float>* steps; std::atomic<float>* slope; std::atomic<float>* slamt;
+    std::atomic<float>* macro;
+  };
+  std::array<ModRaw, kMods> modRaw_ {};
+  struct RowRaw { std::atomic<float>* src; std::atomic<float>* dst; std::atomic<float>* amt; };
+  std::array<RowRaw, kRows> rowRaw_ {};
+  double modFreePpq_ = 0.0;
+  std::array<std::atomic<float>*, mmfx::Chain::kSlots> slotOnRaw_ {}, slotMixRaw_ {};
+
+  // Wavetable
+  std::unique_ptr<mmfx::Wavetable> wtOwned_;
+  juce::String wtName_, wtPath_;
+
+  // Sampler recording
+  std::atomic<int> recState_ { REC_IDLE };
+  std::atomic<bool> recStopReq_ { false }, recDone_ { false };
+  std::atomic<int> recPos_ { 0 };
+  std::vector<float> recL_, recR_;
+  double recRate_ = 44100.0;
+  bool recWasRunning_ = false;
+  double recFreePpq_ = 0.0;
+  juce::uint32 recStopAsked_ = 0;
+  float recBpm_ = 120.0f;  // tempo while it recorded
+  double recGridBeats_ = 1.0;
   void pullParameters();
   void loadOrderFromState();
   void writeSlicesToState();

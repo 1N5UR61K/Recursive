@@ -97,9 +97,17 @@ class ModulePage : public juce::Component, private juce::Timer {
   float hitGlow = 0.0f;
   bool hitActive = false;
   juce::Rectangle<int> hitLightArea() const { return { getWidth() - 160, 14, 140, 20 }; }
+  // Morphic: wavetable loading (shown when the wave is Wavetable).
+  juce::TextButton wtLoad { "Load wavetable..." }, wtFromSample { "From sample" };
+  juce::Label wtName;
+  std::unique_ptr<juce::FileChooser> chooser;
+  int shownCarrier = -1;
+  juce::String lastWtName;
 };
 
 // The whole interface, laid out at a fixed design size (kWidth x kHeight).
+class ModPanel;
+
 class GrimoireView : public juce::Component,
                    public juce::DragAndDropContainer,
                    public juce::FileDragAndDropTarget,
@@ -107,16 +115,22 @@ class GrimoireView : public juce::Component,
                    private juce::Timer {
  public:
   static constexpr int kWidth = 1000, kHeight = 908;
+  static constexpr int kSide = 410;  // the Modulation sidebar, added on the right when open
   static constexpr int kTop = 28;  // breathing room above the header (standalone: window buttons live there)
   explicit GrimoireView(GrimoireProcessor&);
   ~GrimoireView() override;
   void paint(juce::Graphics&) override;
   void resized() override;
+  int viewWidth() const { return kWidth + (sideOpen ? kSide : 0); }
+  void setModPanelOpen(bool open);
+  bool isModPanelOpen() const { return sideOpen; }
+  void showModSlot(int s);  // (test app) pick a modulator tab
 
   void select(int moduleId);
   void moveModule(int moduleId, int newPosition);
-  // UI size menu: called with a percentage (0 = Auto).
+  // Window size (Settings menu): called with a percentage (0 = Auto).
   std::function<void(int)> onSizeChoice;
+  std::function<void()> onWidthChange;  // the sidebar opened or closed
   void showSize(int chosenPercent, int actualPercent);  // chosen 0 = Auto
 
   // Drop an audio file anywhere on the window to load it as the sample.
@@ -139,8 +153,14 @@ class GrimoireView : public juce::Component,
 
  private:
   void setupStandaloneWindow();
+  void showSettingsMenu();
+  void updateModRings();
   bool standalone = false, windowDone = false;
-  juce::TextButton winMenuBtn { "Settings" }, winMinBtn { "-" }, winCloseBtn { juce::CharPointer_UTF8("\xc3\x97") };
+  juce::TextButton settingsBtn { "Settings" }, winMinBtn { "-" }, winCloseBtn { juce::CharPointer_UTF8("\xc3\x97") };
+  juce::TextButton modBtn { "Modulation" };
+  std::unique_ptr<ModPanel> modPanel;
+  bool sideOpen = false;
+  int chosenSize = 0, actualSize = 100;  // for the Settings menu ticks
   juce::ComponentDragger windowDragger;
   bool draggingWindow = false;
   void timerCallback() override;
@@ -157,7 +177,6 @@ class GrimoireView : public juce::Component,
   juce::Slider inGain, outGain;
   juce::Label inLabel, outLabel, info;
   juce::TextButton resetOrder { "Default order" };
-  juce::ComboBox sizeBox;
   juce::ComboBox sourceBox;
   SamplerCard sampleButton;
   juce::TextButton undoBtn { "Undo" }, redoBtn { "Redo" };
@@ -181,14 +200,17 @@ class GrimoireEditor : public juce::AudioProcessorEditor {
  public:
   explicit GrimoireEditor(GrimoireProcessor&);
   void resized() override;
+  void paint(juce::Graphics& g) override { g.fillAll(theme::bg); }
   GrimoireView& getView() { return view; }
   void applySizeChoice(int percent);  // 0 = Auto (fit the screen)
+  void viewWidthChanged();            // the sidebar opened / closed: same scale, new width
   int currentPercent() const;
   static int autoPercent();
   void parentHierarchyChanged() override { useSoftwareRenderer(); }
   void visibilityChanged() override { useSoftwareRenderer(); }
- private:
   void useSoftwareRenderer();
+ private:
+  void setLimits();
   GrimoireProcessor& proc;
   GrimoireView view;
   bool ready = false, choosing = false;

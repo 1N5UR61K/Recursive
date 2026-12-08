@@ -1,6 +1,12 @@
 #include "PluginEditor.h"
 #include "SamplerPage.h"
+#include "ModPanel.h"
 #include "Theme.h"
+#if JucePlugin_Build_Standalone
+#include <juce_audio_devices/juce_audio_devices.h>
+#include <juce_audio_utils/juce_audio_utils.h>
+#include <juce_audio_plugin_client/Standalone/juce_StandaloneFilterWindow.h>
+#endif
 
 using mmfx::Chain;
 
@@ -94,6 +100,23 @@ void GrimoireLook::drawRotarySlider(juce::Graphics& g, int x, int y, int w, int 
   juce::Point<float> tip = centre.getPointOnCircumference(radius * 0.52f, angle);
   g.setColour(kText);
   g.drawLine({ centre.getPointOnCircumference(radius * 0.12f, angle), tip }, 2.0f);
+
+  // Modulation: a thin ring from the knob's own setting to where the modulators
+  // push it right now, plus a dot at the live value.
+  const auto& mv = s.getProperties()["modPos"];
+  if (!mv.isVoid()) {
+    const float mp = juce::jlimit(0.0f, 1.0f, float(double(mv)));
+    const auto mc = s.getProperties()["modCol"].isVoid() ? theme::phosphor
+                                                         : juce::Colour(juce::uint32(int(s.getProperties()["modCol"])));
+    const float ma = start + mp * (end - start);
+    const float rr = radius + 3.5f;
+    juce::Path ring;
+    ring.addCentredArc(centre.x, centre.y, rr, rr, 0.0f, std::min(angle, ma), std::max(angle, ma), true);
+    g.setColour(mc.withAlpha(0.85f));
+    g.strokePath(ring, juce::PathStrokeType(2.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+    g.setColour(mc.brighter(0.4f));
+    g.fillEllipse(juce::Rectangle<float>(4.0f, 4.0f).withCentre(centre.getPointOnCircumference(rr, ma)));
+  }
 }
 
 void GrimoireLook::drawToggleButton(juce::Graphics& g, juce::ToggleButton& b, bool hi, bool) {
@@ -172,7 +195,14 @@ void GrimoireLook::drawLinearSlider(juce::Graphics& g, int x, int y, int w, int 
   g.fillRoundedRectangle(r, 3.0f);
   const auto col = s.findColour(juce::Slider::trackColourId);
   g.setColour(col.withAlpha(0.35f));
-  g.fillRoundedRectangle(r.withWidth(std::max(2.0f, pos - float(x))), 3.0f);
+  if (s.getMinimum() < 0.0 && s.getMaximum() > 0.0) {  // bipolar (mod amounts): fill from the centre
+    const float c = r.getCentreX();
+    g.fillRect(juce::Rectangle<float>(std::min(c, pos), r.getY() + 1.0f, std::max(1.0f, std::abs(pos - c)), r.getHeight() - 2.0f));
+    g.setColour(theme::line);
+    g.fillRect(juce::Rectangle<float>(c - 0.5f, r.getY() + 2.0f, 1.0f, r.getHeight() - 4.0f));
+  } else {
+    g.fillRoundedRectangle(r.withWidth(std::max(2.0f, pos - float(x))), 3.0f);
+  }
   g.setColour(col);
   g.fillRect(juce::Rectangle<float>(std::max(r.getX(), pos - 1.5f), r.getY() + 2.0f, 1.5f, r.getHeight() - 4.0f));
   g.setColour(theme::brassDark);
@@ -320,6 +350,7 @@ ModulePage::ModulePage(GrimoireProcessor& p, int id) : proc(p), moduleId(id), bl
       c->slider->setTextBoxStyle(juce::Slider::TextBoxBelow, false, 80, 16);
       c->slider->setColour(juce::Slider::rotarySliderFillColourId, col);
       c->slider->setColour(juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
+      c->slider->setComponentID(item.id);  // lets the modulation ring find it
       addAndMakeVisible(*c->slider);
       c->aS = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(p.apvts, item.id, *c->slider);
       if (auto* prm = p.apvts.getParameter(item.id))
@@ -404,6 +435,28 @@ ModulePage::ModulePage(GrimoireProcessor& p, int id) : proc(p), moduleId(id), bl
     addAndMakeVisible(tempoInfo);
   }
 
+  if (id == mmfx::MODULE_WARPS) {
+    for (auto* b : { &wtLoad, &wtFromSample }) { b->setColour(juce::TextButton::buttonColourId, kPanel2); addChildComponent(*b); }
+    wtName.setFont(juce::FontOptions(12.5f));
+    wtName.setColour(juce::Label::textColourId, kDim);
+    addChildComponent(wtName);
+    wtLoad.setTooltip("Load a wavetable (a WAV file of single-cycle waves, e.g. 2048 samples each; any other sound is cut into 64 waves).");
+    wtFromSample.setTooltip("Make a wavetable from the sampler's sample (its loop region, cut into 64 waves). Also saved to Documents\\Recursive\\Wavetables.");
+    wtLoad.onClick = [this] {
+      chooser = std::make_unique<juce::FileChooser>("Load a wavetable", juce::File(), "*.wav;*.aif;*.aiff;*.flac");
+      chooser->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+                           [this](const juce::FileChooser& fc) {
+                             const auto f = fc.getResult();
+                             if (!f.existsAsFile()) return;
+                             juce::String err;
+                             if (!proc.loadWavetable(f, err)) wtName.setText(err, juce::dontSendNotification);
+                           });
+    };
+    wtFromSample.onClick = [this] {
+      juce::String err;
+      if (!proc.wavetableFromSample(err)) wtName.setText(err, juce::dontSendNotification);
+    };
+  }
   if (id == mmfx::MODULE_RINGS) detector = &chain.rings.detector;
   if (id == mmfx::MODULE_WARPS) detector = &chain.warps.detector;
   if (detector) lastHits = detector->hits.load();
@@ -436,6 +489,28 @@ void ModulePage::timerCallback() {
     const int mode = val("wrp_mode"), notes = val("wrp_notes"), carrier = val("wrp_carrier");
     hitActive = mode != 0;
     dim([&](const juce::String& id) { return params::metamorphActive(id, mode, notes, carrier); });
+    if (carrier != shownCarrier) {
+      shownCarrier = carrier;
+      const bool wt = carrier == 5;
+      for (auto& c : controls) {  // Pulse Width and WT Position share one place
+        if (c->id == "wrp_pw") { c->slider->setVisible(!wt); c->label->setVisible(!wt); }
+        if (c->id == "wrp_wtpos") { c->slider->setVisible(wt); c->label->setVisible(wt); }
+      }
+      wtLoad.setVisible(wt);
+      wtFromSample.setVisible(wt);
+      wtName.setVisible(wt);
+    }
+    if (carrier == 5) {
+      const auto n = proc.wavetableName();
+      const auto t = n.isEmpty() ? juce::String("no wavetable yet (plays a saw)") : "wavetable: " + n;
+      if (!wtName.getText().startsWith("wavetable") && !wtName.getText().startsWith("no wavetable") && wtName.getText().isNotEmpty()
+          && n == lastWtName) {
+        // keep showing the last error until something changes
+      } else if (wtName.getText() != t) {
+        wtName.setText(t, juce::dontSendNotification);
+      }
+      lastWtName = n;
+    }
   }
   if (detector != nullptr) {
     const int h = detector->hits.load();
@@ -552,19 +627,37 @@ void ModulePage::resized() {
     c->toggle->setBounds(bottom.removeFromLeft(140));
     bottom.removeFromLeft(10);
   }
+  if (moduleId == mmfx::MODULE_WARPS) {
+    bottom.removeFromLeft(10);
+    wtLoad.setBounds(bottom.removeFromLeft(150));
+    bottom.removeFromLeft(8);
+    wtFromSample.setBounds(bottom.removeFromLeft(110));
+    bottom.removeFromLeft(10);
+    wtName.setBounds(bottom);
+  }
   area.removeFromBottom(8);
 
-  // Knob grid.
+  // Knob grid (WT Position sits in Pulse Width's place).
+  auto shared = [this](const Control& c) { return moduleId == mmfx::MODULE_WARPS && c.id == "wrp_wtpos"; };
   int nKnobs = 0;
-  for (auto& c : controls) if (c->kind == params::Ctl::Knob) ++nKnobs;
+  for (auto& c : controls) if (c->kind == params::Ctl::Knob && !shared(*c)) ++nKnobs;
   if (nKnobs == 0) return;
   const int perRow = std::min(nKnobs, nKnobs > 12 ? 9 : 6);
   const int rows = (nKnobs + perRow - 1) / perRow;
   const int cw = area.getWidth() / perRow;
   const int ch = std::min(area.getHeight() / rows, 130);
   int i = 0;
+  juce::Rectangle<int> pwLabel, pwSlider;
   for (auto& c : controls) {
     if (c->kind != params::Ctl::Knob) continue;
+    if (shared(*c)) { c->label->setBounds(pwLabel); c->slider->setBounds(pwSlider); continue; }
+    if (c->id == "wrp_pw") {
+      int rr = i / perRow, cc = i % perRow;
+      juce::Rectangle<int> cell(area.getX() + cc * cw, area.getY() + rr * ch, cw, ch);
+      cell = cell.reduced(6, 2);
+      pwLabel = cell.removeFromTop(18);
+      pwSlider = cell;
+    }
     int rr = i / perRow, cc = i % perRow;
     juce::Rectangle<int> cell(area.getX() + cc * cw, area.getY() + rr * ch, cw, ch);
     cell = cell.reduced(6, 2);
@@ -602,6 +695,8 @@ GrimoireView::GrimoireView(GrimoireProcessor& p) : proc(p) {
   aOut = setupGain(outGain, outLabel, "out_gain", "OUT");
   inGain.setDoubleClickReturnValue(true, 0.0);
   outGain.setDoubleClickReturnValue(true, 0.0);
+  inGain.setComponentID("in_gain");
+  outGain.setComponentID("out_gain");
   inGain.setTooltip(params::tooltip("in_gain"));
   outGain.setTooltip(params::tooltip("out_gain"));
   resetOrder.setTooltip("Put the modules back in the default order: Erosion > Magma > Morphic > Plangent > Sediment.");
@@ -614,41 +709,37 @@ GrimoireView::GrimoireView(GrimoireProcessor& p) : proc(p) {
   resetOrder.onClick = [this] { proc.changeOrder(Chain::defaultOrder()); layoutCards(); };
   addAndMakeVisible(resetOrder);
 
-  sizeBox.addItem("Size: Auto", 1);
-  for (int pct : { 75, 100, 125, 150, 175, 200 }) sizeBox.addItem("Size: " + juce::String(pct) + "%", pct);
-  sizeBox.setTooltip("Window size (Auto fits your screen). Saved with the project.");
-  sizeBox.onChange = [this] {
-    const int id = sizeBox.getSelectedId();
-    if (id != 0 && onSizeChoice) onSizeChoice(id == 1 ? 0 : id);
-  };
-  addAndMakeVisible(sizeBox);
+  // Settings (footer, far right): window size, start-up state, standalone audio settings.
+  settingsBtn.setTooltip(p.wrapperType == juce::AudioProcessor::wrapperType_Standalone
+                             ? "Settings: window size, load the last state at start-up, audio / MIDI settings, save or load the state, reset."
+                             : "Settings: window size.");
+  settingsBtn.setTriggeredOnMouseDown(true);
+  settingsBtn.onClick = [this] { showSettingsMenu(); };
+  addAndMakeVisible(settingsBtn);
 
-  // Undo / redo.
+  // Undo / redo, Modulation.
   undoBtn.onClick = [this] { proc.undo(); afterUndo(); };
   redoBtn.onClick = [this] { proc.redo(); afterUndo(); };
   addAndMakeVisible(undoBtn);
   addAndMakeVisible(redoBtn);
+  modBtn.setClickingTogglesState(false);
+  modBtn.setTooltip("Modulation: opens a sidebar with 4 modulators (LFO, envelope follower, random, AD, drawn shape, "
+                    "step sequencer, macro) and the mod matrix that sends them to any knob.");
+  modBtn.onClick = [this] { setModPanelOpen(!sideOpen); };
+  addAndMakeVisible(modBtn);
   setWantsKeyboardFocus(true);
 
   // Standalone: our own window buttons in the top strip (the system title bar is removed).
   standalone = p.wrapperType == juce::AudioProcessor::wrapperType_Standalone;
   if (standalone) {
-    for (auto* b : { &winMenuBtn, &winMinBtn, &winCloseBtn }) {
+    for (auto* b : { &winMinBtn, &winCloseBtn }) {
       b->setColour(juce::TextButton::buttonColourId, juce::Colours::transparentBlack);
       b->setColour(juce::TextButton::textColourOffId, kDim);
       b->setWantsKeyboardFocus(false);
       addAndMakeVisible(*b);
     }
-    winMenuBtn.setTooltip("Audio / MIDI settings, save or load the state, reset.");
     winMinBtn.setTooltip("Minimise the window.");
     winCloseBtn.setTooltip("Close Recursive.");
-    winMenuBtn.setTriggeredOnMouseDown(true);
-    winMenuBtn.onClick = [this] {
-      // JUCE's own Options menu (audio settings, save/load, reset): click its hidden button.
-      if (auto* w = findParentComponentOfClass<juce::DocumentWindow>())
-        for (auto* c : w->getChildren())
-          if (auto* tb = dynamic_cast<juce::TextButton*>(c); tb != nullptr && tb->getButtonText() == "Options") tb->triggerClick();
-    };
     winMinBtn.onClick = [this] {
       if (auto* w = findParentComponentOfClass<juce::DocumentWindow>()) w->setMinimised(true);
     };
@@ -668,9 +759,103 @@ GrimoireView::GrimoireView(GrimoireProcessor& p) : proc(p) {
   addAndMakeVisible(sampleButton);
   updateSampleButton();
 
-  setSize(kWidth, kHeight);
+  sideOpen = p.modPanelOpen();
+  if (sideOpen) {
+    modPanel = std::make_unique<ModPanel>(p);
+    addAndMakeVisible(*modPanel);
+  }
+  modBtn.setToggleState(sideOpen, juce::dontSendNotification);
+  setSize(viewWidth(), kHeight);
   select(selected);
   startTimerHz(30);
+}
+
+void GrimoireView::setModPanelOpen(bool open) {
+  if (open == sideOpen) return;
+  sideOpen = open;
+  proc.setModPanelOpen(open);
+  modBtn.setToggleState(open, juce::dontSendNotification);
+  if (open) {
+    modPanel = std::make_unique<ModPanel>(proc);
+    addAndMakeVisible(*modPanel);
+  } else {
+    modPanel.reset();
+  }
+  setSize(viewWidth(), kHeight);
+  if (onWidthChange) onWidthChange();
+  repaint();
+}
+
+void GrimoireView::showModSlot(int s) {
+  if (modPanel) modPanel->selectSlot(s);
+}
+
+void GrimoireView::showSettingsMenu() {
+  juce::PopupMenu m, size;
+  size.addItem("Auto (fits the screen)", true, chosenSize <= 0, [this] { if (onSizeChoice) onSizeChoice(0); });
+  for (int pct : { 75, 100, 125, 150, 175, 200 })
+    size.addItem(juce::String(pct) + "%", true, chosenSize == pct, [this, pct] { if (onSizeChoice) onSizeChoice(pct); });
+  m.addSectionHeader("Window size (now " + juce::String(actualSize) + "%)");
+  m.addSubMenu("Window size", size);
+#if JucePlugin_Build_Standalone
+  if (standalone) {
+    m.addSeparator();
+    m.addItem("Load last state on start", true, GrimoireProcessor::loadLastStateOnStart(),
+              [] { GrimoireProcessor::setLoadLastStateOnStart(!GrimoireProcessor::loadLastStateOnStart()); });
+    m.addSeparator();
+    if (auto* holder = juce::StandalonePluginHolder::getInstance()) {
+      m.addItem("Audio / MIDI settings...", [holder] { holder->showAudioSettingsDialog(); });
+      m.addItem("Save current state...", [holder] { holder->askUserToSaveState(); });
+      m.addItem("Load a saved state...", [holder] { holder->askUserToLoadState(); });
+    }
+    m.addItem("Reset to default state", [this] {
+      juce::Component::SafePointer<juce::DocumentWindow> w(findParentComponentOfClass<juce::DocumentWindow>());
+      juce::MessageManager::callAsync([w] {
+        if (auto* sw = dynamic_cast<juce::StandaloneFilterWindow*>(w.getComponent())) sw->resetToDefaultState();
+      });
+    });
+  }
+#endif
+  m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&settingsBtn));
+}
+
+// Modulation rings: knobs whose parameter is a matrix target show where the
+// modulators push them right now.
+void GrimoireView::updateModRings() {
+  std::map<juce::String, std::pair<float, juce::uint32>> live;
+  const auto& dests = params::modDestinations();
+  for (int r = 0; r < GrimoireProcessor::kRows; ++r) {
+    const float v = proc.rowShown[size_t(r)].load(std::memory_order_relaxed);
+    if (v < 0.0f) continue;
+    const int d = juce::roundToInt(proc.apvts.getRawParameterValue(params::rowId(r, "dst"))->load()) - 1;
+    const int s = juce::roundToInt(proc.apvts.getRawParameterValue(params::rowId(r, "src"))->load()) - 1;
+    if (d < 0 || d >= int(dests.size()) || s < 0) continue;
+    live[dests[size_t(d)]] = { v, ModPanel::slotColour(s).getARGB() };
+  }
+  std::function<void(juce::Component*)> walk = [&](juce::Component* c) {
+    if (c == nullptr) return;
+    if (auto* sl = dynamic_cast<juce::Slider*>(c); sl != nullptr && sl->getComponentID().isNotEmpty()) {
+      auto& props = sl->getProperties();
+      auto it = live.find(sl->getComponentID());
+      if (it != live.end()) {
+        const float old = props["modPos"].isVoid() ? -2.0f : float(double(props["modPos"]));
+        if (std::abs(old - it->second.first) > 0.002f) {
+          props.set("modPos", it->second.first);
+          props.set("modCol", int(it->second.second));
+          sl->repaint();
+        }
+      } else if (props.contains("modPos")) {
+        props.remove("modPos");
+        sl->repaint();
+      }
+      return;
+    }
+    for (auto* ch : c->getChildren()) walk(ch);
+  };
+  walk(page.get());
+  walk(modPanel.get());
+  walk(&inGain);
+  walk(&outGain);
 }
 
 GrimoireView::~GrimoireView() { setLookAndFeel(nullptr); }
@@ -695,6 +880,15 @@ void GrimoireView::setupStandaloneWindow() {
   if (w == nullptr) return;
   windowDone = true;
   w->setTitleBarHeight(0);  // our own header replaces it
+  // The window's 1-pixel frame is painted in its background colour: make it ours
+  // (it showed as thin light lines on the left / right edges).
+  w->setBackgroundColour(theme::bg);
+  // Windows draws its own 1-pixel frame on the left / right edges of a window with a
+  // system drop shadow (JUCE extends that frame into the window). Those were the
+  // thin light lines: no system shadow, no lines. (This re-creates the native window,
+  // so make sure it still paints with the software renderer.)
+  w->setDropShadowEnabled(false);
+  if (auto* ed = findParentComponentOfClass<GrimoireEditor>()) ed->useSoftwareRenderer();
   for (auto* c : w->getChildren())
     if (auto* tb = dynamic_cast<juce::TextButton*>(c); tb != nullptr && tb->getButtonText() == "Options") tb->setVisible(false);
 }
@@ -737,22 +931,17 @@ void GrimoireView::paint(juce::Graphics& g) {
   // Faint brass geometry behind the header.
   {
     juce::Path geo;
-    const juce::Point<float> c(float(getWidth()) * 0.5f, -40.0f);
+    const juce::Point<float> c(float(kWidth) * 0.5f, -40.0f);
     for (int i = 1; i <= 4; ++i) geo.addEllipse(c.x - 90.0f * i, c.y - 90.0f * i, 180.0f * i, 180.0f * i);
     g.setColour(theme::brass.withAlpha(0.035f));
     g.strokePath(geo, juce::PathStrokeType(1.0f));
   }
 
-  // Title: logo mark + letter-spaced name.
-  theme::logoMark(g, { 44.0f, 27.0f + kTop }, 36.0f, theme::phosphor, 1.6f);
+  // Title: logo mark + letter-spaced name, up in the top-left corner.
+  theme::logoMark(g, { 34.0f, 30.0f }, 36.0f, theme::phosphor, 1.6f);
   g.setColour(kText);
   g.setFont(juce::FontOptions(26.0f, juce::Font::plain).withKerningFactor(0.32f));
-  g.drawText("RECURSIVE", 70, 12 + kTop, 320, 30, juce::Justification::left);
-  // A faint brass rule under the top strip (standalone: where the window buttons sit).
-  if (standalone) {
-    g.setColour(theme::brassDark.withAlpha(0.35f));
-    g.drawHorizontalLine(kTop - 2, 24.0f, float(getWidth() - 24));
-  }
+  g.drawText("RECURSIVE", 60, 15, 320, 30, juce::Justification::left);
 
   // Tooltip of the last hovered control (instead of pop-ups next to the mouse).
   g.setColour(tipText.isEmpty() ? kDim.withAlpha(0.6f) : kText.withAlpha(0.85f));
@@ -776,7 +965,13 @@ void GrimoireView::paint(juce::Graphics& g) {
 
   // Footer rule.
   g.setColour(theme::brassDark.withAlpha(0.5f));
-  g.drawHorizontalLine(getHeight() - 56, 24.0f, float(getWidth() - 24));
+  g.drawHorizontalLine(getHeight() - 56, 24.0f, float(kWidth - 24));
+
+  // The sidebar's edge.
+  if (sideOpen) {
+    g.setColour(theme::brassDark.withAlpha(0.5f));
+    g.drawVerticalLine(kWidth, 24.0f, float(getHeight() - 24));
+  }
 
   if (dropHover) {
     g.setColour(theme::phosphor.withAlpha(0.8f));
@@ -848,26 +1043,26 @@ void GrimoireView::textDropped(const juce::String& text, int, int) {
 }
 
 void GrimoireView::resized() {
-  auto r = getLocalBounds();
-  // Top strip (standalone): Settings ... minimise, close.
+  auto r = getLocalBounds().withWidth(kWidth);
+  if (modPanel) modPanel->setBounds(kWidth, 0, kSide, getHeight());
+  // Top strip (standalone): minimise, close (top-right corner of the whole window).
   if (standalone) {
-    winCloseBtn.setBounds(getWidth() - 24 - 30, 2, 30, 22);
+    winCloseBtn.setBounds(getWidth() - 12 - 30, 2, 30, 22);
     winMinBtn.setBounds(winCloseBtn.getX() - 32, 2, 30, 22);
-    winMenuBtn.setBounds(20, 2, 80, 22);
   }
-  // Header: logo | SAMPLER card (centred) | Undo Redo | Default order.
+  // Header: logo (corner) | SAMPLER card (centred) | Undo Redo Modulation.
   const int hy = kTop;
-  resetOrder.setBounds(getWidth() - 24 - 120, hy + 14, 120, 26);
-  redoBtn.setBounds(resetOrder.getX() - 12 - 54, hy + 14, 54, 26);
+  modBtn.setBounds(kWidth - 24 - 112, hy + 14, 112, 26);
+  redoBtn.setBounds(modBtn.getX() - 12 - 54, hy + 14, 54, 26);
   undoBtn.setBounds(redoBtn.getX() - 4 - 54, hy + 14, 54, 26);
   r.removeFromTop(52 + kTop);
   stripArea = r.removeFromTop(118).reduced(48, 4);
   {
-    // Centred in the window, clear of the RECURSIVE title on the left and Undo on the right.
+    // Centred in the main area, clear of the RECURSIVE title on the left and Undo on the right.
     const juce::Font titleFont(juce::FontOptions(26.0f, juce::Font::plain).withKerningFactor(0.32f));
-    const int titleRight = 70 + juce::roundToInt(juce::GlyphArrangement::getStringWidth(titleFont, "RECURSIVE"));
-    const int margin = juce::jmax(titleRight + 24, getWidth() - undoBtn.getX() + 24);
-    sampleButton.setBounds(margin, hy + 6, getWidth() - 2 * margin, 42);
+    const int titleRight = 60 + juce::roundToInt(juce::GlyphArrangement::getStringWidth(titleFont, "RECURSIVE"));
+    const int margin = juce::jmax(titleRight + 24, kWidth - undoBtn.getX() + 24);
+    sampleButton.setBounds(margin, hy + 6, kWidth - 2 * margin, 42);
   }
   r.removeFromTop(10);
   auto footer = r.removeFromBottom(56).reduced(24, 6);
@@ -884,7 +1079,9 @@ void GrimoireView::resized() {
   footer.removeFromLeft(14);
   sourceBox.setBounds(row(160).withSizeKeepingCentre(160, 26));
   footer.removeFromLeft(18);
-  sizeBox.setBounds(footer.removeFromRight(132).withSizeKeepingCentre(132, 26));
+  settingsBtn.setBounds(footer.removeFromRight(84).withSizeKeepingCentre(84, 26));
+  footer.removeFromRight(6);
+  resetOrder.setBounds(footer.removeFromRight(96).withSizeKeepingCentre(96, 22));
   footer.removeFromRight(6);
   info.setBounds(footer.removeFromRight(104));
   footer.removeFromRight(10);
@@ -933,13 +1130,8 @@ void GrimoireView::moveModule(int moduleId, int newPosition) {
 }
 
 void GrimoireView::showSize(int chosenPercent, int actualPercent) {
-  if (chosenPercent <= 0) {
-    sizeBox.setText("Size: Auto (" + juce::String(actualPercent) + "%)", juce::dontSendNotification);
-    return;
-  }
-  for (int i = 0; i < sizeBox.getNumItems(); ++i)
-    if (sizeBox.getItemId(i) == chosenPercent) { sizeBox.setSelectedId(chosenPercent, juce::dontSendNotification); return; }
-  sizeBox.setText("Size: " + juce::String(chosenPercent) + "%", juce::dontSendNotification);
+  chosenSize = chosenPercent;
+  actualSize = actualPercent;
 }
 
 void GrimoireView::timerCallback() {
@@ -962,6 +1154,7 @@ void GrimoireView::timerCallback() {
   if (sampleButton.dropHover != dropHover) { sampleButton.dropHover = dropHover; sampleButton.repaint(); }
   updateUndoButtons();
   updateTip();
+  updateModRings();
   setupStandaloneWindow();
 }
 // ---- Resizable window ------------------------------------------------------
@@ -986,26 +1179,40 @@ int GrimoireEditor::autoPercent() {
 GrimoireEditor::GrimoireEditor(GrimoireProcessor& p) : AudioProcessorEditor(p), proc(p), view(p) {
   addAndMakeVisible(view);
   view.onSizeChoice = [this](int pct) { applySizeChoice(pct); };
+  view.onWidthChange = [this] { viewWidthChanged(); };
 
-  // Pick the size BEFORE setting limits: setResizeLimits() immediately clamps the
+  // Size: the project's choice, else the last one picked in Settings, else Auto.
+  // Pick it BEFORE setting limits: setResizeLimits() immediately clamps the
   // current (still empty) window, which used to shrink it to the minimum.
-  int pct = int(p.apvts.state.getProperty("uiScale", 0));
-  if (pct <= 0) pct = autoPercent();
-  pct = juce::jlimit(kMinPct, kMaxPct, pct);
-  setSize(GrimoireView::kWidth * pct / 100, GrimoireView::kHeight * pct / 100);
-
+  int chosen = int(p.apvts.state.getProperty("uiScale", 0));
+  if (chosen <= 0) chosen = GrimoireProcessor::appSettings().getIntValue("uiScale", 0);
+  const int pct = juce::jlimit(kMinPct, kMaxPct, chosen > 0 ? chosen : autoPercent());
+  const int vw = view.viewWidth();
+  setSize(vw * pct / 100, GrimoireView::kHeight * pct / 100);
   setResizable(true, true);
-  setResizeLimits(GrimoireView::kWidth * kMinPct / 100, GrimoireView::kHeight * kMinPct / 100,
-                  GrimoireView::kWidth * kMaxPct / 100, GrimoireView::kHeight * kMaxPct / 100);
-  if (auto* c = getConstrainer())
-    c->setFixedAspectRatio(double(GrimoireView::kWidth) / double(GrimoireView::kHeight));
-  setSize(GrimoireView::kWidth * pct / 100, GrimoireView::kHeight * pct / 100);
+  setLimits();
+  setSize(vw * pct / 100, GrimoireView::kHeight * pct / 100);
   ready = true;
-  view.showSize(int(p.apvts.state.getProperty("uiScale", 0)) > 0 ? currentPercent() : 0, currentPercent());
+  view.showSize(chosen > 0 ? currentPercent() : 0, currentPercent());
+}
+
+void GrimoireEditor::setLimits() {
+  const int vw = view.viewWidth();
+  setResizeLimits(vw * kMinPct / 100, GrimoireView::kHeight * kMinPct / 100,
+                  vw * kMaxPct / 100, GrimoireView::kHeight * kMaxPct / 100);
+  if (auto* c = getConstrainer()) c->setFixedAspectRatio(double(vw) / double(GrimoireView::kHeight));
 }
 
 int GrimoireEditor::currentPercent() const {
-  return juce::roundToInt(100.0 * getWidth() / GrimoireView::kWidth);
+  return juce::roundToInt(100.0 * getHeight() / GrimoireView::kHeight);
+}
+
+void GrimoireEditor::viewWidthChanged() {
+  const double s = double(getHeight()) / GrimoireView::kHeight;
+  choosing = true;
+  setLimits();
+  setSize(juce::roundToInt(view.viewWidth() * s), getHeight());
+  choosing = false;
 }
 
 void GrimoireEditor::applySizeChoice(int pct) {
@@ -1013,10 +1220,13 @@ void GrimoireEditor::applySizeChoice(int pct) {
   if (isAuto) pct = autoPercent();
   pct = juce::jlimit(kMinPct, kMaxPct, pct);
   choosing = true;
-  setSize(GrimoireView::kWidth * pct / 100, GrimoireView::kHeight * pct / 100);
+  setSize(view.viewWidth() * pct / 100, GrimoireView::kHeight * pct / 100);
   choosing = false;
   if (isAuto) proc.apvts.state.removeProperty("uiScale", nullptr);
   else proc.apvts.state.setProperty("uiScale", currentPercent(), nullptr);
+  // Also the default for new instances / the next start-up.
+  GrimoireProcessor::appSettings().setValue("uiScale", isAuto ? 0 : currentPercent());
+  GrimoireProcessor::appSettings().saveIfNeeded();
   view.showSize(isAuto ? 0 : currentPercent(), currentPercent());
 }
 
@@ -1033,7 +1243,9 @@ void GrimoireEditor::useSoftwareRenderer() {
 
 void GrimoireEditor::resized() {
   useSoftwareRenderer();
-  const float s = float(getWidth()) / float(GrimoireView::kWidth);
+  // Scale by height (the width changes when the sidebar opens). Any rounding sliver
+  // at the edges is filled by GrimoireEditor::paint (it used to show the host's white).
+  const float s = float(getHeight()) / float(GrimoireView::kHeight);
   view.setTransform(juce::AffineTransform::scale(s));
   // Remember sizes the user drags to (not the ones we set while opening).
   if (ready && !choosing && getWidth() > 0) {

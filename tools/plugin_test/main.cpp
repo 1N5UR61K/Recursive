@@ -1,4 +1,4 @@
-// Headless test of the plugin classes: processes audio + MIDI, checks state
+﻿// Headless test of the plugin classes: processes audio + MIDI, checks state
 // save/restore, and renders the editor to PNG files for a visual check.
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_gui_basics/juce_gui_basics.h>
@@ -120,7 +120,7 @@ int main() {
     // Loop speed: 1/2x moves through the loop half as fast as 1x, 2x twice as fast.
     {
       auto phaseAdvance = [&](int speedIndex) {
-        auto* lp = sp.apvts.getParameter("smp_speed");
+        auto* lp = sp.apvts.getParameter("smp_spd");
         lp->setValueNotifyingHost(lp->convertTo0to1(float(speedIndex)));
         sp.setFreePlaying(false); runBlocks(2, pk, st, bad);
         sp.setFreePlaying(true); runBlocks(1, pk, st, bad);
@@ -128,11 +128,11 @@ int main() {
         runBlocks(10, pk, st, bad);
         return sp.getPlayer().loopPhase.load() - a;
       };
-      const float f1 = phaseAdvance(3), fHalf = phaseAdvance(2), f2 = phaseAdvance(4);
+      const float f1 = phaseAdvance(9), fHalf = phaseAdvance(6), f2 = phaseAdvance(12);
       printf("loop speed: 1x %.4f, 1/2x %.4f (expect %.4f), 2x %.4f (expect %.4f)  %s\n", f1, fHalf, f1 * 0.5f, f2, f1 * 2.0f,
              (std::abs(fHalf - f1 * 0.5f) < 0.003f && std::abs(f2 - f1 * 2.0f) < 0.004f) ? "ok" : "FAILED");
-      auto* lp = sp.apvts.getParameter("smp_speed");
-      lp->setValueNotifyingHost(lp->convertTo0to1(3.0f));
+      auto* lp = sp.apvts.getParameter("smp_spd");
+      lp->setValueNotifyingHost(lp->convertTo0to1(9.0f));
     }
     printf("slices right after load: %d (expect 1 = not sliced)\n", sp.getSliceMap().count);
     // Slicing tools.
@@ -373,7 +373,8 @@ int main() {
       feed(800);  // > 11 s: the buffer must wrap and keep only the last 11 s
       proc.setResampling(false);  // stops on the next bar line
       int waited = 0;
-      while (!proc.pollResampleStop() && waited < 400) { feed(1); ++waited; }
+      // (The open Sampler page's timer may collect the finished take first: then the stop is no longer pending.)
+      while (proc.isResampleStopping() && !proc.pollResampleStop() && waited < 400) { feed(1); ++waited; }
       {
         const double barFrames = 4.0 * 60.0 / 140.0 * 44100.0;  // the fake DAW plays 4/4 at 140 BPM
         double cr0 = 0;
@@ -416,6 +417,53 @@ int main() {
       shot("ui_5_grid.png");
       printf("unsliced grid: %d cells, %d slices\n", spg->gridCells(), proc.getSliceMap().count);
     }
+  }
+  // Modulation sidebar: LFO on the filter cutoff, Shape and Step slots, window widens.
+  {
+    auto setP = [&](const juce::String& id, float plain) {
+      auto* prm = proc.apvts.getParameter(id);
+      prm->setValueNotifyingHost(prm->convertTo0to1(plain));
+    };
+    const auto& dests = params::modDestinations();
+    const int cut = int(std::find(dests.begin(), dests.end(), juce::String("flt_cutoff")) - dests.begin());
+    setP("mod1_type", 1.0f);  // LFO
+    setP("mod1_sync", 0.0f);  // Free
+    setP("mod1_rate", 2.0f);
+    setP("mod2_type", 5.0f);  // Shape
+    setP("mod3_type", 6.0f);  // Step
+    setP("mod4_type", 2.0f);  // Envelope follower
+    setP("mm1_src", 1.0f);
+    setP("mm1_dst", float(cut + 1));
+    setP("mm1_amt", 0.6f);
+    const int w0 = ed->getWidth();
+    se->setModPanelOpen(true);
+    se->select(1);
+    feed(120);
+    printf("modulation sidebar: window %d -> %d wide (expect %.0f)  %s\n", w0, ed->getWidth(),
+           w0 * double(GrimoireView::kWidth + GrimoireView::kSide) / GrimoireView::kWidth,
+           std::abs(ed->getWidth() - w0 * double(GrimoireView::kWidth + GrimoireView::kSide) / GrimoireView::kWidth) < 3 ? "ok" : "FAILED");
+    printf("mod row 1 live value: %.3f (expect 0..1, moving)\n", proc.rowShown[0].load());
+    auto snap = [&](const juce::String& name) {
+      auto img = ed->createComponentSnapshot(ed->getLocalBounds(), true, 1.0f);
+      juce::File f(juce::File::getCurrentWorkingDirectory().getChildFile(name));
+      f.deleteFile();
+      juce::FileOutputStream os(f);
+      juce::PNGImageFormat().writeImageToStream(img, os);
+    };
+    snap("ui_mod_1.png");
+    for (int s = 1; s < 4; ++s) {
+      se->showModSlot(s);
+      feed(40);
+      snap("ui_mod_" + juce::String(s + 1) + ".png");
+    }
+    // Morphic with the Square and Wavetable waves.
+    se->select(2);
+    setP("wrp_carrier", 5.0f);
+    { juce::String err; printf("wavetable from sample: %s %s\n", proc.wavetableFromSample(err) ? "ok" : "FAILED", err.toRawUTF8()); }
+    feed(60);
+    snap("ui_2_wavetable.png");
+    se->setModPanelOpen(false);
+    printf("sidebar closed: window %d wide (expect %d)\n", ed->getWidth(), w0);
   }
   printf("snapshots written\n");
   // Real desktop window: must be painted by the software renderer (Direct2D lost text).

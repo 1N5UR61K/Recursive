@@ -109,7 +109,9 @@ juce::AudioProcessorValueTreeState::ParameterLayout params::createLayout() {
   }
 
   // Morphic (cross-modulation, Warps DSP)
-  choice("wrp_carrier", "Morphic Carrier", { "Sine", "Triangle", "Saw", "Sidechain" }, 0);
+  choice("wrp_carrier", "Morphic Carrier", { "Sine", "Triangle", "Saw", "Sidechain", "Square", "Wavetable" }, 0);
+  pct("wrp_pw", "Morphic Pulse Width", 0.5f, 0.05f, 0.95f);
+  pct("wrp_wtpos", "Morphic Wavetable Position", 0.0f);
   pct("wrp_algo", "Morphic Algorithm", 0.3f);
   pct("wrp_timbre", "Morphic Timbre", 0.5f);
   note("wrp_pitch", "Morphic Pitch", 24.0f, 96.0f, 48.0f);
@@ -190,7 +192,8 @@ juce::AudioProcessorValueTreeState::ParameterLayout params::createLayout() {
   toggle("smp_norm", "Sampler Normalize Slices", false);
   choice("smp_sync", "Sampler Sync", { "DAW", "Free", "Own" }, 0);
   num("smp_bpm", "Sampler Free BPM", 40.0f, 240.0f, 120.0f, 0.1f, " bpm");
-  choice("smp_speed", "Sampler Loop Speed", { "1/8x", "1/4x", "1/2x", "1x", "2x", "4x", "8x" }, 3);
+  choice("smp_speed", "Sampler Loop Speed (old)", { "1/8x", "1/4x", "1/2x", "1x", "2x", "4x", "8x" }, 3);  // old sessions
+  choice("smp_spd", "Sampler Loop Speed", params::loopSpeedNames(), 9);
   p.push_back(std::make_unique<APF>(juce::ParameterID { "smp_lstart", 1 }, "Sampler Loop Start",
       Range(0.0f, 1.0f, 0.00001f), 0.0f, attr([](float v) { return percent(v); })));
   p.push_back(std::make_unique<APF>(juce::ParameterID { "smp_lend", 1 }, "Sampler Loop End",
@@ -211,6 +214,83 @@ juce::AudioProcessorValueTreeState::ParameterLayout params::createLayout() {
   choice("rs_len", "Resample Length", { "11 s", "30 s", "1 min", "2 min", "5 min", "11 min" }, 2);
   choice("rs_src", "Resample Source", { "Output", "Input" }, 0);
 
+  // Modulators (4 slots).
+  {
+    juce::StringArray types, waves, models, notes;
+    for (int i = 0; i < mmfx::Modulator::TYPE_COUNT; ++i) types.add(mmfx::Modulator::typeName(i));
+    for (int i = 0; i < mmfx::Modulator::WAVE_COUNT; ++i) waves.add(mmfx::Modulator::waveName(i));
+    for (int i = 0; i < mmfx::Modulator::kModels; ++i) models.add(mmfx::Modulator::modelName(i));
+    for (int i = 0; i < mmfx::Modulator::kNotes; ++i) notes.add(mmfx::Modulator::noteName(i));
+    for (int m = 0; m < 4; ++m) {
+      const juce::String pre = "mod" + juce::String(m + 1) + "_", nm = "Mod " + juce::String(m + 1) + " ";
+      auto id = [&](const char* s) { return pre + s; };
+      auto nmf = [&](const char* s) { return nm + s; };
+      p.push_back(std::make_unique<APC>(juce::ParameterID { id("type"), 1 }, nmf("Type"), types, 0));
+      p.push_back(std::make_unique<APC>(juce::ParameterID { id("sync"), 1 }, nmf("Sync"), juce::StringArray { "Free", "Sync" }, 1));
+      {
+        Range r(0.01f, 40.0f, 0.001f);
+        r.setSkewForCentre(1.0f);
+        p.push_back(std::make_unique<APF>(juce::ParameterID { id("rate"), 1 }, nmf("Rate"), r, 1.0f,
+            attr([](float v) { return v < 1.0f ? juce::String(v, 2) + " Hz" : juce::String(v, 1) + " Hz"; })));
+      }
+      p.push_back(std::make_unique<APC>(juce::ParameterID { id("note"), 1 }, nmf("Note"), notes, 6));
+      p.push_back(std::make_unique<APC>(juce::ParameterID { id("wave"), 1 }, nmf("Waveform"), waves, 0));
+      p.push_back(std::make_unique<APF>(juce::ParameterID { id("shape"), 1 }, nmf("Shape"), Range(0.0f, 1.0f, 0.0001f), 0.5f,
+                                        attr([](float v) { return percent(v); })));
+      p.push_back(std::make_unique<APF>(juce::ParameterID { id("phase"), 1 }, nmf("Phase"), Range(0.0f, 1.0f, 0.0001f), 0.0f,
+                                        attr([](float v) { return juce::String(juce::roundToInt(v * 360.0f)) + juce::String(juce::CharPointer_UTF8("\xc2\xb0")); })));
+      p.push_back(std::make_unique<APB>(juce::ParameterID { id("rndph"), 1 }, nmf("Random Phase"), false));
+      {
+        Range a(0.1f, 1000.0f, 0.01f); a.setSkewForCentre(30.0f);
+        p.push_back(std::make_unique<APF>(juce::ParameterID { id("atk"), 1 }, nmf("Attack"), a, 10.0f,
+            attr([](float v) { return v < 10.0f ? juce::String(v, 1) + " ms" : juce::String(juce::roundToInt(v)) + " ms"; })));
+        Range rl(1.0f, 5000.0f, 0.1f); rl.setSkewForCentre(300.0f);
+        p.push_back(std::make_unique<APF>(juce::ParameterID { id("rel"), 1 }, nmf("Release"), rl, 200.0f,
+            attr([](float v) { return juce::String(juce::roundToInt(v)) + " ms"; })));
+      }
+      p.push_back(std::make_unique<APF>(juce::ParameterID { id("thresh"), 1 }, nmf("Threshold"), Range(-60.0f, 0.0f, 0.01f), -50.0f,
+                                        attr([](float v) { return db(v); })));
+      p.push_back(std::make_unique<APF>(juce::ParameterID { id("gain"), 1 }, nmf("Gain"), Range(-24.0f, 24.0f, 0.01f), 0.0f,
+                                        attr([](float v) { return db(v); })));
+      p.push_back(std::make_unique<APC>(juce::ParameterID { id("model"), 1 }, nmf("Model"), models, 0));
+      p.push_back(std::make_unique<APF>(juce::ParameterID { id("speed"), 1 }, nmf("Speed"), Range(0.0f, 1.0f, 0.0001f), 0.5f,
+                                        attr([](float v) { return percent(v); })));
+      p.push_back(std::make_unique<APF>(juce::ParameterID { id("curve"), 1 }, nmf("Curve"), Range(-1.0f, 1.0f, 0.0001f), 0.0f,
+                                        attr([](float v) { return percent(v); })));
+      p.push_back(std::make_unique<APF>(juce::ParameterID { id("skew"), 1 }, nmf("Skew"), Range(-1.0f, 1.0f, 0.0001f), 0.0f,
+                                        attr([](float v) { return percent(v); })));
+      p.push_back(std::make_unique<APC>(juce::ParameterID { id("oneshot"), 1 }, nmf("Mode"), juce::StringArray { "Loop", "One-Shot" }, 0));
+      p.push_back(std::make_unique<APB>(juce::ParameterID { id("snap"), 1 }, nmf("Snap to Grid"), true));
+      p.push_back(std::make_unique<APC>(juce::ParameterID { id("grid"), 1 }, nmf("Grid"), juce::StringArray { "2", "4", "8", "16", "32" }, 2));
+      p.push_back(std::make_unique<APF>(juce::ParameterID { id("steps"), 1 }, nmf("Steps"), Range(1.0f, 32.0f, 1.0f), 16.0f,
+                                        attr([](float v) { return juce::String(juce::roundToInt(v)); })));
+      p.push_back(std::make_unique<APC>(juce::ParameterID { id("slope"), 1 }, nmf("Slope"),
+                                        juce::StringArray { "No Slope", "Rising Edges", "Falling Edges", "All Edges" }, 0));
+      p.push_back(std::make_unique<APF>(juce::ParameterID { id("slamt"), 1 }, nmf("Slope Amount"), Range(0.0f, 1.0f, 0.0001f), 0.3f,
+                                        attr([](float v) { return percent(v); })));
+      p.push_back(std::make_unique<APF>(juce::ParameterID { id("macro"), 1 }, nmf("Macro"), Range(0.0f, 1.0f, 0.0001f), 0.0f,
+                                        attr([](float v) { return percent(v); })));
+    }
+  }
+  // Mod matrix (8 rows). The target list is params::modDestinations() (append-only).
+  {
+    juce::StringArray dests { "None" };
+    for (const auto& d : params::modDestinations()) {
+      juce::String name = d;
+      for (auto& prm : p)
+        if (prm->getParameterID() == d) { name = prm->getName(64); break; }
+      dests.add(name);
+    }
+    for (int r = 0; r < 8; ++r) {
+      const juce::String pre = "mm" + juce::String(r + 1) + "_", nm = "Matrix " + juce::String(r + 1) + " ";
+      p.push_back(std::make_unique<APC>(juce::ParameterID { pre + "src", 1 }, nm + "Source",
+                                        juce::StringArray { "None", "Mod 1", "Mod 2", "Mod 3", "Mod 4" }, 0));
+      p.push_back(std::make_unique<APC>(juce::ParameterID { pre + "dst", 1 }, nm + "Target", dests, 0));
+      p.push_back(std::make_unique<APF>(juce::ParameterID { pre + "amt", 1 }, nm + "Amount", Range(-1.0f, 1.0f, 0.0001f), 0.5f,
+                                        attr([](float v) { return percent(v); })));
+    }
+  }
+
   return { p.begin(), p.end() };
 }
 
@@ -226,6 +306,29 @@ GrimoireProcessor::GrimoireProcessor()
   for (int i = 0; i < Chain::kSlots; ++i) order_[i].store(def[i]);
   apvts.state.setProperty("order", "0,1,2,3,4", nullptr);
   for (auto* prm : getParameters()) prm->addListener(this);
+  for (int m = 0; m < Chain::kSlots; ++m) {
+    const juce::String pre = params::slotPrefix(m);
+    slotOnRaw_[size_t(m)] = apvts.getRawParameterValue(pre + "_on");
+    slotMixRaw_[size_t(m)] = apvts.getRawParameterValue(pre + "_mix");
+  }
+  // Modulation: cached parameter pointers (the audio thread reads them every 64 samples).
+  for (const auto& d : params::modDestinations()) {
+    destParams_.push_back(apvts.getParameter(d));
+    destRaw_.push_back(apvts.getRawParameterValue(d));
+  }
+  for (int m = 0; m < kMods; ++m) {
+    auto raw = [&](const char* w) { return apvts.getRawParameterValue(params::modId(m, w)); };
+    modRaw_[size_t(m)] = { raw("type"), raw("sync"), raw("rate"), raw("note"), raw("wave"), raw("shape"), raw("phase"),
+                           raw("rndph"), raw("atk"), raw("rel"), raw("thresh"), raw("gain"), raw("model"), raw("speed"),
+                           raw("curve"), raw("skew"), raw("oneshot"), raw("steps"), raw("slope"), raw("slamt"), raw("macro") };
+    modBox_[size_t(m)] = std::make_unique<mmfx::LatestBox<mmfx::ModData>>();
+    modBox_[size_t(m)]->publish(modData_[size_t(m)]);
+  }
+  for (int r = 0; r < kRows; ++r) {
+    rowRaw_[size_t(r)] = { apvts.getRawParameterValue(params::rowId(r, "src")), apvts.getRawParameterValue(params::rowId(r, "dst")),
+                           apvts.getRawParameterValue(params::rowId(r, "amt")) };
+    rowShown[size_t(r)].store(-1.0f);
+  }
 }
 
 GrimoireProcessor::~GrimoireProcessor() {
@@ -256,6 +359,7 @@ void GrimoireProcessor::prepareToPlay(double sampleRate, int samplesPerBlock) {
   sc2R.assign(maxBlock_, 0.0f);
   hostRate_ = sampleRate > 0 ? sampleRate : 44100.0;
   player_.prepare(hostRate_);
+  for (auto& m : mods_) m.prepare(hostRate_);
   latencySamples = chain.latency();
   setLatencySamples(chain.latency());
   notesHeld_ = 0;
@@ -272,15 +376,25 @@ static bool getB(juce::AudioProcessorValueTreeState& s, const char* id) {
   return s.getRawParameterValue(id)->load() > 0.5f;
 }
 
+float GrimoireProcessor::modded(const std::atomic<float>* raw, float plain) const {
+  for (int i = 0; i < nOverrides_; ++i)
+    if (overrides_[size_t(i)].raw == raw) return overrides_[size_t(i)].value;
+  return plain;
+}
+
 void GrimoireProcessor::pullParameters() {
   auto& s = apvts;
+  // Knob values with the mod matrix applied (only float knobs can be targets).
+  auto getF = [this](juce::AudioProcessorValueTreeState& st, const char* id) {
+    auto* raw = st.getRawParameterValue(id);
+    return nOverrides_ > 0 ? modded(raw, raw->load()) : raw->load();
+  };
   chain.inputGainDb = getF(s, "in_gain");
   chain.outputGainDb = getF(s, "out_gain");
   source_ = getI(s, "in_src");
-  for (int m = 0; m < Chain::kSlots; ++m) {
-    juce::String pre = params::slotPrefix(m);
-    chain.slot[m].enabled = s.getRawParameterValue(pre + "_on")->load() > 0.5f;
-    chain.slot[m].mix = s.getRawParameterValue(pre + "_mix")->load();
+  for (int m = 0; m < Chain::kSlots; ++m) {  // cached pointers: no strings built on the audio thread
+    chain.slot[m].enabled = slotOnRaw_[size_t(m)]->load() > 0.5f;
+    chain.slot[m].mix = modded(slotMixRaw_[size_t(m)], slotMixRaw_[size_t(m)]->load());
   }
   auto& d = chain.drive.params;
   d.algo = getI(s, "drv_algo");
@@ -320,6 +434,8 @@ void GrimoireProcessor::pullParameters() {
   w.trigThresholdDb = getF(s, "wrp_tthr");
   w.trigSensitivity = getF(s, "wrp_tsens");
   w.trigHoldMs = getF(s, "wrp_thold");
+  w.pulseWidth = getF(s, "wrp_pw");
+  w.wtPos = getF(s, "wrp_wtpos");
 
   auto& r = chain.rings.params;
   r.model = getI(s, "rng_model");
@@ -367,7 +483,7 @@ void GrimoireProcessor::pullParameters() {
   auto& sp = player_.params;
   static const double lens[] = { 0, 1, 2, 4, 8, 16, 32, 64, 128 };
   sp.beats = lens[juce::jlimit(0, 8, getI(s, "smp_len"))];  // old sessions only (0 = use the speed)
-  sp.speed = std::pow(2.0, double(getI(s, "smp_speed") - 3));
+  sp.speed = params::loopSpeed(getI(s, "smp_spd"));
   sp.loopStart = getF(s, "smp_lstart");
   sp.loopEnd = std::max(getF(s, "smp_lend"), getF(s, "smp_lstart") + 0.0005f);
   smpMode_ = getI(s, "smp_sync");
@@ -382,6 +498,7 @@ void GrimoireProcessor::pullParameters() {
   sp.normalize = getB(s, "smp_norm");
   smpSync_ = smpMode_ == 0;
   rsSrc_ = getI(s, "rs_src");
+  recGridBeats_ = mmfx::Quantize::beats(getI(s, "smp_gridq"));
 
   chain.setOrder(getOrder());
 }
@@ -506,8 +623,67 @@ void GrimoireProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
     rsStopped_.store(true);
   };
 
-  for (int off = 0; off < n; off += maxBlock_) {
-    const int len = std::min(maxBlock_, n - off);
+  // Recording the live input into the sampler: starts / stops on the grid of the clock.
+  auto recWrite = [&](const float* L, const float* R, int len) {
+    // The clock: the sampler's or the DAW's; with neither, Play (space) runs a free one.
+    bool run = haveClock && clockBpm0 > 1.0;
+    double ppq = clockPpq0, bpm = clockBpm0;
+    if (!run && !st.synced && freePlay_.load()) {
+      run = true;
+      bpm = smpMode_ == 1 ? double(smpBpm_) : (clockBpm0 > 1.0 ? clockBpm0 : 120.0);
+      ppq = recFreePpq_;
+      recFreePpq_ += double(len) / hostRate_ * bpm / 60.0;
+    } else if (!run) {
+      recFreePpq_ = 0.0;
+    }
+    const bool wasRun = recWasRunning_;
+    recWasRunning_ = run;
+    int state = recState_.load();
+    if (state == REC_IDLE) return;
+    const double grid = std::max(1.0 / 128.0, recGridBeats_);
+    auto toGrid = [&]() {
+      const double in = std::fmod(std::max(0.0, ppq), grid);
+      const double to = (in < 1e-7 || grid - in < 1e-7) ? 0.0 : grid - in;
+      return int(std::ceil(to * 60.0 / bpm * hostRate_));
+    };
+    int from = 0, to = len;
+    if (state == REC_ARMED) {
+      if (!run) return;
+      if (wasRun) { from = toGrid(); if (from >= len) return; }  // playing: the next grid line
+      int expect = REC_ARMED;
+      if (!recState_.compare_exchange_strong(expect, REC_RECORDING)) return;  // cancelled meanwhile
+      recPos_.store(0);
+      recBpm_ = float(bpm);
+      state = REC_RECORDING;
+    }
+    bool finish = false;
+    if (state == REC_STOPPING) {
+      if (!run) { to = from; finish = true; }
+      else { const int k = toGrid(); if (k < len) { to = std::max(from, k); finish = true; } }
+    }
+    int pos = recPos_.load();
+    const int cap = int(recL_.size());
+    const int count = std::max(0, std::min(to - from, cap - pos));
+    if (count > 0) {
+      std::copy(L + from, L + from + count, recL_.data() + pos);
+      std::copy(R + from, R + from + count, recR_.data() + pos);
+      pos += count;
+      recPos_.store(pos);
+    }
+    if (pos >= cap) finish = true;  // full
+    if (finish) { recDone_.store(true); recState_.store(REC_IDLE); }
+  };
+
+  // Modulation runs in steps of 64 samples (about 1.4 ms) whenever a modulator is on.
+  bool anyMod = false;
+  for (auto& mr : modRaw_) anyMod = anyMod || mr.type->load() > 0.5f;
+  if (!anyMod && nOverrides_ > 0) { nOverrides_ = 0; pullParameters(); }
+  if (!anyMod) for (auto& rs : rowShown) rs.store(-1.0f, std::memory_order_relaxed);
+  const int step = anyMod ? std::min(maxBlock_, 64) : maxBlock_;
+
+  int len = 0;
+  for (int off = 0; off < n; off += len) {
+    len = std::min(step, n - off);
     float* L = l + off;
     float* R = r ? r + off : nullptr;
     if (!R) { std::copy(L, L + len, scR.data()); R = scR.data(); }
@@ -522,6 +698,14 @@ void GrimoireProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
       clockPpq0 = hostPpq0 + double(off) / hostRate_ * hostBpm0 / 60.0;
       clockBpm0 = hostBpm0;
     }
+    if (anyMod) {
+      mmfx::ModClock mc;
+      if (haveClock && clockBpm0 > 1.0) { mc.running = true; mc.ppq = clockPpq0; mc.bpm = clockBpm0; }
+      else { mc.running = false; mc.bpm = ctx.bpm > 1.0 ? ctx.bpm : 120.0; mc.ppq = 0.0; }
+      runModulation(len, mc, ctx.noteOn && off == 0);
+      pullParameters();
+    }
+    recWrite(L, R, len);                  // sampler recording: the live input
     if (rsSrc_ == 1) rsWrite(L, R, len);  // resampler: the input, before anything
     mmfx::ProcessContext c = ctx;
     if (off > 0) c.noteOn = false;
@@ -561,6 +745,7 @@ void GrimoireProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
       c.playing = player_.clockRunning();
       if (off == 0) activeBpm.store(float(clockBpm0));
     }
+    if (anyMod) for (auto& m : mods_) m.listen(L, R, len);  // envelope followers hear the chain input
     chain.process(L, R, len, c);
     if (rsSrc_ != 1) rsWrite(L, R, len);  // resampler: what Recursive plays
     if (!r) for (int i = 0; i < len; ++i) L[i] = 0.5f * (L[i] + R[i]);
@@ -798,7 +983,7 @@ double GrimoireProcessor::currentBeats() const {
   const int li = juce::jlimit(0, 8, juce::roundToInt(apvts.getRawParameterValue("smp_len")->load()));
   if (lens[li] > 0) return lens[li];
   auto* s = sampleOwned_.get();
-  const double speed = std::pow(2.0, double(juce::roundToInt(apvts.getRawParameterValue("smp_speed")->load()) - 3));
+  const double speed = params::loopSpeed(juce::roundToInt(apvts.getRawParameterValue("smp_spd")->load()));
   return (s ? mmfx::SamplePlayer::autoBeats(s->audio.getNumSamples(), s->rate) : 4.0) / speed;
 }
 
@@ -1116,22 +1301,26 @@ void GrimoireProcessor::getStateInformation(juce::MemoryBlock& dest) {
 }
 
 void GrimoireProcessor::setStateInformation(const void* data, int size) {
+  // The standalone app restores its last state when it opens. It starts from the
+  // default state instead, unless "Load last state on start" is ticked in Settings.
+  const bool freshStart = firstState_ && wrapperType == wrapperType_Standalone &&
+                          juce::Time::getMillisecondCounter() - createdAt_ < 5000;
+  firstState_ = false;
+  if (freshStart && !loadLastStateOnStart()) return;
   if (auto xml = getXmlFromBinary(data, size)) {
     if (xml->hasTagName(apvts.state.getType())) {
+      const bool hasNewSpeed = xml->getChildByAttribute("id", "smp_spd") != nullptr;
       apvts.replaceState(juce::ValueTree::fromXml(*xml));
+      modStateLoaded();
       const auto savedSlices = apvts.state.getChildWithName("SLICES").createCopy();
       loadOrderFromState();
-      // The standalone app restores its last state when it opens: start with an empty
-      // sampler there (a project or "Load a saved state" still brings its sample back).
-      const bool freshStart = firstState_ && wrapperType == wrapperType_Standalone &&
-                              juce::Time::getMillisecondCounter() - createdAt_ < 5000;
-      firstState_ = false;
-      if (freshStart) {
-        apvts.state.setProperty("samplePath", juce::String(), nullptr);
-        apvts.state.removeChild(apvts.state.getChildWithName("SLICES"), nullptr);
-        for (auto [id, v] : { std::pair<const char*, float>{ "smp_lstart", 0.0f }, { "smp_lend", 1.0f } })
-          if (auto* prm = apvts.getParameter(id)) prm->setValueNotifyingHost(v);
-      }
+      // Sessions from before v0.9 had 7 loop speeds (smp_speed): move to the longer list.
+      if (!hasNewSpeed)
+        if (auto* oldP = apvts.getParameter("smp_speed"))
+          if (auto* newP = apvts.getParameter("smp_spd")) {
+            const int oi = juce::roundToInt(oldP->convertFrom0to1(oldP->getValue()));
+            newP->setValueNotifyingHost(newP->convertTo0to1(float(params::nearestLoopSpeed(std::pow(2.0, oi - 3)))));
+          }
       // Reload the sample this project used (the path is saved, not the audio).
       const juce::String path = apvts.state.getProperty("samplePath").toString();
       auto* cur = sample_.load();
@@ -1143,7 +1332,7 @@ void GrimoireProcessor::setStateInformation(const void* data, int size) {
         if (f.existsAsFile()) loadSample(f, err, false);
         lastSampleError = f.existsAsFile() ? err : "Sample not found: " + path;
       }
-      if (!freshStart) readSlicesFromState(savedSlices);  // the project's slice edits (if they match the sample)
+      readSlicesFromState(savedSlices);  // the project's slice edits (if they match the sample)
       // Old sessions stored a loop length in beats: turn it into the nearest loop speed.
       if (auto* lenP = apvts.getParameter("smp_len")) {
         static const double lens[] = { 0, 1, 2, 4, 8, 16, 32, 64, 128 };
@@ -1151,14 +1340,294 @@ void GrimoireProcessor::setStateInformation(const void* data, int size) {
         auto* s = sampleOwned_.get();
         if (li > 0 && s != nullptr) {
           const double speed = mmfx::SamplePlayer::autoBeats(s->audio.getNumSamples(), s->rate) / lens[li];
-          const int idx = juce::jlimit(0, 6, juce::roundToInt(std::log2(speed)) + 3);
-          if (auto* sp = apvts.getParameter("smp_speed")) sp->setValueNotifyingHost(sp->convertTo0to1(float(idx)));
+          if (auto* sp = apvts.getParameter("smp_spd"))
+            sp->setValueNotifyingHost(sp->convertTo0to1(float(params::nearestLoopSpeed(speed))));
           lenP->setValueNotifyingHost(0.0f);
         }
       }
+      loadWavetableFromState();
       undoManager.clearUndoHistory();
     }
   }
+}
+
+// ---- Modulation -------------------------------------------------------------------
+
+void GrimoireProcessor::runModulation(int len, const mmfx::ModClock& clock, bool retrigger) {
+  // 1. The modulators (their own knobs can be modulated too: last step's values).
+  for (int m = 0; m < kMods; ++m) {
+    auto& mod = mods_[size_t(m)];
+    const auto& R = modRaw_[size_t(m)];
+    auto F = [this](std::atomic<float>* a) { return modded(a, a->load()); };
+    auto I = [](std::atomic<float>* a) { return juce::roundToInt(a->load()); };
+    auto& p = mod.params;
+    p.type = I(R.type);
+    if (p.type == mmfx::Modulator::OFF) { mod.tick(len, clock, false); continue; }
+    p.sync = I(R.sync) == 1;
+    p.rateHz = F(R.rate);
+    p.note = I(R.note);
+    p.wave = I(R.wave);
+    p.shape = F(R.shape);
+    p.phase = F(R.phase);
+    p.randomPhase = R.rndph->load() > 0.5f;
+    p.attackMs = F(R.atk);
+    p.releaseMs = F(R.rel);
+    p.thresholdDb = F(R.thresh);
+    p.gainDb = F(R.gain);
+    p.model = I(R.model);
+    p.speed = F(R.speed);
+    p.curve = F(R.curve);
+    p.skew = F(R.skew);
+    p.oneShot = I(R.oneshot) == 1;
+    p.steps = I(R.steps);
+    p.slope = I(R.slope);
+    p.slopeAmount = F(R.slamt);
+    p.macro = F(R.macro);
+    if (modBox_[size_t(m)]->fetch(modScratch_)) mod.setData(modScratch_);
+    mod.tick(len, clock, retrigger);
+  }
+  // 2. The matrix: add every row's amount x modulator onto its target (normalised range).
+  struct Acc { std::atomic<float>* raw; juce::RangedAudioParameter* prm; float norm; };
+  std::array<Acc, kRows> acc {};
+  std::array<int, kRows> rowAcc {};
+  int nAcc = 0;
+  const int nDest = int(destRaw_.size());
+  for (int r = 0; r < kRows; ++r) {
+    const auto& R = rowRaw_[size_t(r)];
+    const int src = juce::roundToInt(R.src->load()), dst = juce::roundToInt(R.dst->load());
+    rowAcc[size_t(r)] = -1;
+    if (src < 1 || src > kMods || dst < 1 || dst > nDest || destRaw_[size_t(dst - 1)] == nullptr) continue;
+    auto* raw = destRaw_[size_t(dst - 1)];
+    int a = 0;
+    while (a < nAcc && acc[size_t(a)].raw != raw) ++a;
+    if (a == nAcc) {
+      auto* prm = destParams_[size_t(dst - 1)];
+      acc[size_t(a)] = { raw, prm, prm->convertTo0to1(raw->load()) };
+      ++nAcc;
+    }
+    const auto& mod = mods_[size_t(src - 1)];
+    const float v = mod.params.type == mmfx::Modulator::OFF ? 0.0f : mod.value();
+    acc[size_t(a)].norm += R.amt->load() * v;
+    rowAcc[size_t(r)] = a;
+  }
+  for (int a = 0; a < nAcc; ++a) {
+    acc[size_t(a)].norm = juce::jlimit(0.0f, 1.0f, acc[size_t(a)].norm);
+    overrides_[size_t(a)] = { acc[size_t(a)].raw, acc[size_t(a)].prm->convertFrom0to1(acc[size_t(a)].norm) };
+  }
+  nOverrides_ = nAcc;
+  for (int r = 0; r < kRows; ++r)
+    rowShown[size_t(r)].store(rowAcc[size_t(r)] < 0 ? -1.0f : acc[size_t(rowAcc[size_t(r)])].norm, std::memory_order_relaxed);
+}
+
+void GrimoireProcessor::setModData(int i, const mmfx::ModData& d) {
+  if (i < 0 || i >= kMods) return;
+  modData_[size_t(i)] = d;
+  modBox_[size_t(i)]->publish(d);
+  writeModDataToState(i);
+}
+
+namespace {
+struct ModDataAction : juce::UndoableAction {
+  ModDataAction(GrimoireProcessor& p, int i, const mmfx::ModData& a, const mmfx::ModData& b) : proc(p), idx(i), from(a), to(b) {}
+  bool perform() override { proc.setModData(idx, to); return true; }
+  bool undo() override { proc.setModData(idx, from); return true; }
+  int getSizeInUnits() override { return 2; }
+  GrimoireProcessor& proc;
+  int idx;
+  mmfx::ModData from, to;
+};
+}  // namespace
+
+void GrimoireProcessor::commitModData(int i, const mmfx::ModData& before, const juce::String& name) {
+  undoManager.beginNewTransaction(name);
+  undoManager.perform(new ModDataAction(*this, i, before, modData_[size_t(i)]));
+}
+
+void GrimoireProcessor::writeModDataToState(int i) {
+  auto tree = apvts.state.getOrCreateChildWithName("MODDATA", nullptr);
+  const auto& d = modData_[size_t(i)];
+  juce::StringArray nodes, steps;
+  for (int k = 0; k < d.nodeCount; ++k)
+    nodes.add(juce::String(d.nodes[k].x, 4) + " " + juce::String(d.nodes[k].y, 4) + " " + juce::String(d.nodes[k].curve, 3));
+  for (int k = 0; k < mmfx::ModData::kMaxSteps; ++k) steps.add(juce::String(d.steps[k], 4));
+  tree.setProperty("shape" + juce::String(i + 1), nodes.joinIntoString(";"), nullptr);
+  tree.setProperty("steps" + juce::String(i + 1), steps.joinIntoString(","), nullptr);
+}
+
+void GrimoireProcessor::modStateLoaded() {
+  const auto tree = apvts.state.getChildWithName("MODDATA");
+  for (int i = 0; i < kMods; ++i) {
+    mmfx::ModData d;
+    if (tree.isValid()) {
+      const auto nodes = juce::StringArray::fromTokens(tree.getProperty("shape" + juce::String(i + 1)).toString(), ";", "");
+      if (nodes.size() >= 2) {
+        d.nodeCount = 0;
+        for (const auto& n : nodes) {
+          const auto v = juce::StringArray::fromTokens(n, " ", "");
+          if (v.size() < 3 || d.nodeCount >= mmfx::ModData::kMaxNodes) continue;
+          d.nodes[d.nodeCount++] = { v[0].getFloatValue(), v[1].getFloatValue(), v[2].getFloatValue() };
+        }
+        d.sortNodes();
+      }
+      const auto steps = juce::StringArray::fromTokens(tree.getProperty("steps" + juce::String(i + 1)).toString(), ",", "");
+      for (int k = 0; k < std::min(steps.size(), mmfx::ModData::kMaxSteps); ++k)
+        d.steps[k] = juce::jlimit(0.0f, 1.0f, steps[k].getFloatValue());
+    }
+    modData_[size_t(i)] = d;
+    modBox_[size_t(i)]->publish(d);
+  }
+}
+
+// ---- App settings -------------------------------------------------------------------
+
+juce::PropertiesFile& GrimoireProcessor::appSettings() {
+  static std::unique_ptr<juce::PropertiesFile> file = [] {
+    juce::PropertiesFile::Options o;
+    o.applicationName = "Recursive";
+    o.filenameSuffix = ".settings";
+    o.folderName = "Recursive";
+    o.osxLibrarySubFolder = "Application Support";
+    return std::make_unique<juce::PropertiesFile>(o);
+  }();
+  return *file;
+}
+
+bool GrimoireProcessor::loadLastStateOnStart() { return appSettings().getBoolValue("loadLastState", false); }
+
+void GrimoireProcessor::setLoadLastStateOnStart(bool on) {
+  appSettings().setValue("loadLastState", on);
+  appSettings().saveIfNeeded();
+}
+
+// ---- Morphic wavetable --------------------------------------------------------------
+
+void GrimoireProcessor::installWavetable(std::unique_ptr<mmfx::Wavetable> w, const juce::String& path, const juce::String& name) {
+  chain.warps.wavetable.store(w.get());
+  // Wait until the audio thread is not reading the old one, then free it.
+  for (int i = 0; i < 20000 && chain.warps.wavetableBusy.load(); ++i) std::this_thread::yield();
+  wtOwned_ = std::move(w);
+  wtPath_ = path;
+  wtName_ = name;
+  apvts.state.setProperty("wavetablePath", path, nullptr);
+}
+
+bool GrimoireProcessor::loadWavetable(const juce::File& f, juce::String& error) {
+  auto s = readAudioFile(f, error, 60.0);
+  if (!s) return false;
+  const int n = s->audio.getNumSamples();
+  std::vector<float> mono(static_cast<size_t>(n), 0.0f);
+  const int chans = s->audio.getNumChannels();
+  for (int i = 0; i < n; ++i) {
+    float v = 0.0f;
+    for (int c = 0; c < chans; ++c) v += s->audio.getSample(c, i);
+    mono[size_t(i)] = v / float(chans);
+  }
+  installWavetable(mmfx::Wavetable::fromFile(mono.data(), n), f.getFullPathName(), f.getFileNameWithoutExtension());
+  return true;
+}
+
+bool GrimoireProcessor::wavetableFromSample(juce::String& error) {
+  auto* s = sampleOwned_.get();
+  if (s == nullptr) { error = "Load a sample into the sampler first."; return false; }
+  // The looping part of the sample, mixed to mono.
+  const int len = s->audio.getNumSamples();
+  const int a = juce::jlimit(0, len - 1, int(getF(apvts, "smp_lstart") * len));
+  const int b = juce::jlimit(a + 1, len, int(getF(apvts, "smp_lend") * len));
+  std::vector<float> mono(static_cast<size_t>(b - a), 0.0f);
+  const int chans = s->audio.getNumChannels();
+  for (int i = a; i < b; ++i) {
+    float v = 0.0f;
+    for (int c = 0; c < chans; ++c) v += s->audio.getSample(c, i);
+    mono[size_t(i - a)] = v / float(chans);
+  }
+  auto wt = mmfx::Wavetable::fromSound(mono.data(), int(mono.size()), 64);
+  // Saved as a normal wavetable file (64 cycles of 2048), so the project can find it again.
+  auto dir = juce::File::getSpecialLocation(juce::File::userDocumentsDirectory).getChildFile("Recursive").getChildFile("Wavetables");
+  dir.createDirectory();
+  const juce::String name = juce::File(s->path).getFileNameWithoutExtension() + " WT";
+  auto file = dir.getNonexistentChildFile(name, ".wav", false);
+  juce::AudioBuffer<float> out(1, wt->frames() * mmfx::Wavetable::kSize);
+  for (int f = 0; f < wt->frames(); ++f)
+    out.copyFrom(0, f * mmfx::Wavetable::kSize, wt->table(f, 0), mmfx::Wavetable::kSize);
+  juce::WavAudioFormat wav;
+  if (auto stream = std::make_unique<juce::FileOutputStream>(file); stream->openedOk()) {
+    std::unique_ptr<juce::AudioFormatWriter> w(wav.createWriterFor(stream.get(), 44100.0, 1, 24, {}, 0));
+    if (w) { stream.release(); w->writeFromAudioSampleBuffer(out, 0, out.getNumSamples()); }
+  }
+  installWavetable(std::move(wt), file.existsAsFile() ? file.getFullPathName() : juce::String(), name);
+  return true;
+}
+
+void GrimoireProcessor::loadWavetableFromState() {
+  const juce::String path = apvts.state.getProperty("wavetablePath").toString();
+  if (path == wtPath_) return;
+  if (path.isEmpty()) { installWavetable(nullptr, {}, {}); return; }
+  juce::String err;
+  juce::File f(path);
+  if (!f.existsAsFile() || !loadWavetable(f, err)) { wtPath_ = path; wtName_ = "missing: " + f.getFileName(); }
+}
+
+// ---- Recording into the sampler ---------------------------------------------------------
+
+void GrimoireProcessor::toggleSamplerRecord() {
+  int s = recState_.load();
+  if (s == REC_ARMED) { recState_.compare_exchange_strong(s, REC_IDLE); return; }  // cancel
+  if (s == REC_RECORDING) {
+    recStopAsked_ = juce::Time::getMillisecondCounter();
+    recState_.compare_exchange_strong(s, REC_STOPPING);
+    return;
+  }
+  if (s != REC_IDLE || recDone_.load()) return;
+  recRate_ = getSampleRate() > 0 ? getSampleRate() : 44100.0;
+  const size_t cap = size_t(recRate_ * kRecMaxSeconds);
+  recL_.assign(cap, 0.0f);  // allocated here, on the message thread
+  recR_.assign(cap, 0.0f);
+  recPos_.store(0);
+  recState_.store(REC_ARMED);
+}
+
+bool GrimoireProcessor::pollSamplerRecord() {
+  // No audio running while stopping: give up waiting for the grid and keep what is there.
+  if (recState_.load() == REC_STOPPING && juce::Time::getMillisecondCounter() - recStopAsked_ > 15000) {
+    int s = REC_STOPPING;
+    if (recState_.compare_exchange_strong(s, REC_IDLE)) recDone_.store(true);
+  }
+  if (recState_.load() == REC_IDLE && !recDone_.load() && !recL_.empty()) {  // cancelled before it began
+    recL_ = {}; recR_ = {};
+  }
+  if (!recDone_.load()) return false;
+  recDone_.store(false);
+  const int n = recPos_.load();
+  if (n < 64) { recL_ = {}; recR_ = {}; return false; }
+  auto take = std::make_shared<LoadedSample>();
+  take->audio.setSize(2, n);
+  take->audio.copyFrom(0, 0, recL_.data(), n);
+  take->audio.copyFrom(1, 0, recR_.data(), n);
+  take->rate = recRate_;
+  recL_ = {}; recR_ = {};  // give the memory back
+  // Written to Documents\Recursive\Recordings, so projects can find it again.
+  auto dir = juce::File::getSpecialLocation(juce::File::userDocumentsDirectory).getChildFile("Recursive").getChildFile("Recordings");
+  dir.createDirectory();
+  auto file = dir.getNonexistentChildFile("Recording " + juce::Time::getCurrentTime().formatted("%Y-%m-%d %H-%M-%S"), ".wav", false);
+  juce::WavAudioFormat wav;
+  if (auto stream = std::make_unique<juce::FileOutputStream>(file); stream->openedOk()) {
+    std::unique_ptr<juce::AudioFormatWriter> w(wav.createWriterFor(stream.get(), recRate_, 2, 24, {}, 0));
+    if (w) { stream.release(); w->writeFromAudioSampleBuffer(take->audio, 0, n); }
+  }
+  take->path = file.getFullPathName();
+  auto m = std::make_unique<mmfx::SliceMap>();
+  m->initWhole(n);
+  m->sampleId = take.get();
+  mmfx::SamplePlayer::computeNorm(take->audio.getReadPointer(0), take->audio.getReadPointer(1), *m);
+  for (auto [id, v] : { std::pair<const char*, float>{ "smp_lstart", 0.0f }, { "smp_lend", 1.0f } })
+    if (auto* prm = apvts.getParameter(id)) prm->setValueNotifyingHost(v);
+  lastSampleError = {};
+  undoManager.beginNewTransaction("Record into sampler");
+  undoManager.perform(new SampleAction(*this, sampleOwned_, *editMap_, take, *m));
+  // Hear it: with the live input, the take joins it.
+  if (auto* sp = apvts.getParameter("in_src"))
+    if (juce::roundToInt(sp->convertFrom0to1(sp->getValue())) == 0) sp->setValueNotifyingHost(sp->convertTo0to1(2.0f));
+  return true;
 }
 
 juce::AudioProcessorEditor* GrimoireProcessor::createEditor() { return new GrimoireEditor(*this); }

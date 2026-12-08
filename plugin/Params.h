@@ -37,10 +37,12 @@ inline const std::vector<Item>& pageItems(int moduleId) {
     { "wrp_notes", "Notes", Ctl::Choice },
     { "wrp_scale", "Scale", Ctl::Choice },
     { "wrp_algo", "Algorithm", Ctl::Knob },
+    { "wrp_pw", "Pulse Width", Ctl::Knob },
+    { "wrp_wtpos", "WT Position", Ctl::Knob },  // shares Pulse Width's place (one shows at a time)
     { "wrp_timbre", "Timbre", Ctl::Knob },
     { "wrp_pitch", "Pitch / Root", Ctl::Knob },
     { "wrp_level", "Input Level", Ctl::Knob },
-    { "wrp_sclevel", "Sidechain Lvl", Ctl::Knob },
+    { "wrp_sclevel", "Carrier Lvl", Ctl::Knob },
     { "wrp_atk", "Attack", Ctl::Knob },
     { "wrp_rel", "Release", Ctl::Knob },
     { "wrp_tthr", "Threshold", Ctl::Knob },
@@ -127,7 +129,36 @@ inline const char* tooltip(const juce::String& id) {
     { "flt_thresh", "The envelope only reacts to input louder than this level. Lower = reacts to quieter sounds." },
     { "flt_release", "How quickly the cutoff falls back after the input gets quieter." },
     // Morphic
-    { "wrp_carrier", "The oscillator wave (sine, triangle, saw), or the sidechain input as the cross-mod carrier. In Synth mode, Sidechain plays a sine." },
+    { "wrp_carrier", "The oscillator wave: sine, triangle, saw, square (Pulse Width knob) or wavetable (load one, or make one from the sampler's sample; WT Position knob). Sidechain = the sidechain input as the cross-mod carrier (in Synth mode it plays a sine)." },
+    { "wrp_pw", "Square wave: pulse width. 50% = a hollow square, lower or higher = thinner, nasal pulses." },
+    { "wrp_wtpos", "Wavetable: which wave of the table plays (sweep it, or modulate it, to morph through the table)." },
+    // Modulation
+    { "mod_type", "What this modulator is: LFO, Envelope Follower (follows the input's loudness), Random, AD (attack/decay), Shape (draw your own curve), Step Mod (up to 32 steps) or Macro (one knob for up to 4 targets). Off = empty slot." },
+    { "mod_sync", "Free = runs at its own Rate (Hz). Sync = follows the tempo and lines up with the song position." },
+    { "mod_rate", "Speed in Hz (cycles per second), used when Free is selected." },
+    { "mod_note", "Speed as a note value (1/4 = one cycle per beat; dotted and triplet too), used when Sync is selected." },
+    { "mod_wave", "LFO waveform. Shape changes each one (Sine, Triangle and Saw are pure at 50%): Sine gets peakier below 50% and gains harmonics above, Triangle gets pointier below and turns into a trapezoid above, Saw is a ramp up at 50%, turns through a triangle into a ramp down below, and bends towards a triangle above, Pulse sets the high/low ratio (50% = square), Ramp waits before ramping up, Log bends the curve, S & H steps randomly (S & H 2 alternates high and low; Shape glides between steps)." },
+    { "mod_shape", "Changes the waveform (see Waveform)." },
+    { "mod_phase", "Where the cycle starts when it is retriggered by a MIDI note (Free), or its offset against the beat (Sync)." },
+    { "mod_rndph", "Start at a random point of the curve on every retrigger." },
+    { "mod_atk", "Envelope follower: how fast it reacts. Longer = more of the start of a sound passes before it moves." },
+    { "mod_rel", "Envelope follower: how long it takes to fall back when the sound gets quieter." },
+    { "mod_thresh", "Envelope follower: only levels above this count. Lower = reacts to quieter sounds." },
+    { "mod_gain", "Envelope follower: boosts or cuts its output." },
+    { "mod_model", "Random: Brownian = a wandering walk, Perlin = smooth waves, Lorenz and Rossler = chaotic swirls with sudden swings, Logistic = chaotic jumps (gently glided)." },
+    { "mod_speed", "Random: how fast it moves. Up = quicker, livelier changes." },
+    { "mod_curve", "AD: the shape of the rise and fall, from snappy (left) to smooth and swelling (right)." },
+    { "mod_skew", "AD: centred = equal attack and decay. Right = longer attack, shorter decay; left = the opposite." },
+    { "mod_oneshot", "Shape: Loop = repeats like an LFO. One-Shot = plays once each time a MIDI note arrives." },
+    { "mod_snap", "Snap new points (Shape) or step levels (Step Mod, in 1/12 steps) to the grid." },
+    { "mod_grid", "Shape: how many vertical grid lines." },
+    { "mod_steps", "Step Mod: how many steps the sequence has." },
+    { "mod_slope", "Step Mod: hard steps, or ramps on rising edges, falling edges or all edges." },
+    { "mod_slamt", "Step Mod: how long the ramps between steps are. Higher = smoother." },
+    { "mod_macro", "The Macro knob: moves every target it is routed to in the matrix below, all at once." },
+    { "mm_src", "Mod matrix: which modulator drives this row." },
+    { "mm_dst", "Mod matrix: what it moves (any knob of the modules, the sampler, or another modulator)." },
+    { "mm_amt", "Mod matrix: how much, and in which direction (left = inverted). 100% sweeps the whole range of the target." },
     { "wrp_algo", "Cross-mod: how the two signals are combined, sweeping through: crossfade, fold, ring mod, digital XOR, compare, spectral, vocoder." },
     { "wrp_timbre", "Cross-mod: fine character of the algorithm. Synth: wavefolding, from pure to buzzy." },
     { "wrp_pitch", "Pitch of the internal oscillator. Follows MIDI notes when MIDI Pitch is on." },
@@ -166,7 +197,8 @@ inline const char* tooltip(const juce::String& id) {
     // Sampler
     { "smp_sync", "DAW = the loop follows your project's tempo and bar position, and your DAW's play/stop runs it. Free = it runs at the BPM you type in next to it. Own = it runs at the sample's own tempo. Free and Own use Play / Stop (or the space bar)." },
     { "smp_len", "(Old sessions) loop length in beats." },
-    { "smp_speed", "Loop speed: 1x = the sample's own speed at the current tempo, 2x = twice as fast, 1/2x = half as fast (Stretch sets how). Double-click = 1x." },
+    { "smp_speed", "(Old sessions) loop speed." },
+    { "smp_spd", "Loop speed: 1x = the sample's own speed at the current tempo, 2x = twice as fast, 1/2x = half as fast, 3/2x, 2/3x and the others in between (Stretch sets how). Double-click = 1x." },
     { "smp_bpm", "Tempo used when Sync is Free. Drag up/down or double-click to type it." },
     { "smp_lstart", "Where the loop starts. Drag the left edge of the loop bar above the waveform, or drag the whole bar to move the loop while it plays." },
     { "smp_lend", "Where the loop ends. Drag the right edge of the loop bar above the waveform." },
@@ -206,8 +238,54 @@ inline const char* tooltip(const juce::String& id) {
     { "sed_comb", "Chance and depth of a metallic comb colour on individual slices." },
     { "sed_bpm", "Tempo used when Tempo is Free, or when there's no DAW (standalone)." },
   };
-  auto it = tips.find(id);
+  juce::String key = id;
+  // "mod3_rate" -> "mod_rate", "mm5_amt" -> "mm_amt"
+  if ((id.startsWith("mod") || id.startsWith("mm")) && id.containsChar('_'))
+    key = id.upToFirstOccurrenceOf("_", false, false).retainCharacters("mod") + "_" + id.fromFirstOccurrenceOf("_", false, false);
+  auto it = tips.find(key);
   return it != tips.end() ? it->second : "";
+}
+
+// ---- Modulation --------------------------------------------------------------------
+// What the mod matrix can move. APPEND-ONLY: a matrix row stores the index (+1) in this list.
+inline const std::vector<juce::String>& modDestinations() {
+  static const std::vector<juce::String> d = [] {
+    std::vector<juce::String> v = {
+      "in_gain", "out_gain", "drv_mix", "flt_mix", "wrp_mix", "rng_mix", "sed_mix",
+      "drv_drive", "drv_char", "drv_tone", "drv_out", "drv_env", "drv_thresh", "drv_release",
+      "flt_cutoff", "flt_res", "flt_drive", "flt_env", "flt_thresh", "flt_release",
+      "wrp_algo", "wrp_timbre", "wrp_pitch", "wrp_level", "wrp_sclevel", "wrp_atk", "wrp_rel", "wrp_tthr", "wrp_nvar",
+      "wrp_pw", "wrp_wtpos",
+      "rng_struct", "rng_bright", "rng_damp", "rng_pos", "rng_pitch", "rng_in", "rng_nvar",
+      "sed_stutter", "sed_area", "sed_straight", "sed_speed", "sed_activity", "sed_gate", "sed_fade", "sed_ampvar",
+      "sed_pan", "sed_pitch", "sed_crush", "sed_comb",
+      "smp_density", "smp_level", "smp_lstart", "smp_lend", "smp_genamt" };
+    for (int i = 1; i <= 4; ++i)
+      for (const char* s : { "_rate", "_shape", "_phase", "_speed", "_slamt", "_macro" })
+        v.push_back("mod" + juce::String(i) + s);
+    return v;
+  }();
+  return d;
+}
+inline juce::String modId(int slot, const char* what) { return "mod" + juce::String(slot + 1) + "_" + what; }
+inline juce::String rowId(int row, const char* what) { return "mm" + juce::String(row + 1) + "_" + what; }
+
+// Sampler loop speed (smp_spd): slowest to fastest. Index 9 = 1x.
+inline const juce::StringArray& loopSpeedNames() {
+  static const juce::StringArray n { "1/16x", "1/8x", "1/6x", "1/4x", "1/3x", "3/8x", "1/2x", "2/3x", "3/4x",
+                                     "1x", "4/3x", "3/2x", "2x", "3x", "4x", "6x", "8x", "16x" };
+  return n;
+}
+inline double loopSpeed(int index) {
+  static const double v[] = { 1.0 / 16, 1.0 / 8, 1.0 / 6, 1.0 / 4, 1.0 / 3, 3.0 / 8, 1.0 / 2, 2.0 / 3, 3.0 / 4,
+                              1.0, 4.0 / 3, 3.0 / 2, 2.0, 3.0, 4.0, 6.0, 8.0, 16.0 };
+  return v[juce::jlimit(0, 17, index)];
+}
+inline int nearestLoopSpeed(double speed) {
+  int best = 9;
+  for (int i = 0; i < 18; ++i)
+    if (std::abs(std::log2(loopSpeed(i) / speed)) < std::abs(std::log2(loopSpeed(best) / speed))) best = i;
+  return best;
 }
 
 // Per-slot parameters: "<prefix>_on" and "<prefix>_mix".
@@ -224,7 +302,9 @@ inline bool crystalKnobActive(const juce::String& id, int trig, int notes) {
 inline bool metamorphActive(const juce::String& id, int mode, int notes, int carrier) {
   const bool synth = mode != 0, xmod = mode != 1;
   if (id == "wrp_algo" || id == "wrp_level") return xmod;
-  if (id == "wrp_sclevel") return xmod && carrier == 3;
+  if (id == "wrp_sclevel") return xmod && carrier >= 3;
+  if (id == "wrp_pw") return carrier == 4;
+  if (id == "wrp_wtpos") return carrier == 5;
   if (id == "wrp_atk" || id == "wrp_rel" || id == "wrp_tthr" || id == "wrp_tsens" || id == "wrp_thold" ||
       id == "wrp_notes") return synth;
   if (id == "wrp_scale" || id == "wrp_range") return synth && notes != 0;

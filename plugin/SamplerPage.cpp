@@ -57,7 +57,7 @@ void SliceView::timerCallback() {
   // Density: which slots sit out this pass (and the loop edges) change what is drawn.
   const auto& apv = page.proc.apvts;
   float ds = apv.getRawParameterValue("smp_density")->load() * 7.0f + apv.getRawParameterValue("smp_lstart")->load() * 3.0f +
-             apv.getRawParameterValue("smp_lend")->load() * 5.0f;
+             apv.getRawParameterValue("smp_lend")->load() * 5.0f + apv.getRawParameterValue("smp_norm")->load() * 11.0f;
   const auto& m = page.proc.getSliceMap();
   for (int k = 0; k < m.count; ++k) ds += pl.densityDraw[k].load(std::memory_order_relaxed) * float(k + 1);
   if (pp != playing || std::abs(ph - phase) > 0.0005f || sig != gridSig || ds != densSig) {
@@ -251,6 +251,7 @@ void SliceView::paint(juce::Graphics& g) {
       const float waveBottom = lanes ? la.getY() - 2.0f : wa.getBottom();
       const float mid = (wa.getY() + waveBottom) * 0.5f, hh = (waveBottom - wa.getY()) * 0.46f;
       const float density = page.proc.apvts.getRawParameterValue("smp_density")->load();
+      const bool normOn = page.proc.apvts.getRawParameterValue("smp_norm")->load() > 0.5f;
       auto& pl = page.proc.getPlayer();
       // Grid cells picked before slicing.
       if (!isSliced)
@@ -269,13 +270,22 @@ void SliceView::paint(juce::Graphics& g) {
         const bool muted = m.count > 0 && m.mute[k];
         juce::Colour wc = play ? acc : (sel ? theme::brass : acc.withSaturation(0.35f).withBrightness(0.55f));
         g.setColour(wc.withAlpha(muted ? 0.18f : out ? 0.22f : play ? 1.0f : 0.85f));
+        // Normalize: each slice is drawn at the level it plays at (brought up to full height).
+        const float gk = normOn && m.count > 0 ? juce::jlimit(1.0f, 16.0f, m.norm[k]) : 1.0f;
         const int xa = int(std::max(b.getX(), wa.getX())), xb = int(std::min(b.getRight(), wa.getRight()));
         for (int x = xa; x < xb; ++x) {
           float f0 = (float(x) - b.getX()) / b.getWidth(), f1 = (float(x + 1) - b.getX()) / b.getWidth();
           if (rev) { f0 = 1.0f - f0; f1 = 1.0f - f1; std::swap(f0, f1); }
           float lo, hi;
           peakRange(int(s0 + f0 * (s1 - s0)), int(s0 + f1 * (s1 - s0)) + 1, lo, hi);
+          hi = std::min(1.0f, hi * gk); lo = std::max(-1.0f, lo * gk);
           g.drawVerticalLine(x, mid - hi * hh, mid - lo * hh + 1.0f);
+        }
+        if (normOn && gk > 1.05f && b.getWidth() > 26.0f && !muted) {  // how much it was brought up
+          g.setColour(acc.withAlpha(0.75f));
+          g.setFont(juce::FontOptions(9.5f, juce::Font::bold));
+          g.drawText("+" + juce::String(juce::Decibels::gainToDecibels(gk), 1), b.withHeight(12.0f).translated(0.0f, 2.0f),
+                     juce::Justification::centred);
         }
         if (out && !muted) {  // left out by Density this pass: shaded
           g.setColour(theme::screen.withAlpha(0.5f));
@@ -412,13 +422,16 @@ void SliceView::paint(juce::Graphics& g) {
 
 void SliceView::mouseMove(const juce::MouseEvent& e) {
   const bool inLane = page.retrigLanes() && page.sliced() && laneArea().contains(e.position);
-  const int lh0 = loopHandleAt(e.position);
+  int lh0 = loopHandleAt(e.position);
+  if ((e.mods.isCtrlDown() || e.mods.isCommandDown()) && e.position.y >= loopBarArea().getY() - 3.0f &&
+      e.position.y <= loopBarArea().getBottom() + 3.0f)
+    lh0 = 3;
   setMouseCursor(lh0 == 1 || lh0 == 2 ? juce::MouseCursor::LeftRightResizeCursor
                  : lh0 == 3          ? juce::MouseCursor::DraggingHandCursor
                                      : juce::MouseCursor::NormalCursor);
   if (lh0 != 0) {
     setTooltip("Loop: drag its left or right edge to set where it starts and ends; drag the bar to move the loop "
-               "(it keeps playing, so you can play it like a grain position).");
+               "(it keeps playing, so you can play it like a grain position). Ctrl + drag anywhere on the bar always moves it.");
     hoverSlot = -2;
     return;
   }
@@ -474,8 +487,16 @@ void SliceView::mouseDown(const juce::MouseEvent& e) {
   dragging = false; exported = false; dropTarget = -1; laneDrawing = false; boxing = false; loopDrag = 0;
   ctrlDown = e.mods.isCtrlDown() || e.mods.isCommandDown();
   const auto& map = page.proc.getSliceMap();
-  // Loop bar / loop edges.
-  if (const int h = loopHandleAt(e.position); h != 0 && !e.mods.isPopupMenu()) {
+  // Loop bar / loop edges. Ctrl + click anywhere on the bar always moves the loop.
+  int h = loopHandleAt(e.position);
+  {
+    const auto bar = loopBarArea();
+    double rate = 0.0;
+    if (ctrlDown && page.proc.getSampleAudio(rate) != nullptr && e.position.y >= bar.getY() - 3.0f &&
+        e.position.y <= bar.getBottom() + 3.0f)
+      h = 3;
+  }
+  if (h != 0 && !e.mods.isPopupMenu()) {
     auto& apv = page.proc.apvts;
     loopDrag = h;
     loopS0 = apv.getRawParameterValue("smp_lstart")->load();
@@ -661,6 +682,31 @@ void PlayButton::paintButton(juce::Graphics& g, bool over, bool down) {
   g.setFont(juce::FontOptions(17.0f, juce::Font::bold));
   g.drawText("PLAY", juce::Rectangle<float>(x0 + h + 6.0f, r.getY(), 90.0f, r.getHeight()),
              juce::Justification::centredLeft);
+}
+
+void RecButton::paintButton(juce::Graphics& g, bool over, bool down) {
+  auto r = getLocalBounds().toFloat().reduced(0.5f);
+  const juce::Colour red(0xffe8392f);
+  const bool rec = state == 2 || state == 3;
+  const bool armed = state == 1;
+  g.setColour(rec ? red.withAlpha(0.22f) : down ? theme::panel2.brighter(0.15f) : over ? theme::panel2.brighter(0.08f) : theme::panel2);
+  g.fillRoundedRectangle(r, 4.0f);
+  g.setColour(rec || armed ? red : over ? theme::brass : theme::brassDark);
+  g.drawRoundedRectangle(r, 4.0f, 1.0f);
+  // The red light: dark when idle, blinking when waiting, lit (with a glow) when recording.
+  const float d = r.getHeight() * 0.46f;
+  auto dot = juce::Rectangle<float>(d, d).withCentre({ r.getX() + 8.0f + d * 0.5f, r.getCentreY() });
+  const bool lit = rec || (armed && blink);
+  if (lit) { g.setColour(red.withAlpha(0.3f)); g.fillEllipse(dot.expanded(3.0f)); }
+  g.setColour(lit ? red : red.withAlpha(0.35f));
+  g.fillEllipse(dot);
+  g.setColour(theme::text);
+  g.setFont(juce::FontOptions(13.0f, juce::Font::bold));
+  juce::String t = "REC";
+  if (armed) t = "WAIT";
+  if (state == 2) t = juce::String(seconds, 1) + " s";
+  if (state == 3) t = "STOP...";
+  g.drawText(t, r.withTrimmedLeft(d + 14.0f).withTrimmedRight(4.0f), juce::Justification::centredLeft);
 }
 
 
@@ -1001,7 +1047,7 @@ void AuditionPreview::paint(juce::Graphics& g) {
   g.setColour(theme::accent(5));
   theme::moduleGlyph(g, 5, { r.getCentreX(), r.getY() + 34.0f }, 20.0f, theme::accent(5), 1.2f);
   g.setFont(juce::FontOptions(14.0f, juce::Font::bold));
-  g.drawText("AUDITION", r.withY(r.getY() + 62.0f).withHeight(18.0f), juce::Justification::centred);
+  g.drawText("PRE-LISTEN", r.withY(r.getY() + 62.0f).withHeight(18.0f), juce::Justification::centred);
   g.setColour(theme::text);
   g.setFont(juce::FontOptions(12.5f));
   g.drawFittedText(file.existsAsFile() ? file.getFileName() : "Click a file to hear it",
@@ -1086,9 +1132,9 @@ SamplerPage::SamplerPage(GrimoireProcessor& p) : proc(p), view(*this) {
     s->setMouseCursor(juce::MouseCursor::LeftRightResizeCursor);
     addAndMakeVisible(*s);
   }
-  aLen = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(proc.apvts, "smp_speed", lenSlider);
-  lenSlider.setTooltip(params::tooltip("smp_speed"));
-  lenSlider.setDoubleClickReturnValue(true, 3.0);
+  aLen = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(proc.apvts, "smp_spd", lenSlider);
+  lenSlider.setTooltip(params::tooltip("smp_spd"));
+  lenSlider.setDoubleClickReturnValue(true, 9.0);
   aBpm = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(proc.apvts, "smp_bpm", bpmSlider);
   bpmSlider.setTooltip(params::tooltip("smp_bpm"));
   bpmSlider.setDoubleClickReturnValue(true, 120.0);
@@ -1130,9 +1176,20 @@ SamplerPage::SamplerPage(GrimoireProcessor& p) : proc(p), view(*this) {
   lenLabel.setText("Loop speed", juce::dontSendNotification);
   loopLenLabel.setText("Loop length (or drag the loop's edges)", juce::dontSendNotification);
   bpmLabel.setText("Tempo", juce::dontSendNotification);
-  bpmReadout.setJustificationType(juce::Justification::centredLeft);
-  bpmReadout.setColour(juce::Label::textColourId, theme::phosphor);
-  bpmReadout.setFont(juce::FontOptions(13.0f, juce::Font::bold));
+  // Tempo: big phosphor digits, easy to read at a glance.
+  bpmReadout.setJustificationType(juce::Justification::centred);
+  bpmReadout.setColour(juce::Label::textColourId, theme::phosphor.brighter(0.2f));
+  bpmReadout.setColour(juce::Label::backgroundColourId, theme::screen);
+  bpmReadout.setFont(juce::FontOptions(18.0f, juce::Font::bold));
+  bpmLabel.setColour(juce::Label::textColourId, theme::brass);
+  bpmLabel.setFont(juce::FontOptions(12.0f, juce::Font::bold));
+  bpmSlider.setColour(juce::Slider::textBoxTextColourId, theme::phosphor.brighter(0.2f));
+  bpmSlider.setColour(juce::Slider::trackColourId, theme::accent(kSamplerId).withAlpha(0.3f));
+  tempoBig.setJustificationType(juce::Justification::centredRight);
+  tempoBig.setColour(juce::Label::textColourId, theme::phosphor.brighter(0.2f));
+  tempoBig.setFont(juce::FontOptions(22.0f, juce::Font::bold));
+  tempoBig.setTooltip("The tempo the sampler plays at right now (the DAW's, the Free BPM, or the sample's own).");
+  addAndMakeVisible(tempoBig);
 
   for (auto* k : { &pitchKnob, &stretchKnob }) {
     k->setSliderStyle(juce::Slider::RotaryHorizontalVerticalDrag);
@@ -1197,6 +1254,26 @@ SamplerPage::SamplerPage(GrimoireProcessor& p) : proc(p), view(*this) {
 
   loadBtn.onClick = [this] { openChooser(); };
   removeBtn.onClick = [this] { proc.clearSample(); selection.clear(); selectionChanged(); };
+  addAndMakeVisible(recBtn);
+  recBtn.onClick = [this] { proc.toggleSamplerRecord(); timerCallback(); };
+  recBtn.setTooltip("Record your live input into the sampler, in time. Press it while stopped: recording starts "
+                    "when you press Play (or the DAW starts). Press it while playing: it starts on the next grid "
+                    "line (Grid). Press again to stop: it stops on the next grid line, and the take loads into the "
+                    "sampler (saved in Documents\\Recursive\\Recordings). Up to 4 minutes.");
+  addAndMakeVisible(clearSlicesBtn);
+  clearSlicesBtn.onClick = [this] {
+    double rate = 0.0;
+    const auto* audio = proc.getSampleAudio(rate);
+    if (audio == nullptr) return;
+    proc.editSlices("Clear slices", [audio](mmfx::SliceMap& m) {
+      const void* id = m.sampleId;
+      m.initWhole(m.length);
+      m.sampleId = id;
+      mmfx::SamplePlayer::computeNorm(audio->getReadPointer(0), audio->getReadPointer(audio->getNumChannels() > 1 ? 1 : 0), m);
+    });
+    selection.clear(); gridSel.clear(); selectionChanged();
+  };
+  clearSlicesBtn.setTooltip("Remove all slices: the sample plays whole again (Undo brings them back).");
   auto doSlice = [this](bool quantized) {
     const auto ranges = sliced() ? std::vector<std::pair<int, int>>() : gridRanges();
     proc.sliceSample(quantized, sliced() ? selection : std::set<int>(), ranges);
@@ -1509,6 +1586,27 @@ void SamplerPage::timerCallback() {
                   juce::dontSendNotification);
   removeBtn.setEnabled(audio != nullptr);
   for (auto* b : { &sliceHitsBtn, &sliceQuantBtn, &silenceBtn }) b->setEnabled(audio != nullptr);
+  clearSlicesBtn.setEnabled(audio != nullptr && sliced());
+  // Recording into the sampler.
+  proc.pollSamplerRecord();
+  {
+    const int rs = proc.recordState();
+    blinkCount = (blinkCount + 1) % 10;
+    const bool blink = blinkCount < 5;
+    if (rs != recBtn.state || blink != recBtn.blink || rs == GrimoireProcessor::REC_RECORDING) {
+      recBtn.state = rs; recBtn.blink = blink; recBtn.seconds = proc.recordSeconds();
+      recBtn.repaint();
+    }
+  }
+  // The tempo it plays at, big in the header.
+  {
+    double bpm = 0.0;
+    if (synced) bpm = proc.hostBpm.load();
+    else if (syncMode == 1) bpm = proc.apvts.getRawParameterValue("smp_bpm")->load();
+    else if (syncMode == 0 && proc.hostHasTempo.load()) bpm = proc.hostBpm.load();
+    else bpm = own;  // Own (or no DAW tempo): the sample's own tempo
+    tempoBig.setText(bpm > 0.0 ? juce::String(bpm, 1) + " BPM" : juce::String("--- BPM"), juce::dontSendNotification);
+  }
   if (name != shownName) { shownName = name; view.repaint(); }
   // Transport: the DAW runs it when synced.
   const bool playing = proc.isFreePlaying();
@@ -1566,6 +1664,10 @@ void SamplerPage::resized() {
   removeBtn.setBounds(head.removeFromRight(90).reduced(0, 2));
   head.removeFromRight(8);
   loadBtn.setBounds(head.removeFromRight(140).reduced(0, 2));
+  head.removeFromRight(8);
+  recBtn.setBounds(head.removeFromRight(96).reduced(0, 2));
+  head.removeFromRight(16);
+  tempoBig.setBounds(head.removeFromRight(170));
   info.setBounds(r.removeFromTop(22).withTrimmedLeft(2));
   r.removeFromTop(4);
   view.setBounds(r.removeFromTop(176));
@@ -1593,6 +1695,7 @@ void SamplerPage::resized() {
       x += w + gap;
     }
   }
+  clearSlicesBtn.setBounds(colArea[1].getRight() - 8 - 96, colArea[1].getY() + 4, 96, 19);
   auto inner = [](juce::Rectangle<int> a) { return a.reduced(10, 6).withTrimmedTop(18); };
   auto placeCombo = [](Labeled* l, juce::Rectangle<int> a) {
     l->label.setBounds(a.removeFromTop(15));

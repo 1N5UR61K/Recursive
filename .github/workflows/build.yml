@@ -18,16 +18,16 @@ jobs:
           - name: Windows
             os: windows-latest
             configure: cmake -B build -A x64 -T ClangCL -DMMFX_BUILD_TOOLS=OFF
-            targets: Recursive_VST3 Recursive_Standalone
+            targets: Recursive_VST3 Recursive_Standalone RecursiveCore_VST3 RecursiveCore_Standalone
           # Universal (Apple Silicon + Intel): VST3, AU and Standalone.
           - name: macOS
             os: macos-latest
             configure: cmake -B build -G Xcode -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=10.13 -DMMFX_BUILD_TOOLS=OFF
-            targets: Recursive_VST3 Recursive_AU Recursive_Standalone
+            targets: Recursive_VST3 Recursive_AU Recursive_Standalone RecursiveCore_VST3 RecursiveCore_AU RecursiveCore_Standalone
           - name: Linux
             os: ubuntu-22.04
             configure: cmake -B build -DCMAKE_BUILD_TYPE=Release
-            targets: Recursive_VST3 Recursive_Standalone mmfx_render
+            targets: Recursive_VST3 Recursive_Standalone RecursiveCore_VST3 RecursiveCore_Standalone mmfx_render
 
     steps:
       - uses: actions/checkout@v5
@@ -61,11 +61,13 @@ jobs:
         shell: bash
         run: |
           mkdir -p dist
-          ART=$(find build -type d -name "Recursive_artefacts" | head -1)
-          cp -R "$ART"/Release/VST3/*.vst3 dist/ 2>/dev/null || cp -R "$ART"/VST3/*.vst3 dist/
-          if [ -d "$ART/Release/AU" ]; then cp -R "$ART"/Release/AU/*.component dist/; fi
-          if [ -d "$ART/Release/Standalone" ]; then cp -R "$ART"/Release/Standalone/* dist/;
-          elif [ -d "$ART/Standalone" ]; then cp -R "$ART"/Standalone/* dist/; fi
+          # Both products: Recursive (instrument) and Recursive Core (effect).
+          for ART in $(find build -type d \( -name "Recursive_artefacts" -o -name "RecursiveCore_artefacts" \)); do
+            cp -R "$ART"/Release/VST3/*.vst3 dist/ 2>/dev/null || cp -R "$ART"/VST3/*.vst3 dist/
+            if [ -d "$ART/Release/AU" ]; then cp -R "$ART"/Release/AU/*.component dist/; fi
+            if [ -d "$ART/Release/Standalone" ]; then cp -R "$ART"/Release/Standalone/* dist/;
+            elif [ -d "$ART/Standalone" ]; then cp -R "$ART"/Standalone/* dist/; fi
+          done
           cp README.md dist/ 2>/dev/null || true
           ls -la dist
 

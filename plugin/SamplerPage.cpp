@@ -1,6 +1,8 @@
-﻿#include "SamplerPage.h"
+#include "SamplerPage.h"
 #include "Theme.h"
 #include "common/trigger.h"
+#include "sampler/tempo.h"
+#include "ModSlider.h"
 
 namespace {
 const int kSamplerId = 5;
@@ -44,7 +46,67 @@ float SliceView::laneLevel(float beats) {
   return juce::jlimit(0.5f, float(kLaneSteps), std::log2(2.0f / beats) + 1.0f);
 }
 
+bool SliceView::recordingShown() const {
+  const int rs = page.proc.recordState();
+  return (rs == GrimoireProcessor::REC_RECORDING || rs == GrimoireProcessor::REC_STOPPING) && page.proc.recordData(0) != nullptr;
+}
+
+// While REC runs, the take is drawn as it comes in (instead of the sample): it grows from
+// the left, and squeezes to fit once it is longer than 8 seconds.
+void SliceView::paintRecording(juce::Graphics& g) {
+  auto& p = page.proc;
+  const float* L = p.recordData(0);
+  const float* R = p.recordData(1);
+  const int n = p.recordFrames();
+  const double rate = std::max(1.0, p.recordRate());
+  const int hop = std::max(1, int(rate / 400.0));  // one peak per 2.5 ms
+  if (L != recFor || n < recUpTo) { recFor = L; recUpTo = 0; recHi.clear(); recLo.clear(); }
+  while (recUpTo + hop <= n) {  // only the new part (the audio thread has written up to n)
+    float lo = 0.0f, hi = 0.0f;
+    for (int i = recUpTo; i < recUpTo + hop; ++i) {
+      const float v = 0.5f * (L[i] + R[i]);
+      lo = std::min(lo, v); hi = std::max(hi, v);
+    }
+    recLo.push_back(lo); recHi.push_back(hi);
+    recUpTo += hop;
+  }
+  const auto r = getLocalBounds().toFloat();
+  const auto wa = waveArea();
+  g.setColour(theme::screen);
+  g.fillRoundedRectangle(r, 6.0f);
+  const double span = std::max(8.0 * rate, double(n));  // frames across the width
+  const float mid = wa.getCentreY(), hh = wa.getHeight() * 0.46f;
+  const auto red = juce::Colour(0xffe0443a);
+  g.setColour(theme::grid);
+  g.drawHorizontalLine(int(mid), wa.getX(), wa.getRight());
+  // One line per second.
+  g.setColour(theme::phosphor.withAlpha(0.18f));
+  for (int s = 1; s < int(span / rate); ++s) g.drawVerticalLine(int(wa.getX() + wa.getWidth() * float(s * rate / span)), wa.getY(), wa.getBottom());
+  g.setColour(red.withAlpha(0.85f));
+  const int cols = int(recHi.size());
+  const float perCol = float(wa.getWidth() * hop / span);
+  for (int x = int(wa.getX()); x < int(wa.getRight()); ++x) {
+    const int c0 = int((float(x) - wa.getX()) / perCol), c1 = std::max(c0 + 1, int((float(x + 1) - wa.getX()) / perCol));
+    if (c0 >= cols) break;
+    float lo = 0.0f, hi = 0.0f;
+    for (int c = c0; c < std::min(c1, cols); ++c) { lo = std::min(lo, recLo[size_t(c)]); hi = std::max(hi, recHi[size_t(c)]); }
+    g.drawVerticalLine(x, mid - hi * hh, mid - lo * hh + 1.0f);
+  }
+  // The write head.
+  const float hx = wa.getX() + float(wa.getWidth() * n / span);
+  g.setColour(red);
+  g.fillRect(juce::Rectangle<float>(hx - 1.0f, wa.getY(), 2.0f, wa.getHeight()));
+  g.setFont(juce::FontOptions(13.0f, juce::Font::bold));
+  g.drawText(juce::String(p.recordState() == GrimoireProcessor::REC_STOPPING ? "STOPPING ON THE GRID  " : "RECORDING  ") +
+                 juce::String(double(n) / rate, 1) + " s",
+             wa.reduced(8.0f, 4.0f), juce::Justification::topLeft);
+  g.setColour(theme::brassDark);
+  g.drawRoundedRectangle(r.reduced(0.5f), 6.0f, 1.0f);
+}
+
 void SliceView::timerCallback() {
+  if (recordingShown()) { wasRecording = true; repaint(); return; }
+  if (wasRecording) { wasRecording = false; recFor = nullptr; recHi.clear(); recLo.clear(); repaint(); }
   auto& pl = page.proc.getPlayer();
   const int pp = pl.playingPosition.load();
   const float ph = pl.loopPhase.load();
@@ -205,6 +267,7 @@ int SliceView::slotAt(float x) const {
 }
 
 void SliceView::paint(juce::Graphics& g) {
+  if (recordingShown()) { paintRecording(g); return; }
   double rate = 0;
   auto* audio = page.proc.getSampleAudio(rate);
   if (peaksDirty || audio != peaksFor) buildPeaks();
@@ -1001,7 +1064,8 @@ SamplerPage::Labeled* SamplerPage::knob(const char* id, const char* label) {
   l->label.setText(label, juce::dontSendNotification);
   l->label.setJustificationType(juce::Justification::centred);
   l->label.setFont(juce::FontOptions(12.5f));
-  l->knob = std::make_unique<juce::Slider>(juce::Slider::RotaryHorizontalVerticalDrag, juce::Slider::TextBoxBelow);
+  l->knob = std::make_unique<ModSlider>(juce::Slider::RotaryHorizontalVerticalDrag, juce::Slider::TextBoxBelow);
+  l->knob->setComponentID(id);  // modulation ring + right-click modulation
   l->knob->setTextBoxStyle(juce::Slider::TextBoxBelow, false, 70, 15);
   l->knob->setColour(juce::Slider::rotarySliderFillColourId, theme::accent(kSamplerId));
   l->knob->setColour(juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
@@ -1168,7 +1232,7 @@ SamplerPage::SamplerPage(GrimoireProcessor& p) : proc(p), view(*this) {
       if (auto* p = apv.getParameter(id)) p->setValueNotifyingHost(p->convertTo0to1(float(v)));
     view.repaint();
   };
-  for (auto* l : { &lenLabel, &loopLenLabel, &bpmLabel, &bpmReadout }) {
+  for (auto* l : { &lenLabel, &loopLenLabel, &bpmLabel }) {
     l->setFont(juce::FontOptions(12.0f));
     l->setColour(juce::Label::textColourId, theme::dim);
     addAndMakeVisible(*l);
@@ -1176,11 +1240,31 @@ SamplerPage::SamplerPage(GrimoireProcessor& p) : proc(p), view(*this) {
   lenLabel.setText("Loop speed", juce::dontSendNotification);
   loopLenLabel.setText("Loop length (or drag the loop's edges)", juce::dontSendNotification);
   bpmLabel.setText("Tempo", juce::dontSendNotification);
-  // Tempo: big phosphor digits, easy to read at a glance.
-  bpmReadout.setJustificationType(juce::Justification::centred);
-  bpmReadout.setColour(juce::Label::textColourId, theme::phosphor.brighter(0.2f));
-  bpmReadout.setColour(juce::Label::backgroundColourId, theme::screen);
-  bpmReadout.setFont(juce::FontOptions(18.0f, juce::Font::bold));
+  // The sample's own tempo (found in its name, heard in it, or recorded with it). A wrong
+  // guess is fixed by typing the right one, or with x2 / /2.
+  tempoBox.setJustificationType(juce::Justification::centred);
+  tempoBox.setColour(juce::Label::textColourId, theme::phosphor.brighter(0.2f));
+  tempoBox.setColour(juce::Label::backgroundColourId, theme::screen);
+  tempoBox.setColour(juce::Label::outlineColourId, theme::brassDark);
+  tempoBox.setColour(juce::Label::backgroundWhenEditingColourId, theme::screen);
+  tempoBox.setColour(juce::Label::textWhenEditingColourId, theme::text);
+  tempoBox.setFont(juce::FontOptions(16.0f, juce::Font::bold));
+  tempoBox.setEditable(false, true, false);
+  tempoBox.setTooltip("The sample's own tempo: read from its file name, heard in the audio, or the DAW's tempo when it was "
+                      "recorded. Wrong? Double-click to type the right one, or use x2 / /2. (Undoable.)");
+  tempoBox.onTextChange = [this] {
+    const double v = tempoBox.getText().retainCharacters("0123456789.,").replaceCharacter(',', '.').getDoubleValue();
+    if (v >= 20.0 && v <= 400.0) proc.setSampleTempo(v);
+  };
+  addAndMakeVisible(tempoBox);
+  for (auto* b : { &tempoX2, &tempoHalf }) {
+    b->setColour(juce::TextButton::buttonColourId, theme::panel2);
+    addAndMakeVisible(*b);
+  }
+  tempoX2.setTooltip("The sample's tempo is twice what it says (e.g. drum'n'bass read as 87: makes it 174).");
+  tempoHalf.setTooltip("The sample's tempo is half what it says (e.g. 180 that should be 90).");
+  tempoX2.onClick = [this] { if (proc.ownTempo() > 0.0) proc.setSampleTempo(proc.ownTempo() * 2.0); };
+  tempoHalf.onClick = [this] { if (proc.ownTempo() > 0.0) proc.setSampleTempo(proc.ownTempo() * 0.5); };
   bpmLabel.setColour(juce::Label::textColourId, theme::brass);
   bpmLabel.setFont(juce::FontOptions(12.0f, juce::Font::bold));
   bpmSlider.setColour(juce::Slider::textBoxTextColourId, theme::phosphor.brighter(0.2f));
@@ -1505,25 +1589,78 @@ void SamplerPage::shuffle() {
   });
 }
 
+// The last 5 folders samples were loaded from (kept in the app settings, so they survive a restart).
+namespace {
+juce::StringArray recentSampleDirs() {
+  juce::StringArray out;
+  for (const auto& d : juce::StringArray::fromLines(GrimoireProcessor::appSettings().getValue("recentSampleDirs")))
+    if (d.isNotEmpty() && juce::File(d).isDirectory()) out.addIfNotAlreadyThere(d, true);
+  out.removeRange(5, out.size());
+  return out;
+}
+
+void rememberSampleDir(const juce::File& dir) {
+  if (!dir.isDirectory()) return;
+  auto list = recentSampleDirs();
+  list.removeString(dir.getFullPathName(), true);
+  list.insert(0, dir.getFullPathName());
+  list.removeRange(5, list.size());
+  auto& s = GrimoireProcessor::appSettings();
+  s.setValue("recentSampleDirs", list.joinIntoString("\n"));
+  s.saveIfNeeded();
+}
+
+// JUCE's browser with the recent folders at the top of its folder menu.
+class SampleBrowser : public juce::FileBrowserComponent {
+ public:
+  SampleBrowser(const juce::File& start, const juce::FileFilter* filter, juce::FilePreviewComponent* preview)
+      : FileBrowserComponent(openMode | canSelectFiles, start, filter, preview) {
+    resetRecentPaths();  // (the base constructor can't see our getRoots)
+  }
+  void getRoots(juce::StringArray& names, juce::StringArray& paths) override {
+    const auto recent = recentSampleDirs();
+    for (const auto& d : recent) { names.add("Recent:  " + d); paths.add(d); }
+    if (!recent.isEmpty()) { names.add({}); paths.add({}); }  // a separator
+    FileBrowserComponent::getRoots(names, paths);
+  }
+};
+}  // namespace
+
+SamplerPage::~SamplerPage() {
+  browseBox.reset();
+  browser.reset();
+}
+
 void SamplerPage::openChooser() {
-  static juce::File lastDir;
+  if (browseBox) { browseBox->toFront(true); return; }
+  const auto recent = recentSampleDirs();
+  const juce::File start = recent.isEmpty() ? juce::File::getSpecialLocation(juce::File::userMusicDirectory) : juce::File(recent[0]);
   // Recursive's own browser (not the system one), so a file can be heard before loading it.
-  chooser = std::make_unique<juce::FileChooser>("Load a sample  (click a file to hear it)", lastDir,
-                                                GrimoireProcessor::sampleFormats(), false);
+  browseFilter = std::make_unique<juce::WildcardFileFilter>(GrimoireProcessor::sampleFormats(), juce::String(), "Audio files");
   preview = std::make_unique<AuditionPreview>(proc);
   preview->setSize(190, 220);
-  chooser->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
-                       [this](const juce::FileChooser& fc) {
-                         proc.stopAudition();
-                         auto f = fc.getResult();
-                         if (f.existsAsFile()) { lastDir = f.getParentDirectory(); loadFile(f); }
-                       },
-                       preview.get());
+  browser = std::make_unique<SampleBrowser>(start, browseFilter.get(), preview.get());
+  browseBox = std::make_unique<juce::FileChooserDialogBox>("Load a sample  (click a file to hear it)", juce::String(), *browser,
+                                                           false, browser->findColour(juce::AlertWindow::backgroundColourId));
+  browseBox->centreWithDefaultSize(nullptr);
+  juce::Component::SafePointer<SamplerPage> safe(this);
+  browseBox->enterModalState(true, juce::ModalCallbackFunction::create([safe](int result) {
+    if (safe == nullptr) return;
+    safe->proc.stopAudition();
+    const juce::File f = (result != 0 && safe->browser) ? safe->browser->getSelectedFile(0) : juce::File();
+    juce::MessageManager::callAsync([safe] {  // not inside the dialog's own callback
+      if (safe == nullptr) return;
+      safe->browseBox.reset();
+      safe->browser.reset();
+    });
+    if (f.existsAsFile()) safe->loadFile(f);
+  }), false);
 }
 
 void SamplerPage::loadFile(const juce::File& f) {
   juce::String err;
   if (proc.loadSample(f, err)) {
+    rememberSampleDir(f.getParentDirectory());
     if (auto* sp = proc.apvts.getParameter("in_src"))
       if (juce::roundToInt(sp->convertFrom0to1(sp->getValue())) == 0)
         sp->setValueNotifyingHost(sp->convertTo0to1(1.0f));
@@ -1548,23 +1685,25 @@ void SamplerPage::timerCallback() {
   const double own = proc.ownTempo();
   if (audio) {
     const double beats = proc.currentBeats();
-    const double clock = proc.getPlayer().clockBpm();
-    t << name << "   |   own tempo " << juce::String(own, 1) << " BPM   |   " << juce::String(beats, beats < 1 ? 2 : 1)
-      << " beats   |   playing at " << juce::String(clock > 0 ? clock : own, 1) << " BPM   |   "
+    const bool whole = std::abs(beats - std::round(beats)) < 0.01;
+    t << name << "   |   " << juce::String(beats, whole ? 0 : 2) << " beats (tempo " << mmfx::tempoSourceName(proc.tempoSource())
+      << ")   |   "
       << (synced ? "synced to DAW" : syncMode == 0 ? "no DAW tempo: Play / Stop" : syncMode == 2 ? "own tempo: Play / Stop" : "free: Play / Stop")
       << "   |   " << (m.count > 1 ? juce::String(m.count) + " slices" : juce::String("not sliced"));
   }
   info.setText(t, juce::dontSendNotification);
   // Tempo: an editable BPM in Free, a read-out of the DAW's or the sample's tempo otherwise.
+  // Free: the Free BPM. DAW / Own: the sample's own tempo (what the loop is cut to).
   const bool freeMode = syncMode == 1;
   bpmSlider.setVisible(freeMode);
-  bpmReadout.setVisible(!freeMode);
-  bpmLabel.setText(freeMode ? "Tempo (Free)" : syncMode == 2 ? "Tempo (Own)" : "Tempo (DAW)", juce::dontSendNotification);
-  {
-    juce::String r;
-    if (syncMode == 0) r = proc.hostHasTempo.load() ? juce::String(proc.hostBpm.load(), 1) + " BPM" : juce::String("no DAW tempo");
-    else r = audio ? juce::String(own, 1) + " BPM" : juce::String("-");
-    bpmReadout.setText(r, juce::dontSendNotification);
+  for (juce::Component* c : { (juce::Component*)&tempoBox, (juce::Component*)&tempoX2, (juce::Component*)&tempoHalf })
+    c->setVisible(!freeMode);
+  tempoX2.setEnabled(audio != nullptr);
+  tempoHalf.setEnabled(audio != nullptr);
+  bpmLabel.setText(freeMode ? "Tempo (Free)" : "Sample tempo", juce::dontSendNotification);
+  if (!tempoBox.isBeingEdited()) {
+    const juce::String tr = audio ? juce::String(own, 2).trimCharactersAtEnd("0").trimCharactersAtEnd(".") : juce::String("-");
+    if (tempoBox.getText() != tr) tempoBox.setText(tr, juce::dontSendNotification);
   }
   // Loop length slider follows the loop (dragged above the waveform, undo, automation).
   if (!loopLenDragging) {
@@ -1729,7 +1868,14 @@ void SamplerPage::resized() {
       lenSlider.setBounds(l1);
       bpmLabel.setBounds(l2.removeFromTop(15));
       bpmSlider.setBounds(l2);
-      bpmReadout.setBounds(l2);
+      {
+        auto t = l2;
+        tempoHalf.setBounds(t.removeFromRight(24));
+        t.removeFromRight(2);
+        tempoX2.setBounds(t.removeFromRight(24));
+        t.removeFromRight(3);
+        tempoBox.setBounds(t);
+      }
     }
     a.removeFromTop(5);
     loopLenLabel.setBounds(a.removeFromTop(15));

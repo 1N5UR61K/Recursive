@@ -3,6 +3,7 @@
 #include <juce_audio_processors/juce_audio_processors.h>
 #include "PluginProcessor.h"
 #include "Visualizers.h"
+#include "ModSlider.h"
 #include "Theme.h"
 #include "common/trigger.h"
 
@@ -45,7 +46,7 @@ class SlotCard : public juce::Component, public juce::DragAndDropTarget {
  private:
   GrimoireView& editor;
   juce::ToggleButton power;
-  juce::Slider mix;
+  ModSlider mix;
   juce::TextButton left { "<" }, right { ">" };
   std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> aPower;
   std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> aMix;
@@ -139,7 +140,7 @@ class GrimoireView : public juce::Component,
   void fileDragEnter(const juce::StringArray&, int, int) override { dropHover = true; repaint(); }
   void fileDragExit(const juce::StringArray&) override { dropHover = false; repaint(); }
   // Some hosts drag clips as text (a path or file:// link) instead of files.
-  bool isInterestedInTextDrag(const juce::String& text) override { return audioFileFromText(text).existsAsFile(); }
+  bool isInterestedInTextDrag(const juce::String& text) override { return !edition::kCore && audioFileFromText(text).existsAsFile(); }
   void textDropped(const juce::String& text, int, int) override;
   void textDragEnter(const juce::String&, int, int) override { dropHover = true; repaint(); }
   void textDragExit(const juce::String&) override { dropHover = false; repaint(); }
@@ -147,6 +148,9 @@ class GrimoireView : public juce::Component,
   void loadSampleFile(const juce::File& f);  // also used by the test app
   bool keyPressed(const juce::KeyPress&) override;  // Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z, space = play / stop
   juce::Component* getPage() { return page.get(); }
+  GrimoireProcessor& processor() { return proc; }
+  // A message in the footer (instead of the hovered control's tip) for a moment.
+  void showHint(const juce::String& text);
   // Standalone: no system title bar; drag the window by the empty header.
   void mouseDown(const juce::MouseEvent&) override;
   void mouseDrag(const juce::MouseEvent&) override;
@@ -174,13 +178,14 @@ class GrimoireView : public juce::Component,
   std::vector<std::unique_ptr<SlotCard>> cards;  // indexed by module id
   std::unique_ptr<juce::Component> page;  // a ModulePage or the SamplerPage
   int selected = 4;
-  juce::Slider inGain, outGain;
+  ModSlider inGain, outGain;
   juce::Label inLabel, outLabel, info;
   juce::TextButton resetOrder { "Default order" };
   juce::ComboBox sourceBox;
   SamplerCard sampleButton;
   juce::TextButton undoBtn { "Undo" }, redoBtn { "Redo" };
   juce::String tipText;  // the last hovered control's tip, shown in the footer
+  juce::uint32 hintUntil = 0;  // showHint: keep it until then
   void updateTip();
   juce::Image backdrop;
   std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> aSource;

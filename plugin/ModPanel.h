@@ -4,12 +4,13 @@
 #include <juce_gui_basics/juce_gui_basics.h>
 #include <juce_audio_processors/juce_audio_processors.h>
 #include "PluginProcessor.h"
+#include "ModSlider.h"
 
 class ModPanel;
 
 // A small knob with its name and value written under it.
 struct ModKnob {
-  juce::Slider slider;
+  ModSlider slider;
   juce::Label label;
   juce::String name;
   std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> att;
@@ -127,6 +128,13 @@ class ModPanel : public juce::Component, private juce::Timer {
   int current = 0;
   std::unique_ptr<ModSlotEditor> editor;
   juce::Rectangle<int> tabsArea, matrixArea;
+  // The matrix: 32 numbered rows in a scrolling list.
+  struct MatrixList : juce::Component {
+    void paint(juce::Graphics&) override;
+    int rowH = 24, gap = 4, numW = 22;
+  };
+  MatrixList matrixList;
+  juce::Viewport matrixView;
   struct Row {
     juce::ComboBox src, dst;
     juce::Slider amt;

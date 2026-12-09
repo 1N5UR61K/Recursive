@@ -130,10 +130,10 @@ inline const char* tooltip(const juce::String& id) {
     { "flt_release", "How quickly the cutoff falls back after the input gets quieter." },
     // Morphic
     { "wrp_carrier", "The oscillator wave: sine, triangle, saw, square (Pulse Width knob) or wavetable (load one, or make one from the sampler's sample; WT Position knob). Sidechain = the sidechain input as the cross-mod carrier (in Synth mode it plays a sine)." },
-    { "wrp_pw", "Square wave: pulse width. 50% = a hollow square, lower or higher = thinner, nasal pulses." },
-    { "wrp_wtpos", "Wavetable: which wave of the table plays (sweep it, or modulate it, to morph through the table)." },
+    { "wrp_pw", "Square wave: pulse width. 50% = a hollow square, lower or higher = thinner, nasal pulses. (In Synth mode it takes the Algorithm knob's place; in Cross-mod, modulate it from the mod matrix.)" },
+    { "wrp_wtpos", "Wavetable: which wave of the table plays (sweep it, or modulate it, to morph through the table). (In Synth mode it takes the Algorithm knob's place; in Cross-mod, modulate it from the mod matrix.)" },
     // Modulation
-    { "mod_type", "What this modulator is: LFO, Envelope Follower (follows the input's loudness), Random, AD (attack/decay), Shape (draw your own curve), Step Mod (up to 32 steps) or Macro (one knob for up to 4 targets). Off = empty slot." },
+    { "mod_type", "What this modulator is: LFO, Envelope Follower (follows the input's loudness), Random, AD (attack/decay), Shape (draw your own curve), Step Mod (up to 32 steps) or Macro (one knob that moves all its targets). Off = empty slot. Tip: right-click any knob to modulate it." },
     { "mod_sync", "Free = runs at its own Rate (Hz). Sync = follows the tempo and lines up with the song position." },
     { "mod_rate", "Speed in Hz (cycles per second), used when Free is selected." },
     { "mod_note", "Speed as a note value (1/4 = one cycle per beat; dotted and triplet too), used when Sync is selected." },
@@ -159,7 +159,7 @@ inline const char* tooltip(const juce::String& id) {
     { "mm_src", "Mod matrix: which modulator drives this row." },
     { "mm_dst", "Mod matrix: what it moves (any knob of the modules, the sampler, or another modulator)." },
     { "mm_amt", "Mod matrix: how much, and in which direction (left = inverted). 100% sweeps the whole range of the target." },
-    { "wrp_algo", "Cross-mod: how the two signals are combined, sweeping through: crossfade, fold, ring mod, digital XOR, compare, spectral, vocoder." },
+    { "wrp_algo", "Cross-mod: how the two signals are combined, sweeping through: crossfade, fold, ring mod, digital XOR, compare, spectral, vocoder. (In Synth mode this knob becomes Pulse Width for Square, WT Position for Wavetable.)" },
     { "wrp_timbre", "Cross-mod: fine character of the algorithm. Synth: wavefolding, from pure to buzzy." },
     { "wrp_pitch", "Pitch of the internal oscillator. Follows MIDI notes when MIDI Pitch is on." },
     { "wrp_level", "How hard your input drives the modulation." },

@@ -1,4 +1,5 @@
 #include "ModPanel.h"
+#include "PluginEditor.h"
 #include "Theme.h"
 
 using mmfx::ModData;
@@ -474,8 +475,8 @@ void ModSlotEditor::paint(juce::Graphics& g) {
   if (shownType == Modulator::MACRO) {
     g.setColour(theme::dim);
     g.setFont(juce::FontOptions(12.0f));
-    g.drawFittedText("Route the Macro to up to 4 targets in the matrix below (each row: Source = this Mod, a Target and "
-                     "an Amount). Then this one knob moves them all.",
+    g.drawFittedText("Route the Macro to as many targets as you like: right-click any knob and pick this Mod, or use the "
+                     "matrix below. Then this one knob moves them all.",
                      getLocalBounds().withTrimmedTop(getHeight() - 60).reduced(8, 0), juce::Justification::centred, 3);
   }
 }
@@ -613,6 +614,7 @@ ModPanel::ModPanel(GrimoireProcessor& p) : proc(p) {
     auto flush = [&] { if (group.isNotEmpty() && sub.getNumItems() > 0) root->addSubMenu(group, sub); sub = {}; };
     for (size_t i = 0; i < dests.size(); ++i) {
       const auto g = groupOf(dests[i]);
+      if (edition::kCore && g == "Sampler") continue;  // Recursive Core has no sampler
       if (g != group) { flush(); group = g; }
       auto* prm = proc.apvts.getParameter(dests[i]);
       sub.addItem(int(i) + 2, prm ? prm->getName(64) : dests[i]);
@@ -632,9 +634,15 @@ ModPanel::ModPanel(GrimoireProcessor& p) : proc(p) {
     row->dst.setTooltip(params::tooltip("mm_dst"));
     row->amt.setTooltip(params::tooltip("mm_amt"));
     for (juce::Component* c : { (juce::Component*)&row->src, (juce::Component*)&row->dst, (juce::Component*)&row->amt })
-      addAndMakeVisible(*c);
+      matrixList.addAndMakeVisible(*c);
     rows[size_t(r)] = std::move(row);
   }
+  matrixView.setViewedComponent(&matrixList, false);
+  matrixView.setScrollBarsShown(true, false);
+  matrixView.setScrollBarThickness(8);
+  matrixView.getVerticalScrollBar().setColour(juce::ScrollBar::thumbColourId, theme::accent(5));  // the sampler's green
+  matrixView.setSingleStepSizes(0, 28);
+  addAndMakeVisible(matrixView);
   selectSlot(int(proc.apvts.state.getProperty("modSlot", 0)));
   startTimerHz(30);
 }
@@ -715,10 +723,19 @@ void ModPanel::paint(juce::Graphics& g) {
   g.setColour(theme::brass);
   g.setFont(juce::FontOptions(11.5f, juce::Font::bold));
   auto h = matrixArea.toFloat().removeFromTop(18.0f);
-  g.drawText("MOD MATRIX", h, juce::Justification::left);
+  g.drawText("MOD MATRIX  (" + juce::String(GrimoireProcessor::kRows) + " rows, scroll)", h, juce::Justification::left);
   g.setColour(theme::dim);
   g.setFont(juce::FontOptions(10.5f));
-  g.drawText("source  >  target  :  amount", h, juce::Justification::right);
+  g.drawText("or right-click any knob", h, juce::Justification::right);
+}
+
+void ModPanel::MatrixList::paint(juce::Graphics& g) {
+  g.setFont(juce::FontOptions(10.5f, juce::Font::bold));
+  for (int r = 0; r < GrimoireProcessor::kRows; ++r) {
+    const auto line = juce::Rectangle<int>(0, r * (rowH + gap), numW, rowH);
+    g.setColour(theme::dim);
+    g.drawText(juce::String(r + 1), line, juce::Justification::centredRight);
+  }
 }
 
 void ModPanel::resized() {
@@ -726,18 +743,151 @@ void ModPanel::resized() {
   r.removeFromTop(32);
   tabsArea = r.removeFromTop(50);
   r.removeFromTop(10);
-  const int rowH = 24, gap = 4;
-  matrixArea = r.removeFromBottom(18 + 6 + GrimoireProcessor::kRows * (rowH + gap));
+  const int rowH = matrixList.rowH, gap = matrixList.gap, shown = 8;  // 8 rows visible, the rest scroll
+  matrixArea = r.removeFromBottom(18 + 6 + shown * (rowH + gap));
   r.removeFromBottom(10);
   if (editor) editor->setBounds(r);
-  auto m = matrixArea.withTrimmedTop(24);
+  matrixView.setBounds(matrixArea.withTrimmedTop(24));
+  matrixList.setSize(matrixView.getWidth() - matrixView.getScrollBarThickness() - 2, GrimoireProcessor::kRows * (rowH + gap));
+  auto m = matrixList.getLocalBounds();
   for (auto& row : rows) {
     auto line = m.removeFromTop(rowH);
     m.removeFromTop(gap);
-    row->src.setBounds(line.removeFromLeft(78));
-    line.removeFromLeft(6);
-    row->amt.setBounds(line.removeFromRight(92));
-    line.removeFromRight(6);
+    line.removeFromLeft(matrixList.numW + 5);
+    row->src.setBounds(line.removeFromLeft(70));
+    line.removeFromLeft(5);
+    row->amt.setBounds(line.removeFromRight(84));
+    line.removeFromRight(5);
     row->dst.setBounds(line);
   }
+}
+
+// ---- Right-click modulation on any knob ---------------------------------------------------
+
+GrimoireProcessor* ModSlider::processor() const {
+  if (auto* v = findParentComponentOfClass<GrimoireView>()) return &v->processor();
+  return nullptr;
+}
+
+int ModSlider::targetIndex() const {
+  const auto& d = params::modDestinations();
+  const auto id = getComponentID();
+  if (id.isEmpty()) return -1;
+  for (size_t i = 0; i < d.size(); ++i)
+    if (d[i] == id) return int(i);
+  return -1;
+}
+
+void ModSlider::hint(const juce::String& text) {
+  if (auto* v = findParentComponentOfClass<GrimoireView>()) v->showHint(text);
+}
+
+void ModSlider::mouseDown(const juce::MouseEvent& e) {
+  if (e.mods.isPopupMenu() && isEnabled() && targetIndex() >= 0 && processor() != nullptr) {
+    rightDown = true;
+    amountDrag = false;
+    dragRow = -1;
+    return;
+  }
+  juce::Slider::mouseDown(e);
+}
+
+void ModSlider::mouseDrag(const juce::MouseEvent& e) {
+  if (!rightDown) { juce::Slider::mouseDrag(e); return; }
+  auto* p = processor();
+  const int dest = targetIndex();
+  if (p == nullptr || dest < 0) return;
+  auto& apv = p->apvts;
+  auto raw = [&](int r, const char* w) { return juce::roundToInt(apv.getRawParameterValue(params::rowId(r, w))->load()); };
+  const juce::String name = apv.getParameter(getComponentID())->getName(64);
+  if (!amountDrag) {
+    if (e.getDistanceFromDragStart() < 4) return;
+    amountDrag = true;
+    // The row to set: the selected modulator's (the sidebar's tab) on this knob, else the
+    // last one on it; with none, a new row for the selected modulator.
+    const int sel = juce::jlimit(1, GrimoireProcessor::kMods, int(apv.state.getProperty("modSlot", 0)) + 1);
+    int mine = -1, any = -1;
+    for (int r = 0; r < GrimoireProcessor::kRows; ++r)
+      if (raw(r, "dst") == dest + 1 && raw(r, "src") >= 1) { any = r; if (raw(r, "src") == sel) mine = r; }
+    dragRow = mine >= 0 ? mine : any;
+    if (dragRow < 0) {
+      dragRow = p->freeModRow();
+      if (dragRow < 0) { hint("The mod matrix is full (32 rows): remove a row first."); return; }
+      p->setModRow(dragRow, sel, dest + 1, 0.0f, "Modulate " + name);
+    }
+    if (auto* a = apv.getParameter(params::rowId(dragRow, "amt"))) {
+      dragStart = a->convertFrom0to1(a->getValue());
+      a->beginChangeGesture();
+    }
+  }
+  if (dragRow < 0) return;
+  if (auto* a = apv.getParameter(params::rowId(dragRow, "amt"))) {
+    const float fine = e.mods.isShiftDown() ? 0.2f : 1.0f;
+    const float v = juce::jlimit(-1.0f, 1.0f, dragStart - fine * float(e.getDistanceFromDragStartY()) / 150.0f);
+    a->setValueNotifyingHost(a->convertTo0to1(v));
+    hint("Mod " + juce::String(raw(dragRow, "src")) + "  >  " + name + "   amount " + juce::String(juce::roundToInt(v * 100.0f)) +
+         "%   (row " + juce::String(dragRow + 1) + ")");
+  }
+}
+
+void ModSlider::mouseUp(const juce::MouseEvent& e) {
+  if (!rightDown) { juce::Slider::mouseUp(e); return; }
+  rightDown = false;
+  auto* p = processor();
+  if (p == nullptr) return;
+  if (amountDrag) {
+    amountDrag = false;
+    if (dragRow >= 0)
+      if (auto* a = p->apvts.getParameter(params::rowId(dragRow, "amt"))) a->endChangeGesture();
+    return;
+  }
+  showMenu(*p, targetIndex());
+}
+
+void ModSlider::showMenu(GrimoireProcessor& p, int dest) {
+  if (dest < 0) return;
+  auto& apv = p.apvts;
+  auto raw = [&](int r, const char* w) { return juce::roundToInt(apv.getRawParameterValue(params::rowId(r, w))->load()); };
+  const juce::String name = apv.getParameter(getComponentID())->getName(64);
+  juce::PopupMenu m;
+  m.addSectionHeader("Modulate " + name + " with");
+  juce::Component::SafePointer<ModSlider> safe(this);
+  int used = 0;
+  for (int s = 0; s < GrimoireProcessor::kMods; ++s) {
+    int row = -1;
+    for (int r = 0; r < GrimoireProcessor::kRows; ++r)
+      if (raw(r, "src") == s + 1 && raw(r, "dst") == dest + 1) { row = r; break; }
+    if (row >= 0) ++used;
+    const int type = juce::roundToInt(apv.getRawParameterValue(params::modId(s, "type"))->load());
+    juce::String label = "Mod " + juce::String(s + 1) + "   (" + (type == 0 ? juce::String("off") : juce::String(Modulator::typeName(type))) + ")";
+    if (row >= 0) label << "   " << juce::roundToInt(apv.getRawParameterValue(params::rowId(row, "amt"))->load() * 100.0f) << "%";
+    juce::PopupMenu::Item item(label);
+    item.setColour(ModPanel::slotColour(s)).setTicked(row >= 0);
+    item.setAction([safe, s, row, dest, name] {
+      if (safe == nullptr) return;
+      auto* pp = safe->processor();
+      if (pp == nullptr) return;
+      if (row >= 0) { pp->setModRow(row, 0, 0, 0.5f, "Remove modulation"); safe->hint("Removed Mod " + juce::String(s + 1) + " from " + name + "."); return; }
+      const int fr = pp->freeModRow();
+      if (fr < 0) { safe->hint("The mod matrix is full (32 rows): remove a row first."); return; }
+      pp->setModRow(fr, s + 1, dest + 1, 0.5f, "Modulate " + name);
+      safe->hint("Mod " + juce::String(s + 1) + " > " + name + " at 50% (row " + juce::String(fr + 1) +
+                 "). Right-click + drag the knob to set how much.");
+    });
+    m.addItem(item);
+  }
+  if (used > 0) {
+    m.addSeparator();
+    m.addItem("Remove all modulation from this knob", [safe, dest] {
+      if (safe == nullptr) return;
+      auto* pp = safe->processor();
+      if (pp == nullptr) return;
+      for (int r = 0; r < GrimoireProcessor::kRows; ++r)
+        if (juce::roundToInt(pp->apvts.getRawParameterValue(params::rowId(r, "dst"))->load()) == dest + 1)
+          pp->setModRow(r, 0, 0, 0.5f, "Remove modulation");
+    });
+  }
+  m.addSeparator();
+  m.addItem("Right-click + drag up / down on the knob sets the amount", false, false, nullptr);
+  m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(this));
 }

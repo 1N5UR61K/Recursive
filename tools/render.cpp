@@ -10,6 +10,7 @@
 #include <vector>
 #include "chain.h"
 #include "sampler/sample_player.h"
+#include "sampler/tempo.h"
 #include "common/wavetable.h"
 #include "mod/modulators.h"
 #include <memory>
@@ -368,8 +369,154 @@ static void testSampler(int sr) {
   printf("scales: %d, e.g. %s / %s / %s\n", Scales::count(), Scales::name(17), Scales::name(19), Scales::name(26));
 }
 
+// ---- Tempo detection: synthetic drum loops (kick / snare / hats) at known tempos ----
+static std::vector<float> drumLoop(int sr, double bpm, double seconds, const char* kick, const char* snare,
+                                   const char* hats, double offsetBeats = 0.0, unsigned seed = 1) {
+  const int n = int(seconds * sr);
+  std::vector<float> out(size_t(n), 0.0f);
+  std::mt19937 rng(seed);
+  std::uniform_real_distribution<float> uni(-1.0f, 1.0f);
+  const double stepSec = 60.0 / bpm / 4.0;  // 16ths
+  const int steps = int(seconds / stepSec) + 2;
+  for (int s = -1; s < steps; ++s) {
+    const int st = ((s % 16) + 16) % 16;
+    const int at = int((s * stepSec + offsetBeats * 60.0 / bpm) * sr);
+    auto add = [&](int len, auto fn) {
+      for (int i = 0; i < len; ++i) { const int p = at + i; if (p >= 0 && p < n) out[size_t(p)] += fn(i); }
+    };
+    if (kick[st] == 'x')
+      add(int(0.25 * sr), [&](int i) { const double t = double(i) / sr; return float(0.9 * std::sin(2 * 3.14159 * (50 * t + 70 * 0.04 * (1 - std::exp(-t / 0.04)))) * std::exp(-t / 0.09)); });
+    if (snare[st] == 'x')
+      add(int(0.15 * sr), [&](int i) { const double t = double(i) / sr; return float((0.5 * uni(rng) + 0.3 * std::sin(2 * 3.14159 * 190 * t)) * std::exp(-t / 0.05)); });
+    if (hats[st] == 'x') {
+      float last = 0.0f;
+      add(int(0.04 * sr), [&](int i) { const float v = uni(rng); const float h = v - last; last = v; return float(0.18 * h * std::exp(-double(i) / sr / 0.012)); });
+    }
+  }
+  return out;
+}
+
+static void testTempo(int sr) {
+  printf("-- Tempo from file names --\n");
+  struct N { const char* name; double expect; };
+  for (auto t : { N{ "Break 172 bpm.wav", 172 }, N{ "dnb_174_Am.wav", 174 }, N{ "120BPM house loop.wav", 120 },
+                  N{ "kick 909.wav", 0 }, N{ "Recording 2026-12-09 14-03-22.wav", 0 }, N{ "Loop01 92.5.wav", 92.5 },
+                  N{ "bpm140_garage.wav", 140 }, N{ "pad C3 4bars.wav", 0 } }) {
+    bool sure = false;
+    const double v = tempoFromName(t.name, &sure);
+    printf("  %-36s -> %6.1f %s  %s\n", t.name, v, sure ? "(sure)" : "(maybe)", std::abs(v - t.expect) < 0.01 ? "ok" : "WRONG");
+  }
+  printf("-- Tempo heard in the audio (synthetic drum loops) --\n");
+  struct L { const char* what; double bpm; double secs; const char* k; const char* s; const char* h; double off; };
+  const L loops[] = {
+    { "four to the floor 128", 128, 15.0, "x...x...x...x...", "....x.......x...", "..x...x...x...x.", 0.0 },
+    { "dnb 172 (8th hats)", 172, 11.16, "x.........x.....", "....x.......x...", "x.x.x.x.x.x.x.x.", 0.0 },
+    { "dnb 174 (16th hats)", 174, 11.03, "x.........x.....", "....x.......x...", "xxxxxxxxxxxxxxxx", 0.0 },
+    { "hip hop 90 (8th hats)", 90, 10.67, "x......x..x.....", "....x.......x...", "x.x.x.x.x.x.x.x.", 0.0 },
+    { "dubstep 140 half-time", 140, 13.71, "x.........x.....", "........x.......", "x.x.x.x.x.x.x.x.", 0.0 },
+    { "house 124, odd length, off-beat start", 124, 13.37, "x...x...x...x...", "....x.......x...", "..x...x...x...x.", 0.37 },
+    { "techno 135", 135, 14.22, "x...x...x...x...", "................", "..x...x...x...x.", 0.0 },
+    { "breakbeat 100", 100, 9.6, "x.....x...x.....", "....x.......x..x", "x.x.x.x.x.x.x.x.", 0.0 },
+  };
+  int ok = 0, total = 0;
+  for (const auto& lp : loops) {
+    auto a = drumLoop(sr, lp.bpm, lp.secs, lp.k, lp.s, lp.h, lp.off);
+    double conf = 0.0;
+    const auto t0 = std::chrono::steady_clock::now();
+    const double v = detectTempo(a.data(), a.data(), int(a.size()), sr, &conf);
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    const bool good = std::abs(v - lp.bpm) < 0.6;
+    ok += good; ++total;
+    printf("  %-40s expect %5.1f  heard %6.2f  confidence %4.2f  (%.0f ms)  %s\n", lp.what, lp.bpm, v, conf, ms,
+           good ? "ok" : (std::abs(v * 2 - lp.bpm) < 1 || std::abs(v / 2 - lp.bpm) < 1) ? "OCTAVE" : "WRONG");
+  }
+  printf("  %d of %d right\n", ok, total);
+  // The whole guess: an 8-bar 172 loop, named and unnamed; a noise one-shot.
+  auto dnb = drumLoop(sr, 172, 8 * 4 * 60.0 / 172, "x.........x.....", "....x.......x...", "x.x.x.x.x.x.x.x.");
+  for (const char* nm : { "Amen 172bpm.wav", "loop.wav", "dnb 172.wav" }) {
+    auto g = guessTempo(nm, dnb.data(), dnb.data(), int(dnb.size()), sr);
+    printf("  guess %-18s -> %6.2f BPM, %5.2f beats (%s)\n", nm, g.bpm, g.beats, tempoSourceName(g.source));
+  }
+  std::vector<float> noise(size_t(sr) * 3);
+  std::mt19937 rng(3);
+  std::uniform_real_distribution<float> uni(-0.3f, 0.3f);
+  for (auto& v : noise) v = uni(rng);
+  auto gn = guessTempo("texture.wav", noise.data(), noise.data(), int(noise.size()), sr);
+  double nc = 0.0;
+  detectTempo(noise.data(), noise.data(), int(noise.size()), sr, &nc);
+  printf("  guess noise 3 s          -> %6.2f BPM, %5.2f beats (%s, confidence %.2f)\n", gn.bpm, gn.beats,
+         tempoSourceName(gn.source), nc);
+  // A pad (no drums): slow chord swells.
+  std::vector<float> pad(size_t(sr) * 6);
+  for (size_t i = 0; i < pad.size(); ++i) {
+    const double t = double(i) / sr;
+    pad[i] = float(0.2 * (std::sin(2 * 3.14159 * 220 * t) + std::sin(2 * 3.14159 * 277 * t)) * (0.6 + 0.4 * std::sin(t * 0.9)));
+  }
+  double pc = 0.0;
+  const double pv = detectTempo(pad.data(), pad.data(), int(pad.size()), sr, &pc);
+  auto gp = guessTempo("pad.wav", pad.data(), pad.data(), int(pad.size()), sr);
+  printf("  pad 6 s: heard %.2f (confidence %.2f) -> %6.2f BPM (%s)\n", pv, pc, gp.bpm, tempoSourceName(gp.source));
+  // A long "live recording": 40 s of 128 BPM starting anywhere.
+  auto rec = drumLoop(sr, 128, 40.3, "x...x...x...x...", "....x.......x...", "..x...x...x...x.", 1.37, 7);
+  auto gr = guessTempo("Recording.wav", rec.data(), rec.data(), int(rec.size()), sr);
+  printf("  40 s recording at 128    -> %6.2f BPM, %5.2f beats (%s)\n", gr.bpm, gr.beats, tempoSourceName(gr.source));
+}
+
+// Minimal WAV reader (16 / 24 / 32-bit PCM, 32-bit float) for "mmfx_render tempo <files>".
+static bool readWav(const std::string& path, std::vector<float>& l, std::vector<float>& r, int& sr) {
+  FILE* f = fopen(path.c_str(), "rb");
+  if (!f) return false;
+  std::vector<unsigned char> d;
+  unsigned char buf[65536];
+  size_t got;
+  while ((got = fread(buf, 1, sizeof buf, f)) > 0) d.insert(d.end(), buf, buf + got);
+  fclose(f);
+  if (d.size() < 44 || memcmp(d.data(), "RIFF", 4) != 0) return false;
+  auto u16 = [&](size_t p) { return unsigned(d[p] | (d[p + 1] << 8)); };
+  auto u32 = [&](size_t p) { return unsigned(d[p] | (d[p + 1] << 8) | (d[p + 2] << 16) | (unsigned(d[p + 3]) << 24)); };
+  int fmt = 1, ch = 2, bits = 16;
+  for (size_t p = 12; p + 8 <= d.size();) {
+    const unsigned sz = u32(p + 4);
+    if (memcmp(&d[p], "fmt ", 4) == 0) { fmt = int(u16(p + 8)); ch = int(u16(p + 10)); sr = int(u32(p + 12)); bits = int(u16(p + 22)); if (fmt == 0xFFFE) fmt = int(u16(p + 32)); }
+    if (memcmp(&d[p], "data", 4) == 0) {
+      const int bps = bits / 8, frames = int(std::min<size_t>(sz, d.size() - p - 8) / size_t(bps * ch));
+      l.resize(size_t(frames)); r.resize(size_t(frames));
+      for (int i = 0; i < frames; ++i)
+        for (int c = 0; c < std::min(ch, 2); ++c) {
+          const size_t q = p + 8 + size_t(i * ch + c) * size_t(bps);
+          float v = 0.0f;
+          if (fmt == 3 && bits == 32) memcpy(&v, &d[q], 4);
+          else if (bits == 16) v = float(short(u16(q))) / 32768.0f;
+          else if (bits == 24) v = float(int((d[q] << 8) | (d[q + 1] << 16) | (unsigned(d[q + 2]) << 24)) >> 8) / 8388608.0f;
+          else if (bits == 32) v = float(int(u32(q))) / 2147483648.0f;
+          (c == 0 ? l : r)[size_t(i)] = v;
+        }
+      if (ch == 1) r = l;
+      return frames > 0;
+    }
+    p += 8 + sz + (sz & 1);
+  }
+  return false;
+}
+
 int main(int argc, char** argv) {
   if (argc > 1 && std::string(argv[1]) == "diag") { diagTrigger(48000); return 0; }
+  if (argc > 2 && std::string(argv[1]) == "tempo") {
+    for (int i = 2; i < argc; ++i) {
+      std::vector<float> l, r;
+      int sr = 44100;
+      if (!readWav(argv[i], l, r, sr)) { printf("%s: can't read\n", argv[i]); continue; }
+      double conf = 0.0;
+      const double heard = detectTempo(l.data(), r.data(), int(l.size()), sr, &conf);
+      std::string name = argv[i];
+      name = name.substr(name.find_last_of("/\\") + 1);
+      auto g = guessTempo(name, l.data(), r.data(), int(l.size()), sr);
+      printf("%-50s %6.2f s  heard %6.2f (conf %5.2f)  ->  %6.2f BPM, %6.2f beats (%s)\n", name.c_str(),
+             double(l.size()) / sr, heard, conf, g.bpm, g.beats, tempoSourceName(g.source));
+    }
+    return 0;
+  }
+  if (argc > 1 && std::string(argv[1]) == "tempo") { testTempo(44100); return 0; }
   if (argc > 1 && std::string(argv[1]) == "sampler") { testSampler(48000); return 0; }
   int sr = argc > 1 ? atoi(argv[1]) : 48000;
   int block = argc > 2 ? atoi(argv[2]) : 256;

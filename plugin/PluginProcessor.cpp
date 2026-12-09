@@ -2,6 +2,7 @@
 #include "PluginEditor.h"
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <thread>
+#include "sampler/tempo.h"
 
 using APF = juce::AudioParameterFloat;
 using APB = juce::AudioParameterBool;
@@ -66,7 +67,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout params::createLayout() {
   choice("in_src", "Input Source", { "Live Input", "Sample", "Live + Sample", "Sample as Sidechain" }, 0);
 
   // Slots: on/off + mix
-  const bool defOn[] = { true, true, false, false, true };
+  const bool defOn[] = { false, false, false, false, false };  // v1.0: everything starts off
   const float defMix[] = { 1.0f, 1.0f, 0.5f, 0.5f, 0.4f };
   for (int m = 0; m < Chain::kSlots; ++m) {
     juce::String pre = params::slotPrefix(m);
@@ -272,7 +273,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout params::createLayout() {
                                         attr([](float v) { return percent(v); })));
     }
   }
-  // Mod matrix (8 rows). The target list is params::modDestinations() (append-only).
+  // Mod matrix (32 rows; v0.9 had 8). The target list is params::modDestinations() (append-only).
   {
     juce::StringArray dests { "None" };
     for (const auto& d : params::modDestinations()) {
@@ -281,7 +282,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout params::createLayout() {
         if (prm->getParameterID() == d) { name = prm->getName(64); break; }
       dests.add(name);
     }
-    for (int r = 0; r < 8; ++r) {
+    for (int r = 0; r < GrimoireProcessor::kRows; ++r) {
       const juce::String pre = "mm" + juce::String(r + 1) + "_", nm = "Matrix " + juce::String(r + 1) + " ";
       p.push_back(std::make_unique<APC>(juce::ParameterID { pre + "src", 1 }, nm + "Source",
                                         juce::StringArray { "None", "Mod 1", "Mod 2", "Mod 3", "Mod 4" }, 0));
@@ -339,7 +340,8 @@ bool GrimoireProcessor::isBusesLayoutSupported(const BusesLayout& layouts) const
   const auto out = layouts.getMainOutputChannelSet();
   const auto in = layouts.getMainInputChannelSet();
   if (out != juce::AudioChannelSet::stereo() && out != juce::AudioChannelSet::mono()) return false;
-  if (in != out) return false;
+  // The instrument may get no audio input at all (hosts often give instruments none).
+  if (in != out && !(in.isDisabled() && !edition::kCore)) return false;
   if (layouts.inputBuses.size() > 1) {
     const auto sc = layouts.getChannelSet(true, 1);
     if (!sc.isDisabled() && sc != juce::AudioChannelSet::mono() && sc != juce::AudioChannelSet::stereo())
@@ -391,7 +393,7 @@ void GrimoireProcessor::pullParameters() {
   };
   chain.inputGainDb = getF(s, "in_gain");
   chain.outputGainDb = getF(s, "out_gain");
-  source_ = getI(s, "in_src");
+  source_ = edition::kCore ? 0 : getI(s, "in_src");  // Core: always the live input
   for (int m = 0; m < Chain::kSlots; ++m) {  // cached pointers: no strings built on the audio thread
     chain.slot[m].enabled = slotOnRaw_[size_t(m)]->load() > 0.5f;
     chain.slot[m].mix = modded(slotMixRaw_[size_t(m)], slotMixRaw_[size_t(m)]->load());
@@ -563,7 +565,8 @@ void GrimoireProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
   const int n = buffer.getNumSamples();
   float* l = mainOut.getWritePointer(0);
   float* r = numCh > 1 ? mainOut.getWritePointer(1) : nullptr;
-  juce::ignoreUnused(mainIn);
+  // No audio input at all (hosts often give instruments none): start from silence.
+  if (mainIn.getNumChannels() == 0 && getTotalNumInputChannels() == 0) mainOut.clear();
 
   // Optional sidechain (only used by Morphic when its carrier is "Sidechain").
   const float* sideL = nullptr;
@@ -595,6 +598,7 @@ void GrimoireProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
                              s->audio.getNumSamples(), s->rate, s);
     else player_.setSample(nullptr, nullptr, 0, 44100.0, nullptr);
   }
+  player_.params.sampleBeats = playing_ ? playing_->beats.load(std::memory_order_relaxed) : 0.0;
   const bool useSample = source_ != 0 || smpW_ > 1e-4f || scW_ > 1e-4f;
   const float tLive = (source_ == 1) ? 0.0f : 1.0f;
   const float tSmp = (source_ == 1 || source_ == 2) ? 1.0f : 0.0f;
@@ -627,6 +631,8 @@ void GrimoireProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
   auto recWrite = [&](const float* L, const float* R, int len) {
     // The clock: the sampler's or the DAW's; with neither, Play (space) runs a free one.
     bool run = haveClock && clockBpm0 > 1.0;
+    // Is that the DAW's clock? Then its tempo is the take's tempo.
+    const bool dawClock = run && (st.synced || (hostRunning && !(useSample && st.playing)));
     double ppq = clockPpq0, bpm = clockBpm0;
     if (!run && !st.synced && freePlay_.load()) {
       run = true;
@@ -654,8 +660,11 @@ void GrimoireProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
       if (!recState_.compare_exchange_strong(expect, REC_RECORDING)) return;  // cancelled meanwhile
       recPos_.store(0);
       recBpm_ = float(bpm);
+      recDaw_.store(dawClock);
       state = REC_RECORDING;
     }
+    // The transport stopped while recording: the take ends here.
+    if (state == REC_RECORDING && !run) { recDone_.store(true); recState_.store(REC_IDLE); return; }
     bool finish = false;
     if (state == REC_STOPPING) {
       if (!run) { to = from; finish = true; }
@@ -680,6 +689,7 @@ void GrimoireProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
   if (!anyMod && nOverrides_ > 0) { nOverrides_ = 0; pullParameters(); }
   if (!anyMod) for (auto& rs : rowShown) rs.store(-1.0f, std::memory_order_relaxed);
   const int step = anyMod ? std::min(maxBlock_, 64) : maxBlock_;
+  const bool transportExists = hostPpq || (useSample && playing_ != nullptr);
 
   int len = 0;
   for (int off = 0; off < n; off += len) {
@@ -702,7 +712,12 @@ void GrimoireProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
       mmfx::ModClock mc;
       if (haveClock && clockBpm0 > 1.0) { mc.running = true; mc.ppq = clockPpq0; mc.bpm = clockBpm0; }
       else { mc.running = false; mc.bpm = ctx.bpm > 1.0 ? ctx.bpm : 120.0; mc.ppq = 0.0; }
-      runModulation(len, mc, ctx.noteOn && off == 0);
+      // Stopped (the DAW, or the sampler's Play): the modulators stand still, and start from
+      // their Phase again when it plays. With no transport at all (live input only) they run.
+      const bool paused = transportExists && !haveClock;
+      const bool restart = !paused && modWasPaused_;
+      modWasPaused_ = paused;
+      runModulation(len, mc, (ctx.noteOn && off == 0) || restart, paused);
       pullParameters();
     }
     recWrite(L, R, len);                  // sampler recording: the live input
@@ -847,6 +862,27 @@ void GrimoireProcessor::changeOrder(const std::array<int, Chain::kSlots>& order)
   undoManager.perform(new OrderAction(*this, before, order));
 }
 
+int GrimoireProcessor::freeModRow() const {
+  for (int r = 0; r < kRows; ++r)
+    if (juce::roundToInt(rowRaw_[size_t(r)].src->load()) == 0 && juce::roundToInt(rowRaw_[size_t(r)].dst->load()) == 0) return r;
+  return -1;
+}
+
+void GrimoireProcessor::setModRow(int r, int src, int dst, float amount, const juce::String& undoName) {
+  if (r < 0 || r >= kRows) return;
+  undoManager.beginNewTransaction(undoName);
+  const juce::ScopedValueSetter<bool> quiet(undoing_, true);  // one undo step, not three
+  auto set = [&](const char* what, float plain) {
+    if (auto* p = apvts.getParameter(params::rowId(r, what))) {
+      const float to = p->convertTo0to1(plain), from = p->getValue();
+      if (std::abs(to - from) > 1e-7f) undoManager.perform(new ParamAction(*p, from, to));
+    }
+  };
+  set("src", float(src));
+  set("dst", float(dst));
+  set("amt", amount);
+}
+
 bool GrimoireProcessor::undo() { const juce::ScopedValueSetter<bool> s(undoing_, true); return undoManager.undo(); }
 bool GrimoireProcessor::redo() { const juce::ScopedValueSetter<bool> s(undoing_, true); return undoManager.redo(); }
 
@@ -982,14 +1018,62 @@ double GrimoireProcessor::currentBeats() const {
   static const double lens[] = { 0, 1, 2, 4, 8, 16, 32, 64, 128 };
   const int li = juce::jlimit(0, 8, juce::roundToInt(apvts.getRawParameterValue("smp_len")->load()));
   if (lens[li] > 0) return lens[li];
-  auto* s = sampleOwned_.get();
   const double speed = params::loopSpeed(juce::roundToInt(apvts.getRawParameterValue("smp_spd")->load()));
-  return (s ? mmfx::SamplePlayer::autoBeats(s->audio.getNumSamples(), s->rate) : 4.0) / speed;
+  return sampleBeats() / speed;
+}
+
+double GrimoireProcessor::sampleBeats() const {
+  auto* s = sampleOwned_.get();
+  if (s == nullptr) return 4.0;
+  const double b = s->beats.load();
+  return b > 0.0 ? b : mmfx::SamplePlayer::autoBeats(s->audio.getNumSamples(), s->rate);
 }
 
 double GrimoireProcessor::ownTempo() const {
   auto* s = sampleOwned_.get();
-  return s ? mmfx::SamplePlayer::naturalTempo(s->audio.getNumSamples(), s->rate) : 0.0;
+  return s ? sampleBeats() * 60.0 / (double(s->audio.getNumSamples()) / s->rate) : 0.0;
+}
+
+int GrimoireProcessor::tempoSource() const {
+  auto* s = sampleOwned_.get();
+  return s ? s->tempoSource.load() : 0;
+}
+
+void GrimoireProcessor::writeTempoToState() {
+  auto* s = sampleOwned_.get();
+  apvts.state.setProperty("sampleBeats", s ? s->beats.load() : 0.0, nullptr);
+  apvts.state.setProperty("sampleTempoSource", s ? s->tempoSource.load() : 0, nullptr);
+}
+
+void GrimoireProcessor::applySampleTempo(LoadedSample* s, double beats, int source) {
+  if (s == nullptr) return;
+  s->beats.store(beats);
+  s->tempoSource.store(source);
+  if (s == sampleOwned_.get()) writeTempoToState();
+}
+
+namespace {
+struct TempoAction : juce::UndoableAction {
+  TempoAction(GrimoireProcessor& p, std::shared_ptr<GrimoireProcessor::LoadedSample> s, double b0, int s0, double b1, int s1)
+      : proc(p), smp(std::move(s)), beatsA(b0), beatsB(b1), srcA(s0), srcB(s1) {}
+  bool perform() override { proc.applySampleTempo(smp.get(), beatsB, srcB); return true; }
+  bool undo() override { proc.applySampleTempo(smp.get(), beatsA, srcA); return true; }
+  int getSizeInUnits() override { return 1; }
+  GrimoireProcessor& proc;
+  std::shared_ptr<GrimoireProcessor::LoadedSample> smp;
+  double beatsA, beatsB;
+  int srcA, srcB;
+};
+}  // namespace
+
+void GrimoireProcessor::setSampleTempo(double bpm) {
+  auto s = sampleOwned_;
+  if (!s || bpm < 20.0) return;
+  // A typed tempo is taken as it is (no snapping to whole beats).
+  const double beats = double(s->audio.getNumSamples()) / s->rate * bpm / 60.0;
+  if (std::abs(beats - s->beats.load()) < 1e-6) return;
+  undoManager.beginNewTransaction("Sample tempo");
+  undoManager.perform(new TempoAction(*this, s, s->beats.load(), s->tempoSource.load(), beats, mmfx::TempoGuess::EDITED));
 }
 
 const juce::AudioBuffer<float>* GrimoireProcessor::getSampleAudio(double& rate) const {
@@ -1071,7 +1155,7 @@ juce::File GrimoireProcessor::exportSlot(int position) {
   mmfx::SamplePlayer::Transport t;
   t.synced = true; t.playing = true;
   // Rendered at the tempo it plays at now (the DAW's when synced, else the sample's own).
-  const double natural = mmfx::SamplePlayer::naturalTempo(s->audio.getNumSamples(), s->rate);
+  const double natural = ownTempo();
   t.bpm = (smpSync_ && hostHasTempo.load()) ? double(hostBpm.load()) : natural;
   const int body = juce::jmax(32, int((b1 - b0) * 60.0 / t.bpm * sr));
   const int total = body + int(0.004 * sr);  // + the release fade
@@ -1196,9 +1280,18 @@ std::shared_ptr<GrimoireProcessor::LoadedSample> GrimoireProcessor::readAudioFil
   return s;
 }
 
+// The sample's own tempo: from its name, else heard in the audio, else guessed from its length.
+static void guessSampleTempo(GrimoireProcessor::LoadedSample& s) {
+  const auto g = mmfx::guessTempo(juce::File(s.path).getFileName().toStdString(), s.audio.getReadPointer(0),
+                                  s.audio.getReadPointer(s.audio.getNumChannels() > 1 ? 1 : 0), s.audio.getNumSamples(), s.rate);
+  s.beats.store(g.beats);
+  s.tempoSource.store(g.source);
+}
+
 bool GrimoireProcessor::loadSample(const juce::File& file, juce::String& error, bool undoable) {
   auto s = readAudioFile(file, error, 720.0);  // 12 minutes (fits an 11-minute resample)
   if (!s) return false;
+  guessSampleTempo(*s);
   lastSampleError = {};
   // Nothing is sliced until you use the Slice tools (its own tempo is still guessed).
   auto m = std::make_unique<mmfx::SliceMap>();
@@ -1233,6 +1326,7 @@ void GrimoireProcessor::installSample(std::shared_ptr<LoadedSample> s, const mmf
   sampleOwned_ = std::move(s);
   sample_.store(sampleOwned_.get(), std::memory_order_release);
   apvts.state.setProperty("samplePath", sampleOwned_ ? sampleOwned_->path : juce::String(), nullptr);
+  writeTempoToState();
   setSliceMap(m);
 }
 
@@ -1321,17 +1415,22 @@ void GrimoireProcessor::setStateInformation(const void* data, int size) {
             const int oi = juce::roundToInt(oldP->convertFrom0to1(oldP->getValue()));
             newP->setValueNotifyingHost(newP->convertTo0to1(float(params::nearestLoopSpeed(std::pow(2.0, oi - 3)))));
           }
-      // Reload the sample this project used (the path is saved, not the audio).
+      // Reload the sample this project used (the path is saved, not the audio), with its tempo.
       const juce::String path = apvts.state.getProperty("samplePath").toString();
+      const double savedBeats = double(apvts.state.getProperty("sampleBeats", 0.0));
+      const int savedSource = int(apvts.state.getProperty("sampleTempoSource", 0));
       auto* cur = sample_.load();
       if (path.isEmpty()) {
         if (cur != nullptr) clearSample(false);
+      } else if (edition::kCore) {
+        // Recursive Core has no sampler: a project from the instrument keeps its path untouched.
       } else if (cur == nullptr || cur->path != path) {
         juce::String err;
         juce::File f(path);
         if (f.existsAsFile()) loadSample(f, err, false);
         lastSampleError = f.existsAsFile() ? err : "Sample not found: " + path;
       }
+      if (auto* s = sampleOwned_.get(); s != nullptr && savedBeats > 0.0) applySampleTempo(s, savedBeats, savedSource);
       readSlicesFromState(savedSlices);  // the project's slice edits (if they match the sample)
       // Old sessions stored a loop length in beats: turn it into the nearest loop speed.
       if (auto* lenP = apvts.getParameter("smp_len")) {
@@ -1339,7 +1438,7 @@ void GrimoireProcessor::setStateInformation(const void* data, int size) {
         const int li = juce::jlimit(0, 8, juce::roundToInt(lenP->convertFrom0to1(lenP->getValue())));
         auto* s = sampleOwned_.get();
         if (li > 0 && s != nullptr) {
-          const double speed = mmfx::SamplePlayer::autoBeats(s->audio.getNumSamples(), s->rate) / lens[li];
+          const double speed = sampleBeats() / lens[li];
           if (auto* sp = apvts.getParameter("smp_spd"))
             sp->setValueNotifyingHost(sp->convertTo0to1(float(params::nearestLoopSpeed(speed))));
           lenP->setValueNotifyingHost(0.0f);
@@ -1353,7 +1452,7 @@ void GrimoireProcessor::setStateInformation(const void* data, int size) {
 
 // ---- Modulation -------------------------------------------------------------------
 
-void GrimoireProcessor::runModulation(int len, const mmfx::ModClock& clock, bool retrigger) {
+void GrimoireProcessor::runModulation(int len, const mmfx::ModClock& clock, bool retrigger, bool paused) {
   // 1. The modulators (their own knobs can be modulated too: last step's values).
   for (int m = 0; m < kMods; ++m) {
     auto& mod = mods_[size_t(m)];
@@ -1384,6 +1483,8 @@ void GrimoireProcessor::runModulation(int len, const mmfx::ModClock& clock, bool
     p.slopeAmount = F(R.slamt);
     p.macro = F(R.macro);
     if (modBox_[size_t(m)]->fetch(modScratch_)) mod.setData(modScratch_);
+    // Stopped: hold still (the envelope follower still listens, the Macro still turns).
+    if (paused && p.type != mmfx::Modulator::ENV && p.type != mmfx::Modulator::MACRO) continue;
     mod.tick(len, clock, retrigger);
   }
   // 2. The matrix: add every row's amount x modulator onto its target (normalised range).
@@ -1615,6 +1716,18 @@ bool GrimoireProcessor::pollSamplerRecord() {
     if (w) { stream.release(); w->writeFromAudioSampleBuffer(take->audio, 0, n); }
   }
   take->path = file.getFullPathName();
+  // Its tempo: the DAW's while it recorded (exact: it starts and stops on the grid);
+  // with a free clock, the beat heard in it (the music needn't follow that clock).
+  if (recDaw_.load()) {
+    take->beats.store(mmfx::beatsAtTempo(n, recRate_, recBpm_, 0.05));
+    take->tempoSource.store(mmfx::TempoGuess::RECORDED);
+  } else {
+    guessSampleTempo(*take);
+    if (take->tempoSource.load() == mmfx::TempoGuess::LENGTH) {  // no clear beat: the clock it was recorded to
+      take->beats.store(mmfx::beatsAtTempo(n, recRate_, recBpm_, 0.05));
+      take->tempoSource.store(mmfx::TempoGuess::RECORDED);
+    }
+  }
   auto m = std::make_unique<mmfx::SliceMap>();
   m->initWhole(n);
   m->sampleId = take.get();

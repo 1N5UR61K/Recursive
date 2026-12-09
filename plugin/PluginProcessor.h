@@ -10,6 +10,7 @@
 #include "mod/modulators.h"
 #include "common/wavetable.h"
 #include "Params.h"
+#include "Edition.h"
 
 class GrimoireProcessor : public juce::AudioProcessor, private juce::AudioProcessorParameter::Listener {
  public:
@@ -24,7 +25,7 @@ class GrimoireProcessor : public juce::AudioProcessor, private juce::AudioProces
   juce::AudioProcessorEditor* createEditor() override;
   bool hasEditor() const override { return true; }
 
-  const juce::String getName() const override { return "Recursive"; }
+  const juce::String getName() const override { return edition::productName(); }
   bool acceptsMidi() const override { return true; }
   bool producesMidi() const override { return false; }
   double getTailLengthSeconds() const override { return 10.0; }
@@ -66,6 +67,8 @@ class GrimoireProcessor : public juce::AudioProcessor, private juce::AudioProces
     juce::AudioBuffer<float> audio;
     double rate = 44100.0;
     juce::String path;
+    std::atomic<double> beats { 0.0 };   // its own length in beats (its tempo); the audio thread reads it
+    std::atomic<int> tempoSource { 0 };  // mmfx::TempoGuess::Source
   };
   void installSample(std::shared_ptr<LoadedSample> s, const mmfx::SliceMap& m);  // used by undo
   juce::String getSampleName() const;  // "" = none loaded
@@ -87,6 +90,10 @@ class GrimoireProcessor : public juce::AudioProcessor, private juce::AudioProces
   // Cuts a map at the edges of the ranges; returns the slots now inside them.
   static std::vector<int> cutRanges(mmfx::SliceMap& m, const std::vector<std::pair<int, int>>& ranges);
   double ownTempo() const;  // the loaded sample's own tempo (0 = none)
+  double sampleBeats() const;  // its length in beats at that tempo (4 = none)
+  int tempoSource() const;     // how its tempo was found (mmfx::TempoGuess::Source)
+  void setSampleTempo(double bpm);  // set by hand (undoable)
+  void applySampleTempo(LoadedSample* s, double beats, int source);  // (used by undo)
   void removeSilences(const std::vector<int>& positions);  // mutes the silent ones among them
   int countSilent(const std::vector<int>& positions);
   // Play / Stop when the sampler is not following the DAW (Free, or no DAW tempo).
@@ -127,6 +134,10 @@ class GrimoireProcessor : public juce::AudioProcessor, private juce::AudioProces
   void toggleSamplerRecord();
   int recordState() const { return recState_.load(); }
   double recordSeconds() const { return double(recPos_.load()) / std::max(1.0, recRate_); }
+  // The take so far (message thread, while recording): frames [0, recordFrames()) are written.
+  int recordFrames() const { return recL_.empty() ? 0 : recPos_.load(); }
+  const float* recordData(int ch) const { return recL_.empty() ? nullptr : (ch == 0 ? recL_.data() : recR_.data()); }
+  double recordRate() const { return recRate_; }
   bool pollSamplerRecord();  // message thread timer: true when a take was just loaded
   static constexpr int kRecMaxSeconds = 240;
 
@@ -141,8 +152,11 @@ class GrimoireProcessor : public juce::AudioProcessor, private juce::AudioProces
   juce::String wavetableName() const { return wtName_; }
   const mmfx::Wavetable* getWavetable() const { return wtOwned_.get(); }
 
-  // ---- Modulation: 4 modulators + an 8-row matrix (all parameters "mod<i>_*" / "mm<r>_*").
-  static constexpr int kMods = 4, kRows = 8;
+  // ---- Modulation: 4 modulators + a 32-row matrix (all parameters "mod<i>_*" / "mm<r>_*").
+  static constexpr int kMods = 4, kRows = 32;
+  int freeModRow() const;  // first unused matrix row, -1 = full
+  // Sets a matrix row (source 0..4, target = modDestinations index + 1) as one undo step.
+  void setModRow(int row, int src, int dst, float amount, const juce::String& undoName);
   mmfx::Modulator& modulator(int i) { return mods_[size_t(i)]; }
   // Shape nodes / steps (message thread). Edits are undoable and saved with the project.
   const mmfx::ModData& getModData(int i) const { return modData_[size_t(i)]; }
@@ -160,7 +174,8 @@ class GrimoireProcessor : public juce::AudioProcessor, private juce::AudioProces
   void writeModDataToState(int i);
   void loadWavetableFromState();
   void installWavetable(std::unique_ptr<mmfx::Wavetable> w, const juce::String& path, const juce::String& name);
-  void runModulation(int len, const mmfx::ModClock& clock, bool retrigger);
+  void runModulation(int len, const mmfx::ModClock& clock, bool retrigger, bool paused);
+  bool modWasPaused_ = false;
   float modded(const std::atomic<float>* raw, float plain) const;
   std::array<mmfx::Modulator, kMods> mods_;
   std::array<mmfx::ModData, kMods> modData_;                 // message thread copy
@@ -200,10 +215,12 @@ class GrimoireProcessor : public juce::AudioProcessor, private juce::AudioProces
   double recFreePpq_ = 0.0;
   juce::uint32 recStopAsked_ = 0;
   float recBpm_ = 120.0f;  // tempo while it recorded
+  std::atomic<bool> recDaw_ { false };  // it followed the DAW's clock (its tempo is the take's tempo)
   double recGridBeats_ = 1.0;
   void pullParameters();
   void loadOrderFromState();
   void writeSlicesToState();
+  void writeTempoToState();
   bool readSlicesFromState(const juce::ValueTree& tree);
   void parameterValueChanged(int, float) override {}
   void parameterGestureChanged(int index, bool starting) override;

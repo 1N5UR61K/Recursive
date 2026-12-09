@@ -409,10 +409,12 @@ void SamplePlayer::process(float* outL, float* outR, int n, const Transport& t, 
   }
   mapValid_ = map_.sampleId == id_ && map_.count > 0 && map_.length == len_;
   // The whole sample spans beats_ beats: its own guessed length divided by the speed.
-  beats_ = params.beats > 0.0 ? params.beats : autoBeats(len_, rate_) / std::max(1.0 / 64.0, params.speed);
+  const double ownBeats = params.sampleBeats > 0.0 ? params.sampleBeats : autoBeats(len_, rate_);
+  beats_ = params.beats > 0.0 ? params.beats : ownBeats / std::max(1.0 / 64.0, params.speed);
   tempo_ = beats_ * 60.0 / (double(len_) / rate_);
   // Synced: the DAW tempo. Free: the Free BPM. Own: the sample's own tempo.
-  const double bpm = t.synced ? std::max(20.0, t.bpm) : (t.bpm > 0.0 ? std::max(20.0, t.bpm) : naturalTempo(len_, rate_));
+  const double natural = ownBeats * 60.0 / (double(len_) / rate_);
+  const double bpm = t.synced ? std::max(20.0, t.bpm) : (t.bpm > 0.0 ? std::max(20.0, t.bpm) : natural);
   const double rateScale = bpm / tempo_;
   const bool running = t.playing;
   if (running && !wasPlaying_) {

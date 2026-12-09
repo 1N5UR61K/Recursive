@@ -102,7 +102,8 @@ class SamplePlayer {
   struct Params {
     int algo = ALGO_ELASTIC;
     float density = 1.0f;     // share of the slots that play (decided once per loop pass)
-    double beats = 0.0;       // whole-sample length in beats, 0 = auto / speed
+    double beats = 0.0;       // whole-sample length in beats, 0 = auto / speed (old sessions)
+    double sampleBeats = 0.0; // the sample's own length in beats at 1x (its tempo), 0 = guess from the length
     double speed = 1.0;       // loop speed (x2 = twice as fast)
     double loopStart = 0.0, loopEnd = 1.0;  // the part of the timeline that loops (0..1)
     bool evolve = false;      // generative pitch on every play

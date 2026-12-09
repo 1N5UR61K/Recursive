@@ -1,4 +1,4 @@
-﻿// Headless test of the plugin classes: processes audio + MIDI, checks state
+// Headless test of the plugin classes: processes audio + MIDI, checks state
 // save/restore, and renders the editor to PNG files for a visual check.
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_gui_basics/juce_gui_basics.h>
@@ -7,8 +7,84 @@
 #include "../../plugin/PluginEditor.h"
 #include "../../plugin/SamplerPage.h"
 
+// v1.0 checks shared by both editions.
+static void commonChecks() {
+  // Everything starts off.
+  {
+    auto pp = std::make_unique<GrimoireProcessor>();
+    int on = 0;
+    for (int m = 0; m < 5; ++m) on += pp->apvts.getParameter(juce::String(params::slotPrefix(m)) + "_on")->getValue() > 0.5f ? 1 : 0;
+    printf("default state: %d modules on (expect 0)  %s\n", on, on == 0 ? "ok" : "FAILED");
+  }
+  // Modulation stands still while the DAW is stopped, runs while it plays, and runs with no transport at all.
+  {
+    struct Head : juce::AudioPlayHead {
+      bool playing = false;
+      double ppq = 0.0;
+      juce::Optional<PositionInfo> getPosition() const override {
+        PositionInfo p; p.setIsPlaying(playing); p.setBpm(120.0); p.setPpqPosition(ppq); return p;
+      }
+    } head;
+    auto pp = std::make_unique<GrimoireProcessor>();
+    auto& p = *pp;
+    p.setPlayConfigDetails(2, 2, 44100.0, 512);
+    p.prepareToPlay(44100.0, 512);
+    auto setP = [&](const juce::String& id, float plain) { auto* q = p.apvts.getParameter(id); q->setValueNotifyingHost(q->convertTo0to1(plain)); };
+    const auto& dests = params::modDestinations();
+    const int cut = int(std::find(dests.begin(), dests.end(), juce::String("flt_cutoff")) - dests.begin());
+    setP("mod1_type", 1.0f); setP("mod1_sync", 0.0f); setP("mod1_rate", 3.0f);
+    p.setModRow(0, 1, cut + 1, 0.8f, "test");
+    juce::AudioBuffer<float> b(2, 512); juce::MidiBuffer mm;
+    auto run = [&](int blocks) {
+      float lo = 9.0f, hi = -9.0f;
+      for (int i = 0; i < blocks; ++i) {
+        b.clear();
+        if (head.playing) head.ppq += 512.0 / 44100.0 * 2.0;
+        p.processBlock(b, mm);
+        const float v = p.rowShown[0].load();
+        lo = std::min(lo, v); hi = std::max(hi, v);
+      }
+      return hi - lo;
+    };
+    const float free = run(60);
+    p.setPlayHead(&head);
+    run(2);
+    const float stopped = run(60);
+    head.playing = true;
+    const float playing = run(60);
+    p.setPlayHead(nullptr);
+    printf("modulation: no transport moves %.3f, DAW stopped moves %.4f (expect 0), DAW playing moves %.3f  %s\n", free, stopped,
+           playing, (free > 0.1f && stopped < 1e-4f && playing > 0.1f) ? "ok" : "FAILED");
+    // 32 matrix rows: fill them all, then undo the last one.
+    int filled = 0;
+    for (int r = 0; r < GrimoireProcessor::kRows; ++r) {
+      const int fr = p.freeModRow();
+      if (fr < 0) break;
+      p.setModRow(fr, 1 + r % 4, 1 + r % int(dests.size()), 0.25f, "fill");
+      ++filled;
+    }
+    const int full = p.freeModRow();
+    p.undo();
+    const int back = p.freeModRow();
+    printf("mod matrix: %d rows (expect 32), filled %d more (row 1 was used), full -> %d, undo frees row %d  %s\n",
+           GrimoireProcessor::kRows, filled, full, back + 1,
+           (GrimoireProcessor::kRows == 32 && filled == 31 && full == -1 && back == 31) ? "ok" : "FAILED");
+    // The new rows are saved with the project.
+    juce::MemoryBlock s; p.getStateInformation(s);
+    auto rp = std::make_unique<GrimoireProcessor>();
+    rp->setStateInformation(s.getData(), int(s.getSize()));
+    const int src31 = juce::roundToInt(rp->apvts.getRawParameterValue(params::rowId(30, "src"))->load());
+    printf("mod row 31 after save/reload: source %d (expect %d)  %s\n", src31, 1 + 29 % 4, src31 == 1 + 29 % 4 ? "ok" : "FAILED");
+  }
+}
+
+static int coreTest();
+
 int main() {
   juce::ScopedJuceInitialiser_GUI gui;
+  printf("edition: %s\n", edition::productName());
+  commonChecks();
+  if (edition::kCore) return coreTest();
   GrimoireProcessor proc;
   proc.enableAllBuses();
   proc.setPlayConfigDetails(4, 2, 44100.0, 512);
@@ -475,5 +551,62 @@ int main() {
   printf("text drop parse: %s\n", GrimoireView::audioFileFromText("file:///" + wav.getFullPathName().replaceCharacter('\\', '/')).existsAsFile() ? "ok" : "FAILED");
   ed.reset();
   proc.setPlayHead(nullptr);
+  return 0;
+}
+
+// Recursive Core: no sampler. Live input through the five modules + modulation.
+static int coreTest() {
+  auto pp = std::make_unique<GrimoireProcessor>();
+  auto& proc = *pp;
+  proc.enableAllBuses();
+  proc.setPlayConfigDetails(4, 2, 44100.0, 512);
+  proc.prepareToPlay(44100.0, 512);
+  printf("latency %d samples\n", proc.getLatencySamples());
+  // Even a session saved with "Sample" as the source plays the live input.
+  proc.apvts.getParameter("in_src")->setValueNotifyingHost(proc.apvts.getParameter("in_src")->convertTo0to1(1.0f));
+  for (int m = 0; m < 5; ++m) proc.apvts.getParameter(juce::String(params::slotPrefix(m)) + "_on")->setValueNotifyingHost(1.0f);
+  juce::AudioBuffer<float> buf(4, 512);
+  double peak = 0; bool nan = false;
+  auto feed = [&](int blocks, bool gui) {
+    static int b0 = 0;
+    for (int b = 0; b < blocks; ++b, ++b0) {
+      for (int i = 0; i < 512; ++i) {
+        float t = float(b0 * 512 + i) / 44100.0f;
+        float s = 0.3f * std::sin(2.0f * 3.14159f * 220.0f * t) * (std::fmod(t, 0.5f) < 0.1f ? 1.0f : 0.3f);
+        for (int ch = 0; ch < 4; ++ch) buf.setSample(ch, i, s);
+      }
+      juce::MidiBuffer midi;
+      if (b0 % 20 == 0) midi.addEvent(juce::MidiMessage::noteOn(1, 48 + (b0 / 20) % 12, 0.8f), 10);
+      proc.processBlock(buf, midi);
+      for (int ch = 0; ch < 2; ++ch) for (int i = 0; i < 512; ++i) {
+        float v = buf.getSample(ch, i); if (!std::isfinite(v)) nan = true; peak = std::max(peak, (double)std::fabs(v)); }
+      if (gui) juce::MessageManager::getInstance()->runDispatchLoopUntil(5);
+    }
+  };
+  feed(300, false);
+  printf("core, live input, all modules: peak %.3f %s (expect > 0)\n", peak, nan ? "NaN!" : "ok");
+  printf("core name: %s\n", proc.getName().toRawUTF8());
+
+  std::unique_ptr<juce::AudioProcessorEditor> ed(proc.createEditor());
+  auto* se = &dynamic_cast<GrimoireEditor*>(ed.get())->getView();
+  ed->setVisible(true);
+  ed->setSize(1300, 1300 * GrimoireView::kHeight / GrimoireView::kWidth);
+  auto shot = [&](const juce::String& name) {
+    auto img = ed->createComponentSnapshot(ed->getLocalBounds(), true, 1.0f);
+    juce::File f(juce::File::getCurrentWorkingDirectory().getChildFile(name));
+    f.deleteFile();
+    juce::FileOutputStream os(f);
+    juce::PNGImageFormat().writeImageToStream(img, os);
+  };
+  se->select(5);  // the sampler page does not exist in Core
+  printf("core: sampler page request shows %s  %s\n", dynamic_cast<SamplerPage*>(se->getPage()) ? "the SAMPLER" : "a module page",
+         dynamic_cast<SamplerPage*>(se->getPage()) ? "FAILED" : "ok");
+  printf("core: file drop accepted: %s (expect no)\n", se->isInterestedInFileDrag({ "C:\\x.wav" }) ? "yes" : "no");
+  for (int m = 0; m < 5; ++m) { se->select(m); feed(60, true); shot("core_ui_" + juce::String(m) + ".png"); }
+  se->setModPanelOpen(true);
+  feed(60, true);
+  shot("core_ui_mod.png");
+  ed.reset();
+  printf("snapshots written\n");
   return 0;
 }

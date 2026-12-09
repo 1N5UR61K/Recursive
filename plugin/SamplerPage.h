@@ -73,6 +73,13 @@ class SliceView : public juce::Component, public juce::SettableTooltipClient, pr
   int anchorItem = -1;
   // Density display (repaint when the draws or the knob change).
   float densSig = -1.0f;
+  // REC: the take drawn live while it records.
+  bool recordingShown() const;
+  void paintRecording(juce::Graphics&);
+  std::vector<float> recLo, recHi;
+  const float* recFor = nullptr;
+  int recUpTo = 0;
+  bool wasRecording = false;
 };
 
 // The big Play button of the sampler: a triangle and a glow, so it is easy to find.
@@ -159,6 +166,7 @@ class ResampleStrip : public juce::Component, public juce::SettableTooltipClient
 class SamplerPage : public juce::Component, private juce::Timer {
  public:
   explicit SamplerPage(GrimoireProcessor& p);
+  ~SamplerPage() override;
   void paint(juce::Graphics&) override;
   void resized() override;
 
@@ -206,7 +214,7 @@ class SamplerPage : public juce::Component, private juce::Timer {
   ResampleStrip resampler { *this };
   juce::TextButton loadBtn { "Load sample..." }, removeBtn { "Remove" };
   RecButton recBtn;
-  juce::TextButton clearSlicesBtn { "Clear slices" };
+  juce::TextButton clearSlicesBtn { "Clear" };
   juce::Label tempoBig;  // the tempo, big, in the page header
   int blinkCount = 0;
   // Slice: hitpoints / quantize / shuffle mini modules.
@@ -221,7 +229,9 @@ class SamplerPage : public juce::Component, private juce::Timer {
   PlayButton playBtn;
   juce::TextButton stopBtn { "Stop" };
   juce::TextButton rsPauseBtn { "Pause" }, rsStopBtn { "Stop" };
-  juce::Label lenLabel, loopLenLabel, bpmLabel, bpmReadout;
+  juce::Label lenLabel, loopLenLabel, bpmLabel;
+  juce::Label tempoBox;  // the sample's own tempo (DAW / Own sync): double-click to type it
+  juce::TextButton tempoX2 { juce::CharPointer_UTF8("\xc3\x97" "2") }, tempoHalf { juce::CharPointer_UTF8("\xc3\xb7" "2") };
   juce::Slider lenSlider;      // loop speed (smp_speed)
   juce::Slider loopLenSlider;  // loop length = loop end - loop start
   juce::Slider bpmSlider;      // Free BPM (smp_bpm)
@@ -235,6 +245,9 @@ class SamplerPage : public juce::Component, private juce::Timer {
   juce::Label pitchLabel, stretchLabel, info, selInfo;
   std::unique_ptr<juce::FileChooser> chooser;
   std::unique_ptr<AuditionPreview> preview;
+  std::unique_ptr<juce::WildcardFileFilter> browseFilter;
+  std::unique_ptr<juce::FileBrowserComponent> browser;
+  std::unique_ptr<juce::FileChooserDialogBox> browseBox;  // the sample browser (with recent folders)
   std::unique_ptr<mmfx::SliceMap> dragBefore;  // map before a knob drag (for one undo step)
   bool knobDragging = false;
   juce::String shownName;

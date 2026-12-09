@@ -8,11 +8,15 @@
 
 ## What this is
 **Recursive** (formerly "Grimoire", before that "Strata FX"; renamed to avoid clashes with other products): a
-multi-module effects plugin (VST3 + Standalone, later AU and Linux). **No company/brand name anywhere** for now
+multi-module effects plugin (VST3 + Standalone, later AU and Linux). **Since v1.0 two products** from one code base:
+product **"Recursive Sampler"** (CMake target `Recursive`; instrument: sampler + 5 modules + modulation; PLUGIN_CODE `Grmr`,
+IS_SYNTH, input bus optional; header shows a green "SAMPLER" under the title) and product **"Recursive"** (CMake target
+`RecursiveCore`, called "Core" in the code; effect: live input, 5 modules + modulation, no sampler; PLUGIN_CODE `Rcor`, built with
+`RECURSIVE_CORE=1`, see `plugin/Edition.h` `edition::kCore`). Targets `RecursiveCore_VST3/_Standalone`, test app `RecursiveCoreTest`. **No company/brand name anywhere** for now
 ("Sourcery Audio" was dropped: clashes with an existing audio brand; vendor shown in DAWs = "Recursive"; the hidden
 manufacturer code `Srcy` and bundle id stay so sessions still load). It will later become the FX
 section of **Sourcerer** (possible new name: "Sourceweaver"), the owner's 64×64 grid sample sequencer (a separate
-project). Version 0.9 (`project(MMFX VERSION ...)` in the top CMakeLists; if the exe still shows the old version,
+project). Version 1.0 (`project(MMFX VERSION ...)` in the top CMakeLists; if the exe still shows the old version,
 delete `build/plugin/Recursive_artefacts/JuceLibraryCode/Recursive_resources.rc` and rebuild). The plugin code `Grmr` and bundle id were kept, so old DAW sessions still find it.
 Internal C++ class names still say `Grimoire*` (not visible to users; fine to leave).
 
@@ -134,6 +138,22 @@ recorded. Header buttons + Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z (keys only when the pl
 Plangent: the note pattern (Notes/Scale) steps on every strike, MIDI notes and audio hits, even with Played By = MIDI (like Morphic).
 Based on the owner's mood board (dark concrete, brass, phosphor CRT, occult geometry).
 
+### v1.0 additions
+- **Tempo** (`core/sampler/tempo.*`, JUCE-free): BPM in the file name ("bpm" next to it = sure; a lone number is
+  checked against the audio), else audio detection (spectral-flux onsets + comb autocorrelation, 60..200 BPM,
+  80-95 doubled when the double is nearly as strong), else the old length guess. Stored per sample
+  (`LoadedSample::beats/tempoSource`, state `sampleBeats`/`sampleTempoSource`), fed to `SamplePlayer::Params::sampleBeats`.
+  One "Sample tempo" box on the page (double-click to type, ×2, ÷2; undoable `TempoAction`). `mmfx_render tempo [files]`.
+- **REC**: takes recorded on the DAW clock keep the DAW tempo exactly (`recDaw_`); stopping the transport ends a take;
+  live red waveform while recording (`SliceView::paintRecording`).
+- Defaults: every module off. Modulation holds still while a transport exists and is stopped (Env follower and Macro
+  keep running); no transport at all (live standalone) = runs. It restarts from its Phase on play.
+- Morphic: Algorithm knob becomes Pulse Width (Square) / WT Position (Wavetable) in Synth mode (one shared place).
+- Right-click any modulatable knob (`ModSlider`, componentID = param id): menu of Mod 1-4 (tick = assigned, shows %),
+  right-drag = amount of that row (Shift = fine). `GrimoireProcessor::setModRow/freeModRow`. Matrix = 32 rows
+  (`mm1..mm32`), scrollable, numbered. `GrimoireView::showHint` shows a message in the footer.
+- Sample browser remembers the last 5 folders (`appSettings` "recentSampleDirs", shown first in the browser).
+
 ## Rules that must not be broken
 - **Never show Mutable Instruments product names** (Warps, Rings, Beads…) in the UI or parameter names. Keep the
   MIT copyright notice in `third_party/mi/MI_LICENSE.txt` and the README credits.
@@ -169,6 +189,9 @@ Based on the owner's mood board (dark concrete, brass, phosphor CRT, occult geom
   `Grimoire.vst3` there can be deleted (same plugin id).
 
 ## Open items / next steps
+000. v1.0 (9 Dec 2026) awaiting the owner's test: two products ("Recursive Sampler" instrument + "Recursive" effect), tempo detection on real loops,
+   REC tempo in the DAW, right-click modulation, mod pause on stop, recent folders. Instrument hosting: check the DAW
+   lets the instrument receive audio (input bus) for Live input.
 00. v0.9 (8 Dec 2026) awaiting the owner's test: modulation sidebar (all 7 types, matrix, rings), Morphic Square /
    Wavetable, REC into the sampler (synced start/stop), Settings menu (size, load last state), edge lines gone,
    Ctrl+drag loop, Clear slices, normalize view, new loop speeds.

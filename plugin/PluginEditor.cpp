@@ -221,7 +221,8 @@ SlotCard::SlotCard(GrimoireView& e, GrimoireProcessor& p, int id) : moduleId(id)
   mix.setColour(juce::Slider::trackColourId, accent(id).withAlpha(0.55f));
   mix.setColour(juce::Slider::backgroundColourId, kPanel2);
   mix.setColour(juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
-  mix.setTooltip("Dry / wet");
+  mix.setTooltip("Dry / wet. (Right-click: modulate it.)");
+  mix.setComponentID(pre + "_mix");  // modulation ring + right-click modulation
   addAndMakeVisible(mix);
   aMix = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(p.apvts, pre + "_mix", mix);
   mix.textFromValueFunction = [](double v) { return "mix " + juce::String(juce::roundToInt(v * 100)) + "%"; };
@@ -345,8 +346,8 @@ ModulePage::ModulePage(GrimoireProcessor& p, int id) : proc(p), moduleId(id), bl
       c->label->setJustificationType(juce::Justification::centred);
       c->label->setFont(juce::FontOptions(13.0f));
       addAndMakeVisible(*c->label);
-      c->slider = std::make_unique<juce::Slider>(juce::Slider::RotaryHorizontalVerticalDrag,
-                                                 juce::Slider::TextBoxBelow);
+      c->slider = std::make_unique<ModSlider>(juce::Slider::RotaryHorizontalVerticalDrag,
+                                              juce::Slider::TextBoxBelow);
       c->slider->setTextBoxStyle(juce::Slider::TextBoxBelow, false, 80, 16);
       c->slider->setColour(juce::Slider::rotarySliderFillColourId, col);
       c->slider->setColour(juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
@@ -489,15 +490,19 @@ void ModulePage::timerCallback() {
     const int mode = val("wrp_mode"), notes = val("wrp_notes"), carrier = val("wrp_carrier");
     hitActive = mode != 0;
     dim([&](const juce::String& id) { return params::metamorphActive(id, mode, notes, carrier); });
-    if (carrier != shownCarrier) {
-      shownCarrier = carrier;
+    if (carrier * 10 + mode != shownCarrier) {
+      shownCarrier = carrier * 10 + mode;
       const bool wt = carrier == 5;
-      for (auto& c : controls) {  // Pulse Width and WT Position share one place
-        if (c->id == "wrp_pw") { c->slider->setVisible(!wt); c->label->setVisible(!wt); }
-        if (c->id == "wrp_wtpos") { c->slider->setVisible(wt); c->label->setVisible(wt); }
-      }
+      // Algorithm, Pulse Width and WT Position share one knob: Synth mode has no algorithm,
+      // so there it becomes the Square's pulse width or the wavetable position.
+      const juce::String shown = mode != 1 ? "wrp_algo" : carrier == 4 ? "wrp_pw" : wt ? "wrp_wtpos" : "wrp_algo";
+      for (auto& c : controls)
+        if (c->id == "wrp_algo" || c->id == "wrp_pw" || c->id == "wrp_wtpos") {
+          c->slider->setVisible(c->id == shown);
+          c->label->setVisible(c->id == shown);
+        }
       wtLoad.setVisible(wt);
-      wtFromSample.setVisible(wt);
+      wtFromSample.setVisible(wt && !edition::kCore);  // Core has no sampler
       wtName.setVisible(wt);
     }
     if (carrier == 5) {
@@ -637,8 +642,8 @@ void ModulePage::resized() {
   }
   area.removeFromBottom(8);
 
-  // Knob grid (WT Position sits in Pulse Width's place).
-  auto shared = [this](const Control& c) { return moduleId == mmfx::MODULE_WARPS && c.id == "wrp_wtpos"; };
+  // Knob grid (Pulse Width and WT Position sit in Algorithm's place).
+  auto shared = [this](const Control& c) { return moduleId == mmfx::MODULE_WARPS && (c.id == "wrp_wtpos" || c.id == "wrp_pw"); };
   int nKnobs = 0;
   for (auto& c : controls) if (c->kind == params::Ctl::Knob && !shared(*c)) ++nKnobs;
   if (nKnobs == 0) return;
@@ -651,7 +656,7 @@ void ModulePage::resized() {
   for (auto& c : controls) {
     if (c->kind != params::Ctl::Knob) continue;
     if (shared(*c)) { c->label->setBounds(pwLabel); c->slider->setBounds(pwSlider); continue; }
-    if (c->id == "wrp_pw") {
+    if (c->id == "wrp_algo") {
       int rr = i / perRow, cc = i % perRow;
       juce::Rectangle<int> cell(area.getX() + cc * cw, area.getY() + rr * ch, cw, ch);
       cell = cell.reduced(6, 2);
@@ -753,10 +758,12 @@ GrimoireView::GrimoireView(GrimoireProcessor& p) : proc(p) {
     sourceBox.addItemList(srcParam->choices, 1);
   sourceBox.setTooltip(params::tooltip("in_src"));
   aSource = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment>(p.apvts, "in_src", sourceBox);
-  addAndMakeVisible(sourceBox);
   sampleButton.onClick = [this] { select(kSamplerPage); };
   sampleButton.setClickingTogglesState(false);
-  addAndMakeVisible(sampleButton);
+  if (!edition::kCore) {  // Recursive Core: live input only, no sampler
+    addAndMakeVisible(sourceBox);
+    addAndMakeVisible(sampleButton);
+  }
   updateSampleButton();
 
   sideOpen = p.modPanelOpen();
@@ -910,7 +917,7 @@ void GrimoireView::mouseDrag(const juce::MouseEvent& e) {
 bool GrimoireView::keyPressed(const juce::KeyPress& k) {
   // Space = play / stop the sampler (when the DAW isn't running it; then the DAW gets the key).
   if (k == juce::KeyPress::spaceKey) {
-    if (proc.samplerSynced.load()) return false;
+    if (edition::kCore || proc.samplerSynced.load()) return false;
     proc.setFreePlaying(!proc.isFreePlaying());
     return true;
   }
@@ -942,6 +949,11 @@ void GrimoireView::paint(juce::Graphics& g) {
   g.setColour(kText);
   g.setFont(juce::FontOptions(26.0f, juce::Font::plain).withKerningFactor(0.32f));
   g.drawText("RECURSIVE", 60, 15, 320, 30, juce::Justification::left);
+  if (!edition::kCore) {  // the instrument: "Recursive Sampler"
+    g.setColour(theme::accent(5));
+    g.setFont(juce::FontOptions(11.0f, juce::Font::bold).withKerningFactor(0.45f));
+    g.drawText("SAMPLER", 62, 44, 200, 14, juce::Justification::left);
+  }
 
   // Tooltip of the last hovered control (instead of pop-ups next to the mouse).
   g.setColour(tipText.isEmpty() ? kDim.withAlpha(0.6f) : kText.withAlpha(0.85f));
@@ -979,7 +991,14 @@ void GrimoireView::paint(juce::Graphics& g) {
   }
 }
 
+void GrimoireView::showHint(const juce::String& text) {
+  tipText = text;
+  hintUntil = juce::Time::getMillisecondCounter() + 2500;
+  repaint(hintArea);
+}
+
 void GrimoireView::updateTip() {
+  if (juce::Time::getMillisecondCounter() < hintUntil) return;
   auto* c = juce::Desktop::getInstance().getMainMouseSource().getComponentUnderMouse();
   if (c == nullptr || !(c == this || isParentOf(c))) return;  // keep the last tip
   juce::String t;
@@ -1010,6 +1029,7 @@ void GrimoireView::loadSampleFile(const juce::File& f) {
 }
 
 bool GrimoireView::isInterestedInFileDrag(const juce::StringArray& files) {
+  if (edition::kCore) return false;
   for (auto& f : files)
     if (juce::File(f).hasFileExtension(GrimoireProcessor::sampleFormats().removeCharacters("*"))) return true;
   return false;
@@ -1077,8 +1097,10 @@ void GrimoireView::resized() {
   outLabel.setBounds(row(34));
   outGain.setBounds(row(40));
   footer.removeFromLeft(14);
-  sourceBox.setBounds(row(160).withSizeKeepingCentre(160, 26));
-  footer.removeFromLeft(18);
+  if (!edition::kCore) {
+    sourceBox.setBounds(row(160).withSizeKeepingCentre(160, 26));
+    footer.removeFromLeft(18);
+  }
   settingsBtn.setBounds(footer.removeFromRight(84).withSizeKeepingCentre(84, 26));
   footer.removeFromRight(6);
   resetOrder.setBounds(footer.removeFromRight(96).withSizeKeepingCentre(96, 22));
@@ -1104,6 +1126,7 @@ void GrimoireView::layoutCards() {
 }
 
 void GrimoireView::select(int moduleId) {
+  if (edition::kCore && moduleId == kSamplerPage) moduleId = 4;
   if (moduleId == selected && page != nullptr) return;
   selected = moduleId;
   for (auto& c : cards) { c->selected = c->moduleId == moduleId; c->repaint(); }

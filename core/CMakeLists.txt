@@ -9,6 +9,7 @@ add_library(mmfx_core STATIC
   modules/rings_module.cpp
   modules/glitch.cpp
   sampler/sample_player.cpp
+  sampler/tempo.cpp
   mod/modulators.cpp
   # Mutable Instruments sources (MIT)
   ${MI}/rings/dsp/fm_voice.cc

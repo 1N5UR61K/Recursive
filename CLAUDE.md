@@ -16,7 +16,7 @@ IS_SYNTH, input bus optional; header shows a green "SAMPLER" under the title) an
 ("Sourcery Audio" was dropped: clashes with an existing audio brand; vendor shown in DAWs = "Recursive"; the hidden
 manufacturer code `Srcy` and bundle id stay so sessions still load). It will later become the FX
 section of **Sourcerer** (possible new name: "Sourceweaver"), the owner's 64×64 grid sample sequencer (a separate
-project). Version 1.0.1 (`project(MMFX VERSION ...)` in the top CMakeLists; if the exe still shows the old version,
+project). Version 1.0.2 (`project(MMFX VERSION ...)` in the top CMakeLists; if the exe still shows the old version,
 delete `build/plugin/Recursive_artefacts/JuceLibraryCode/Recursive_resources.rc` and rebuild). The plugin code `Grmr` and bundle id were kept, so old DAW sessions still find it.
 Internal C++ class names still say `Grimoire*` (not visible to users; fine to leave).
 
@@ -156,6 +156,9 @@ Based on the owner's mood board (dark concrete, brass, phosphor CRT, occult geom
 - v1.0.1: the matrix target menu links by item id (`juce::ParameterAttachment`, id = target + 1), never by position:
   the effect edition leaves the sampler targets out of the menu (a ComboBoxAttachment picked the wrong knob there).
   Right-drag shows the amount's span as a pale band around the knob (slider props `modRange`/`modRangeBi`/`modRangeCol`).
+- v1.0.2: per-modulator **Unipolar / Bipolar** switch `mod<i>_bip` (default off = Unipolar; button in the corner of the
+  slot's scope). `GrimoireProcessor::polarised()` maps the raw output (LFO/Random are -1..1, the rest 0..1). Sessions
+  without `mod1_bip` load LFO/Random slots as Bipolar so they sound the same.
 
 ## Rules that must not be broken
 - **Never show Mutable Instruments product names** (Warps, Rings, Beads…) in the UI or parameter names. Keep the

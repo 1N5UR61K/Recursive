@@ -241,6 +241,8 @@ juce::AudioProcessorValueTreeState::ParameterLayout params::createLayout() {
       p.push_back(std::make_unique<APF>(juce::ParameterID { id("phase"), 1 }, nmf("Phase"), Range(0.0f, 1.0f, 0.0001f), 0.0f,
                                         attr([](float v) { return juce::String(juce::roundToInt(v * 360.0f)) + juce::String(juce::CharPointer_UTF8("\xc2\xb0")); })));
       p.push_back(std::make_unique<APB>(juce::ParameterID { id("rndph"), 1 }, nmf("Random Phase"), false));
+      // v1.0.2: Unipolar (off: pushes the knob one way) / Bipolar (on: swings both ways around it).
+      p.push_back(std::make_unique<APB>(juce::ParameterID { id("bip"), 1 }, nmf("Bipolar"), false));
       {
         Range a(0.1f, 1000.0f, 0.01f); a.setSkewForCentre(30.0f);
         p.push_back(std::make_unique<APF>(juce::ParameterID { id("atk"), 1 }, nmf("Attack"), a, 10.0f,
@@ -322,6 +324,7 @@ GrimoireProcessor::GrimoireProcessor()
     modRaw_[size_t(m)] = { raw("type"), raw("sync"), raw("rate"), raw("note"), raw("wave"), raw("shape"), raw("phase"),
                            raw("rndph"), raw("atk"), raw("rel"), raw("thresh"), raw("gain"), raw("model"), raw("speed"),
                            raw("curve"), raw("skew"), raw("oneshot"), raw("steps"), raw("slope"), raw("slamt"), raw("macro") };
+    modBipRaw_[size_t(m)] = raw("bip");
     modBox_[size_t(m)] = std::make_unique<mmfx::LatestBox<mmfx::ModData>>();
     modBox_[size_t(m)]->publish(modData_[size_t(m)]);
   }
@@ -860,6 +863,17 @@ void GrimoireProcessor::changeOrder(const std::array<int, Chain::kSlots>& order)
   if (before == order) return;
   undoManager.beginNewTransaction("Module order");
   undoManager.perform(new OrderAction(*this, before, order));
+}
+
+// A modulator's output with its Unipolar / Bipolar switch applied: 0..1 or -1..1.
+float GrimoireProcessor::polarised(int m) const {
+  const auto& mod = mods_[size_t(m)];
+  const float v = mod.value();
+  const bool natural = mmfx::Modulator::bipolar(mod.params.type);
+  const bool want = modBipRaw_[size_t(m)] != nullptr && modBipRaw_[size_t(m)]->load() > 0.5f;
+  if (natural && !want) return 0.5f + 0.5f * v;
+  if (!natural && want) return 2.0f * v - 1.0f;
+  return v;
 }
 
 int GrimoireProcessor::freeModRow() const {
@@ -1404,7 +1418,14 @@ void GrimoireProcessor::setStateInformation(const void* data, int size) {
   if (auto xml = getXmlFromBinary(data, size)) {
     if (xml->hasTagName(apvts.state.getType())) {
       const bool hasNewSpeed = xml->getChildByAttribute("id", "smp_spd") != nullptr;
+      const bool hasPolarity = xml->getChildByAttribute("id", "mod1_bip") != nullptr;
       apvts.replaceState(juce::ValueTree::fromXml(*xml));
+      // Sessions from before v1.0.2: LFO and Random were always bipolar, the rest unipolar.
+      if (!hasPolarity)
+        for (int m = 0; m < kMods; ++m) {
+          const int type = juce::roundToInt(apvts.getRawParameterValue(params::modId(m, "type"))->load());
+          if (auto* b = apvts.getParameter(params::modId(m, "bip"))) b->setValueNotifyingHost(mmfx::Modulator::bipolar(type) ? 1.0f : 0.0f);
+        }
       modStateLoaded();
       const auto savedSlices = apvts.state.getChildWithName("SLICES").createCopy();
       loadOrderFromState();
@@ -1507,7 +1528,7 @@ void GrimoireProcessor::runModulation(int len, const mmfx::ModClock& clock, bool
       ++nAcc;
     }
     const auto& mod = mods_[size_t(src - 1)];
-    const float v = mod.params.type == mmfx::Modulator::OFF ? 0.0f : mod.value();
+    const float v = mod.params.type == mmfx::Modulator::OFF ? 0.0f : polarised(src - 1);
     acc[size_t(a)].norm += R.amt->load() * v;
     rowAcc[size_t(r)] = a;
   }

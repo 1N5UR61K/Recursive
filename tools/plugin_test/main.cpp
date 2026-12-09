@@ -55,6 +55,40 @@ static void commonChecks() {
     p.setPlayHead(nullptr);
     printf("modulation: no transport moves %.3f, DAW stopped moves %.4f (expect 0), DAW playing moves %.3f  %s\n", free, stopped,
            playing, (free > 0.1f && stopped < 1e-4f && playing > 0.1f) ? "ok" : "FAILED");
+    // Unipolar / Bipolar: unipolar never goes below the knob, bipolar swings both ways.
+    {
+      auto* cutP = p.apvts.getParameter("flt_cutoff");
+      const float base = cutP->getValue();
+      auto range = [&](bool bip) {
+        p.apvts.getParameter("mod1_bip")->setValueNotifyingHost(bip ? 1.0f : 0.0f);
+        float lo = 9.0f, hi = -9.0f;
+        for (int i = 0; i < 120; ++i) {
+          b.clear(); p.processBlock(b, mm);
+          const float v = p.rowShown[0].load();
+          lo = std::min(lo, v); hi = std::max(hi, v);
+        }
+        return std::make_pair(lo - base, hi - base);
+      };
+      setP("mm1_amt", 0.2f);
+      const auto uni = range(false), bi = range(true);
+      printf("polarity: knob at %.3f, unipolar moves %+.3f..%+.3f (expect >= 0), bipolar %+.3f..%+.3f (expect both sides)  %s\n",
+             base, uni.first, uni.second, bi.first, bi.second,
+             (uni.first > -0.002f && uni.second > 0.1f && bi.first < -0.1f && bi.second > 0.1f) ? "ok" : "FAILED");
+      // A session from before the switch existed: its LFO loads as Bipolar (as it sounded then).
+      p.apvts.getParameter("mod1_bip")->setValueNotifyingHost(0.0f);
+      juce::MemoryBlock s0; p.getStateInformation(s0);
+      auto xml = juce::AudioProcessor::getXmlFromBinary(s0.getData(), int(s0.getSize()));
+      for (int m = 1; m <= 4; ++m)
+        if (auto* e = xml->getChildByAttribute("id", "mod" + juce::String(m) + "_bip")) xml->removeChildElement(e, true);
+      juce::MemoryBlock old; juce::AudioProcessor::copyXmlToBinary(*xml, old);
+      auto op = std::make_unique<GrimoireProcessor>();
+      op->setStateInformation(old.getData(), int(old.getSize()));
+      const bool lfoBi = op->apvts.getRawParameterValue("mod1_bip")->load() > 0.5f;
+      const bool offUni = op->apvts.getRawParameterValue("mod2_bip")->load() < 0.5f;
+      printf("old session: LFO slot loads %s, empty slot %s  %s\n", lfoBi ? "Bipolar" : "Unipolar", offUni ? "Unipolar" : "Bipolar",
+             lfoBi && offUni ? "ok" : "FAILED");
+      setP("mm1_amt", 0.8f);
+    }
     // 32 matrix rows: fill them all, then undo the last one.
     int filled = 0;
     for (int r = 0; r < GrimoireProcessor::kRows; ++r) {

@@ -141,6 +141,7 @@ inline const char* tooltip(const juce::String& id) {
     { "mod_shape", "Changes the waveform (see Waveform)." },
     { "mod_phase", "Where the cycle starts when it is retriggered by a MIDI note (Free), or its offset against the beat (Sync)." },
     { "mod_rndph", "Start at a random point of the curve on every retrigger." },
+    { "mod_bip", "Unipolar: the modulation pushes the knob one way only (up with a positive amount, down with a negative one). Bipolar: it swings both ways around where the knob is set. Click to switch." },
     { "mod_atk", "Envelope follower: how fast it reacts. Longer = more of the start of a sound passes before it moves." },
     { "mod_rel", "Envelope follower: how long it takes to fall back when the sound gets quieter." },
     { "mod_thresh", "Envelope follower: only levels above this count. Lower = reacts to quieter sounds." },

@@ -155,6 +155,8 @@ class GrimoireProcessor : public juce::AudioProcessor, private juce::AudioProces
   // ---- Modulation: 4 modulators + a 32-row matrix (all parameters "mod<i>_*" / "mm<r>_*").
   static constexpr int kMods = 4, kRows = 32;
   int freeModRow() const;  // first unused matrix row, -1 = full
+  float polarised(int mod) const;  // output after the Unipolar / Bipolar switch
+  std::array<std::atomic<float>*, kMods> modBipRaw_ {};
   // Sets a matrix row (source 0..4, target = modDestinations index + 1) as one undo step.
   void setModRow(int row, int src, int dst, float amount, const juce::String& undoName);
   mmfx::Modulator& modulator(int i) { return mods_[size_t(i)]; }

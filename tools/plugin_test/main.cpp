@@ -80,6 +80,60 @@ static void commonChecks() {
 
 static int coreTest();
 
+// The matrix target menu must show and set the same target as the parameter (v1.0.1: the effect
+// edition hides the sampler targets, which used to shift every later choice by one or more).
+static void checkMatrixMenu(GrimoireProcessor& p, juce::Component& root) {
+  juce::ComboBox* box = nullptr;
+  std::function<void(juce::Component&)> find = [&](juce::Component& c) {
+    if (box != nullptr) return;
+    if (auto* cb = dynamic_cast<juce::ComboBox*>(&c); cb != nullptr && cb->getTooltip() == params::tooltip("mm_dst")) { box = cb; return; }
+    for (auto* ch : c.getChildren()) find(*ch);
+  };
+  find(root);
+  if (box == nullptr) { printf("matrix target menu: not found  FAILED\n"); return; }
+  const auto& dests = params::modDestinations();
+  auto* dstP = p.apvts.getParameter(params::rowId(0, "dst"));
+  int shown = 0, picked = 0, tested = 0;
+  for (size_t i = 0; i < dests.size(); ++i) {
+    if (edition::kCore && dests[i].startsWith("smp")) continue;
+    auto* prm = p.apvts.getParameter(dests[i]);
+    if (prm == nullptr) continue;
+    ++tested;
+    dstP->setValueNotifyingHost(dstP->convertTo0to1(float(i + 1)));      // parameter -> menu
+    juce::MessageManager::getInstance()->runDispatchLoopUntil(2);
+    if (box->getText() == prm->getName(64)) ++shown;
+    box->setSelectedId(int(i) + 2, juce::sendNotificationSync);           // menu -> parameter
+    box->setSelectedId(1, juce::sendNotificationSync);
+    box->setSelectedId(int(i) + 2, juce::sendNotificationSync);
+    if (juce::roundToInt(p.apvts.getRawParameterValue(params::rowId(0, "dst"))->load()) == int(i) + 1) ++picked;
+  }
+  printf("matrix target menu: %d of %d targets shown right, %d of %d picked right  %s\n", shown, tested, picked, tested,
+         (shown == tested && picked == tested && tested > 0) ? "ok" : "FAILED");
+}
+
+// Snapshot of a knob while its modulation amount is being dragged (the pale band).
+static void snapAmountBand(juce::Component& editor, juce::Component& root, const juce::String& id, const juce::String& file) {
+  juce::Slider* knob = nullptr;
+  std::function<void(juce::Component&)> find = [&](juce::Component& c) {
+    if (knob != nullptr) return;
+    if (auto* s = dynamic_cast<juce::Slider*>(&c); s != nullptr && s->getComponentID() == id) { knob = s; return; }
+    for (auto* ch : c.getChildren()) find(*ch);
+  };
+  find(root);
+  if (knob == nullptr) { printf("amount band: knob %s not found\n", id.toRawUTF8()); return; }
+  knob->getProperties().set("modRange", 0.3f);
+  knob->getProperties().set("modRangeBi", true);
+  knob->getProperties().set("modRangeCol", int(0xff7fe3a0));
+  knob->repaint();
+  auto img = editor.createComponentSnapshot(editor.getLocalBounds(), true, 1.0f);
+  juce::File f(juce::File::getCurrentWorkingDirectory().getChildFile(file));
+  f.deleteFile();
+  juce::FileOutputStream os(f);
+  juce::PNGImageFormat().writeImageToStream(img, os);
+  knob->getProperties().remove("modRange");
+  printf("amount band snapshot: %s\n", file.toRawUTF8());
+}
+
 int main() {
   juce::ScopedJuceInitialiser_GUI gui;
   printf("edition: %s\n", edition::productName());
@@ -527,6 +581,9 @@ int main() {
       juce::PNGImageFormat().writeImageToStream(img, os);
     };
     snap("ui_mod_1.png");
+    checkMatrixMenu(proc, *se);
+    setP("mm1_dst", float(cut + 1));
+    snapAmountBand(*ed, *se, "flt_cutoff", "ui_mod_band.png");
     for (int s = 1; s < 4; ++s) {
       se->showModSlot(s);
       feed(40);
@@ -606,6 +663,10 @@ static int coreTest() {
   se->setModPanelOpen(true);
   feed(60, true);
   shot("core_ui_mod.png");
+  checkMatrixMenu(proc, *se);
+  se->select(4);
+  feed(5, true);
+  snapAmountBand(*ed, *se, "sed_repeats", "core_ui_band.png");
   ed.reset();
   printf("snapshots written\n");
   return 0;

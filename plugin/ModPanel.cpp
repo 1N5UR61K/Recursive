@@ -628,7 +628,17 @@ ModPanel::ModPanel(GrimoireProcessor& p) : proc(p) {
     row->amt.setDoubleClickReturnValue(true, 0.5);
     row->amt.setMouseCursor(juce::MouseCursor::LeftRightResizeCursor);
     row->aSrc = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment>(proc.apvts, src, row->src);
-    row->aDst = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment>(proc.apvts, dst, row->dst);
+    {
+      auto* box = &row->dst;
+      row->aDst = std::make_unique<juce::ParameterAttachment>(
+          *proc.apvts.getParameter(dst),
+          [box](float v) { box->setSelectedId(juce::roundToInt(v) + 1, juce::dontSendNotification); }, nullptr);
+      auto* att = row->aDst.get();
+      box->onChange = [box, att] {
+        if (box->getSelectedId() > 0) att->setValueAsCompleteGesture(float(box->getSelectedId() - 1));
+      };
+      att->sendInitialUpdate();
+    }
     row->aAmt = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(proc.apvts, amt, row->amt);
     row->src.setTooltip(params::tooltip("mm_src"));
     row->dst.setTooltip(params::tooltip("mm_dst"));
@@ -782,6 +792,17 @@ void ModSlider::hint(const juce::String& text) {
   if (auto* v = findParentComponentOfClass<GrimoireView>()) v->showHint(text);
 }
 
+// While right-dragging: the span the amount covers, drawn around the knob (see drawRotarySlider).
+void ModSlider::showRange(GrimoireProcessor& p, int row, float amount) {
+  const int src = juce::roundToInt(p.apvts.getRawParameterValue(params::rowId(row, "src"))->load());
+  const int type = src >= 1 ? juce::roundToInt(p.apvts.getRawParameterValue(params::modId(src - 1, "type"))->load()) : 0;
+  auto& props = getProperties();
+  props.set("modRange", amount);
+  props.set("modRangeBi", Modulator::bipolar(type));
+  props.set("modRangeCol", int(ModPanel::slotColour(juce::jlimit(0, 3, src - 1)).getARGB()));
+  repaint();
+}
+
 void ModSlider::mouseDown(const juce::MouseEvent& e) {
   if (e.mods.isPopupMenu() && isEnabled() && targetIndex() >= 0 && processor() != nullptr) {
     rightDown = true;
@@ -825,6 +846,7 @@ void ModSlider::mouseDrag(const juce::MouseEvent& e) {
     const float fine = e.mods.isShiftDown() ? 0.2f : 1.0f;
     const float v = juce::jlimit(-1.0f, 1.0f, dragStart - fine * float(e.getDistanceFromDragStartY()) / 150.0f);
     a->setValueNotifyingHost(a->convertTo0to1(v));
+    showRange(*p, dragRow, v);
     hint("Mod " + juce::String(raw(dragRow, "src")) + "  >  " + name + "   amount " + juce::String(juce::roundToInt(v * 100.0f)) +
          "%   (row " + juce::String(dragRow + 1) + ")");
   }
@@ -837,6 +859,8 @@ void ModSlider::mouseUp(const juce::MouseEvent& e) {
   if (p == nullptr) return;
   if (amountDrag) {
     amountDrag = false;
+    getProperties().remove("modRange");
+    repaint();
     if (dragRow >= 0)
       if (auto* a = p->apvts.getParameter(params::rowId(dragRow, "amt"))) a->endChangeGesture();
     return;

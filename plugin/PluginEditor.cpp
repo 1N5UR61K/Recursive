@@ -101,6 +101,28 @@ void GrimoireLook::drawRotarySlider(juce::Graphics& g, int x, int y, int w, int 
   g.setColour(kText);
   g.drawLine({ centre.getPointOnCircumference(radius * 0.12f, angle), tip }, 2.0f);
 
+  // Right-click + drag (setting a modulation amount): the whole span the modulator can
+  // reach, as a wide pale band in the modulator's colour with bright ends.
+  const auto& rv = s.getProperties()["modRange"];
+  if (!rv.isVoid()) {
+    const float amt = float(double(rv));
+    const bool bi = bool(s.getProperties()["modRangeBi"]);
+    const auto rc = juce::Colour(juce::uint32(int(s.getProperties()["modRangeCol"])));
+    const float lo = juce::jlimit(0.0f, 1.0f, bi ? pos - std::abs(amt) : std::min(pos, pos + amt));
+    const float hi = juce::jlimit(0.0f, 1.0f, bi ? pos + std::abs(amt) : std::max(pos, pos + amt));
+    const float rr = radius + 3.5f;
+    const float a0 = start + lo * (end - start), a1 = start + hi * (end - start);
+    if (a1 - a0 > 0.005f) {
+      juce::Path band;
+      band.addCentredArc(centre.x, centre.y, rr, rr, 0.0f, a0, a1, true);
+      g.setColour(rc.brighter(0.5f).withAlpha(0.45f));
+      g.strokePath(band, juce::PathStrokeType(5.0f, juce::PathStrokeType::curved, juce::PathStrokeType::butt));
+      g.setColour(rc.brighter(0.6f));
+      for (float a : { a0, a1 })
+        g.drawLine(juce::Line<float>(centre.getPointOnCircumference(rr - 4.0f, a), centre.getPointOnCircumference(rr + 4.0f, a)), 1.6f);
+    }
+  }
+
   // Modulation: a thin ring from the knob's own setting to where the modulators
   // push it right now, plus a dot at the live value.
   const auto& mv = s.getProperties()["modPos"];

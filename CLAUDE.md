@@ -16,7 +16,7 @@ IS_SYNTH, input bus optional; header shows a green "SAMPLER" under the title) an
 ("Sourcery Audio" was dropped: clashes with an existing audio brand; vendor shown in DAWs = "Recursive"; the hidden
 manufacturer code `Srcy` and bundle id stay so sessions still load). It will later become the FX
 section of **Sourcerer** (possible new name: "Sourceweaver"), the owner's 64×64 grid sample sequencer (a separate
-project). Version 1.0 (`project(MMFX VERSION ...)` in the top CMakeLists; if the exe still shows the old version,
+project). Version 1.0.1 (`project(MMFX VERSION ...)` in the top CMakeLists; if the exe still shows the old version,
 delete `build/plugin/Recursive_artefacts/JuceLibraryCode/Recursive_resources.rc` and rebuild). The plugin code `Grmr` and bundle id were kept, so old DAW sessions still find it.
 Internal C++ class names still say `Grimoire*` (not visible to users; fine to leave).
 
@@ -153,6 +153,9 @@ Based on the owner's mood board (dark concrete, brass, phosphor CRT, occult geom
   right-drag = amount of that row (Shift = fine). `GrimoireProcessor::setModRow/freeModRow`. Matrix = 32 rows
   (`mm1..mm32`), scrollable, numbered. `GrimoireView::showHint` shows a message in the footer.
 - Sample browser remembers the last 5 folders (`appSettings` "recentSampleDirs", shown first in the browser).
+- v1.0.1: the matrix target menu links by item id (`juce::ParameterAttachment`, id = target + 1), never by position:
+  the effect edition leaves the sampler targets out of the menu (a ComboBoxAttachment picked the wrong knob there).
+  Right-drag shows the amount's span as a pale band around the knob (slider props `modRange`/`modRangeBi`/`modRangeCol`).
 
 ## Rules that must not be broken
 - **Never show Mutable Instruments product names** (Warps, Rings, Beads…) in the UI or parameter names. Keep the

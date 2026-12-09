@@ -18,6 +18,7 @@ class ModSlider : public juce::Slider {
   int targetIndex() const;  // in params::modDestinations(), -1 = not a target
   void showMenu(GrimoireProcessor& p, int dest);
   void hint(const juce::String& text);
+  void showRange(GrimoireProcessor& p, int row, float amount);
   bool rightDown = false, amountDrag = false;
   int dragRow = -1;
   float dragStart = 0.0f;

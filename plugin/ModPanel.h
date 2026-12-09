@@ -138,7 +138,10 @@ class ModPanel : public juce::Component, private juce::Timer {
   struct Row {
     juce::ComboBox src, dst;
     juce::Slider amt;
-    std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> aSrc, aDst;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> aSrc;
+    // The target menu links by item id (= target number + 1), not by position: the effect edition
+    // leaves the sampler targets out of the menu, which would shift every later position.
+    std::unique_ptr<juce::ParameterAttachment> aDst;
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> aAmt;
   };
   std::array<std::unique_ptr<Row>, GrimoireProcessor::kRows> rows;

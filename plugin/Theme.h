@@ -2,6 +2,7 @@
 // occult-geometry line work. Shared by the editor, the visuals and the sampler.
 #pragma once
 #include <juce_gui_basics/juce_gui_basics.h>
+#include "RecursiveAssets.h"
 
 namespace theme {
 
@@ -73,26 +74,23 @@ inline void sigil(juce::Graphics& g, juce::Point<float> c, float r, juce::Colour
   glowStroke(g, p, col, width);
 }
 
-// The logo mark: a stem falling into a downward triangle, with a hooked second
-// stroke on the left (after the owner's mood board). `s` = overall height.
+// The logo mark (the owner's spray-painted sigil, plugin/resources/logo_mask.png): a white
+// shape on transparent, drawn in any colour. `c` = centre, `s` = height. `width` > 0 adds a
+// soft glow around it (the header); 0 = flat (the faint graffiti in the backdrop).
 inline void logoMark(juce::Graphics& g, juce::Point<float> c, float s, juce::Colour col, float width) {
-  juce::Path p;
-  const float h = s * 0.5f;
-  // Triangle, apex down.
-  p.startNewSubPath(c.x - h * 0.78f, c.y + h * 0.08f);
-  p.lineTo(c.x + h * 0.78f, c.y + h * 0.08f);
-  p.lineTo(c.x, c.y + h);
-  p.closeSubPath();
-  // Main stem, from the top into the apex.
-  p.startNewSubPath(c.x, c.y - h);
-  p.lineTo(c.x, c.y + h * 0.82f);
-  // Hook: down on the left, then back up into the stem.
-  p.startNewSubPath(c.x - h * 0.38f, c.y - h * 0.78f);
-  p.lineTo(c.x - h * 0.38f, c.y - h * 0.12f);
-  p.lineTo(c.x, c.y - h * 0.4f);
-  glowStroke(g, p, col, width);
+  static const juce::Image img = juce::ImageCache::getFromMemory(RecursiveAssets::logo_mask_png, RecursiveAssets::logo_mask_pngSize);
+  if (!img.isValid()) return;
+  const float w = s * float(img.getWidth()) / float(img.getHeight());
+  const auto area = juce::Rectangle<float>(w, s).withCentre(c);
+  auto draw = [&](juce::Rectangle<float> r, float alpha) {
+    g.setColour(col.withMultipliedAlpha(alpha));
+    g.drawImage(img, r, juce::RectanglePlacement::stretchToFit, true);
+  };
+  if (width > 0.0f) {  // glow: a few slightly larger, fainter copies
+    for (float grow : { 3.0f, 1.8f }) draw(area.expanded(grow * width * 0.6f), grow > 2.0f ? 0.10f : 0.22f);
+  }
+  draw(area, 1.0f);
 }
-
 // One sigil per module (by module id; 5 = the sampler), drawn in a circle of radius r.
 inline void moduleGlyph(juce::Graphics& g, int moduleId, juce::Point<float> c, float r, juce::Colour col, float width) {
   juce::Path p;
@@ -241,7 +239,7 @@ inline juce::Image backdrop(int w, int h) {
         const int kind = rng.nextInt(8);
         const auto col = pick();
         if (kind < 6) moduleGlyph(g, kind, c, r, col, 1.4f);
-        else if (kind == 6) logoMark(g, c, r * 2.0f, col, 1.4f);
+        else if (kind == 6) logoMark(g, c, r * 2.2f, col, 0.0f);
         else sigil(g, c, r, col, 1.2f, 2);
       }
       // Scribbled tags: quick looping strokes.

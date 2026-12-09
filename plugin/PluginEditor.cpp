@@ -967,7 +967,7 @@ void GrimoireView::paint(juce::Graphics& g) {
   }
 
   // Title: logo mark + letter-spaced name, up in the top-left corner.
-  theme::logoMark(g, { 34.0f, 30.0f }, 36.0f, theme::phosphor, 1.6f);
+  theme::logoMark(g, { 35.0f, 33.0f }, 50.0f, theme::phosphor, 1.6f);
   g.setColour(kText);
   g.setFont(juce::FontOptions(26.0f, juce::Font::plain).withKerningFactor(0.32f));
   g.drawText("RECURSIVE", 60, 15, 320, 30, juce::Justification::left);

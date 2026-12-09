@@ -46,6 +46,11 @@ juce_add_plugin(RecursiveCore
   VST3_CATEGORIES Fx
   AU_MAIN_TYPE kAudioUnitType_MusicEffect)
 
+# Images built into the plugin (the logo, drawn tinted in the header and the backdrop).
+juce_add_binary_data(RecursiveAssets HEADER_NAME RecursiveAssets.h NAMESPACE RecursiveAssets
+  SOURCES resources/logo_mask.png)
+set_target_properties(RecursiveAssets PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
 foreach(product Recursive RecursiveCore)
   target_sources(${product} PRIVATE
     PluginProcessor.cpp
@@ -64,6 +69,7 @@ foreach(product Recursive RecursiveCore)
   target_link_libraries(${product}
     PRIVATE
       mmfx_core
+      RecursiveAssets
       juce::juce_audio_utils
       juce::juce_dsp
     PUBLIC

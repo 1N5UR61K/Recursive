@@ -231,7 +231,23 @@ class SamplerPage : public juce::Component, private juce::Timer {
   juce::TextButton rsPauseBtn { "Pause" }, rsStopBtn { "Stop" };
   juce::Label lenLabel, loopLenLabel, bpmLabel;
   juce::Label tempoBox;  // the sample's own tempo (DAW / Own sync): double-click to type it
-  juce::TextButton tempoX2 { juce::CharPointer_UTF8("\xc3\x97" "2") }, tempoHalf { juce::CharPointer_UTF8("\xc3\xb7" "2") };
+  // Tap tempo (v1.0.3, replaced x2 / /2): tap 4+ times with the loop; applied (one undo step)
+  // when the tapping stops, snapped to a whole number of beats when it is close.
+  juce::TextButton tapBtn { "TAP" };
+  std::vector<double> taps;  // ms
+  double tapBpm = 0.0;
+  void tapped();
+  void finishTap();
+ public:
+  // Test app: n taps, interval apart (ms), then the tapping stops.
+  void testTap(int n, double intervalMs) {
+    taps.clear();
+    const double t0 = juce::Time::getMillisecondCounterHiRes() - n * intervalMs - 2000.0;
+    for (int i = 0; i < n; ++i) taps.push_back(t0 + i * intervalMs);
+    tapBpm = 60000.0 / intervalMs;
+    finishTap();
+  }
+ private:
   juce::Slider lenSlider;      // loop speed (smp_speed)
   juce::Slider loopLenSlider;  // loop length = loop end - loop start
   juce::Slider bpmSlider;      // Free BPM (smp_bpm)

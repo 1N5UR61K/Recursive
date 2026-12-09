@@ -6,6 +6,7 @@
 #include "../../plugin/PluginProcessor.h"
 #include "../../plugin/PluginEditor.h"
 #include "../../plugin/SamplerPage.h"
+#include "sampler/tempo.h"
 
 // v1.0 checks shared by both editions.
 static void commonChecks() {
@@ -580,6 +581,18 @@ int main() {
       feed(20);
       shot("ui_5_grid.png");
       printf("unsliced grid: %d cells, %d slices\n", spg->gridCells(), proc.getSliceMap().count);
+      // Tap tempo: 6 slightly fast taps (121.5 BPM) on the 1-second test loop -> exactly 2 beats (120 BPM).
+      {
+        const double durS = proc.sampleBeats() * 60.0 / proc.ownTempo();
+        proc.setSampleTempo(90.0);
+        spg->testTap(6, 60000.0 / 121.5);
+        const double beats = proc.sampleBeats();
+        printf("tap tempo: loop %.3f s, tapped 121.5 -> %.2f BPM, %.3f beats (expect whole), source '%s'  %s\n", durS,
+               proc.ownTempo(), beats, mmfx::tempoSourceName(proc.tempoSource()),
+               std::abs(beats - 2.0) < 1e-6 && std::abs(proc.ownTempo() - 120.0) < 0.01 ? "ok" : "FAILED");
+        proc.undo();
+        proc.undo();
+      }
     }
   }
   // Modulation sidebar: LFO on the filter cutoff, Shape and Step slots, window widens.

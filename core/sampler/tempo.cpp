@@ -207,6 +207,36 @@ double detectTempo(const float* l, const float* r, int length, double rate, doub
   // 80-95 or 160-190? (half-time hip hop or drum'n'bass.) Both fit; the fast one wins
   // unless the slow one is clearly stronger (the usual complaint: DnB read as 87).
   if (best >= 80.0 && best < 95.0 && score(best * 2.0) >= 0.78 * score(best)) best *= 2.0;
+  // A cut loop holds a whole number of beats, usually 4, 8, 16 or 32. Breakbeats can fool
+  // the comb into a related tempo (2/3 or 3/2 of the real one: a 160 break heard as 106.6,
+  // i.e. 5.32 beats in a 2-bar loop). If the heard tempo does not fit the length but a
+  // related one fits it exactly, and the audio backs it too, the loop is right.
+  {
+    const double dur = double(length) / rate;
+    const auto fit = [dur](double bpm) { const double b = dur * bpm / 60.0; return std::abs(b - std::round(b)); };
+    if (dur >= 1.5 && dur <= 24.0 && fit(best) > 0.08) {
+      const double s0 = score(best);
+      double pick = 0.0, pickS = -1.0;
+      for (double f : { 1.5, 2.0 / 3.0, 2.0, 0.5, 4.0 / 3.0, 0.75 }) {
+        const double c = best * f;
+        if (c < minBpm || c > maxBpm) continue;
+        const double beats = std::round(dur * c / 60.0);
+        const int nb = int(beats);
+        if (nb < 2 || fit(c) > 0.04) continue;
+        const bool bars = nb % 4 == 0 || nb == 2;   // whole bars (or half a bar)
+        const bool pow2 = (nb & (nb - 1)) == 0;      // 2, 4, 8, 16, 32 ...
+        if (!bars) continue;
+        const double sc = score(c);
+        if (sc < 0.4 * s0) continue;                 // the audio has to agree too
+        const double rank = sc * prior(c) * (pow2 ? 1.5 : 1.0);
+        if (rank > pickS) { pickS = rank; pick = beats * 60.0 / dur; }
+      }
+      if (pick > 0.0) {
+        if (confidence) *confidence = mean > 0.0 ? std::max(*confidence, score(pick) / mean) : 0.0;
+        return pick;  // exact: the loop's own length says it
+      }
+    }
+  }
   // Refine within half a percent.
   {
     double fb = best, fs = -1.0;

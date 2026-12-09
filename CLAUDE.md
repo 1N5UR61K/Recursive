@@ -16,7 +16,7 @@ IS_SYNTH, input bus optional; header shows a green "SAMPLER" under the title) an
 ("Sourcery Audio" was dropped: clashes with an existing audio brand; vendor shown in DAWs = "Recursive"; the hidden
 manufacturer code `Srcy` and bundle id stay so sessions still load). It will later become the FX
 section of **Sourcerer** (possible new name: "Sourceweaver"), the owner's 64×64 grid sample sequencer (a separate
-project). Version 1.0.2 (`project(MMFX VERSION ...)` in the top CMakeLists; if the exe still shows the old version,
+project). Version 1.0.3 (`project(MMFX VERSION ...)` in the top CMakeLists; if the exe still shows the old version,
 delete `build/plugin/Recursive_artefacts/JuceLibraryCode/Recursive_resources.rc` and rebuild). The plugin code `Grmr` and bundle id were kept, so old DAW sessions still find it.
 Internal C++ class names still say `Grimoire*` (not visible to users; fine to leave).
 
@@ -143,7 +143,7 @@ Based on the owner's mood board (dark concrete, brass, phosphor CRT, occult geom
   checked against the audio), else audio detection (spectral-flux onsets + comb autocorrelation, 60..200 BPM,
   80-95 doubled when the double is nearly as strong), else the old length guess. Stored per sample
   (`LoadedSample::beats/tempoSource`, state `sampleBeats`/`sampleTempoSource`), fed to `SamplePlayer::Params::sampleBeats`.
-  One "Sample tempo" box on the page (double-click to type, ×2, ÷2; undoable `TempoAction`). `mmfx_render tempo [files]`.
+  One "Sample tempo" box on the page (double-click to type, TAP; undoable `TempoAction`). `mmfx_render tempo [files]`.
 - **REC**: takes recorded on the DAW clock keep the DAW tempo exactly (`recDaw_`); stopping the transport ends a take;
   live red waveform while recording (`SliceView::paintRecording`).
 - Defaults: every module off. Modulation holds still while a transport exists and is stopped (Env follower and Macro
@@ -159,6 +159,11 @@ Based on the owner's mood board (dark concrete, brass, phosphor CRT, occult geom
 - v1.0.2: per-modulator **Unipolar / Bipolar** switch `mod<i>_bip` (default off = Unipolar; button in the corner of the
   slot's scope). `GrimoireProcessor::polarised()` maps the raw output (LFO/Random are -1..1, the rest 0..1). Sessions
   without `mod1_bip` load LFO/Random slots as Bipolar so they sound the same.
+- v1.0.3: tempo detection checks a cut loop's length: if the heard tempo gives a fractional beat count (loops up to
+  24 s) and a related tempo (x1.5, x2/3, x2, x0.5, x4/3, x0.75) gives whole bars with audio support (score >= 40%),
+  that one wins, exact from the length (owner's "Ten Break 2.wav": 106.6 -> 160.16, 8 beats). The x2 / /2 buttons
+  were replaced by **TAP** (`SamplerPage::tapped/finishTap`: 4+ taps, applied 1.5 s after the last tap as one undo
+  step, fitted to whole beats when within 3%).
 
 ## Rules that must not be broken
 - **Never show Mutable Instruments product names** (Warps, Rings, Beads…) in the UI or parameter names. Keep the

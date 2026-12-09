@@ -1257,14 +1257,12 @@ SamplerPage::SamplerPage(GrimoireProcessor& p) : proc(p), view(*this) {
     if (v >= 20.0 && v <= 400.0) proc.setSampleTempo(v);
   };
   addAndMakeVisible(tempoBox);
-  for (auto* b : { &tempoX2, &tempoHalf }) {
-    b->setColour(juce::TextButton::buttonColourId, theme::panel2);
-    addAndMakeVisible(*b);
-  }
-  tempoX2.setTooltip("The sample's tempo is twice what it says (e.g. drum'n'bass read as 87: makes it 174).");
-  tempoHalf.setTooltip("The sample's tempo is half what it says (e.g. 180 that should be 90).");
-  tempoX2.onClick = [this] { if (proc.ownTempo() > 0.0) proc.setSampleTempo(proc.ownTempo() * 2.0); };
-  tempoHalf.onClick = [this] { if (proc.ownTempo() > 0.0) proc.setSampleTempo(proc.ownTempo() * 0.5); };
+  tapBtn.setColour(juce::TextButton::buttonColourId, theme::panel2);
+  tapBtn.setTriggeredOnMouseDown(true);  // the tap counts when the button goes down, not up
+  tapBtn.setTooltip("Tap along with the loop (4 taps or more) to set its tempo. It is applied when you stop tapping, "
+                    "fitted to a whole number of beats when it is close.");
+  tapBtn.onClick = [this] { tapped(); };
+  addAndMakeVisible(tapBtn);
   bpmLabel.setColour(juce::Label::textColourId, theme::brass);
   bpmLabel.setFont(juce::FontOptions(12.0f, juce::Font::bold));
   bpmSlider.setColour(juce::Slider::textBoxTextColourId, theme::phosphor.brighter(0.2f));
@@ -1671,6 +1669,30 @@ void SamplerPage::loadFile(const juce::File& f) {
   selectionChanged();
 }
 
+void SamplerPage::tapped() {
+  const double now = juce::Time::getMillisecondCounterHiRes();
+  if (!taps.empty() && now - taps.back() > 2000.0) taps.clear();  // a pause starts a new count
+  taps.push_back(now);
+  if (taps.size() > 16) taps.erase(taps.begin());
+  const int n = int(taps.size());
+  if (n >= 2) tapBpm = 60000.0 * (n - 1) / (taps.back() - taps.front());
+  tapBtn.setButtonText(n < 4 ? juce::String(n) + "..." : "TAP " + juce::String(n));
+  tempoBox.setText(n < 2 ? juce::String("tap") : juce::String(tapBpm, 1), juce::dontSendNotification);
+}
+
+void SamplerPage::finishTap() {
+  const int n = int(taps.size());
+  taps.clear();
+  tapBtn.setButtonText("TAP");
+  if (n < 4 || tapBpm <= 0.0 || proc.ownTempo() <= 0.0) return;  // too few taps: nothing changes
+  // Fit the loop: a whole number of beats when the taps are close to one (taps wobble a little).
+  const double dur = proc.sampleBeats() * 60.0 / proc.ownTempo();
+  double bpm = tapBpm;
+  const double beats = dur * bpm / 60.0, whole = std::round(beats);
+  if (whole >= 1.0 && std::abs(beats - whole) <= 0.03 * beats + 0.05) bpm = whole * 60.0 / dur;
+  proc.setSampleTempo(bpm);
+}
+
 void SamplerPage::timerCallback() {
   const auto name = proc.getSampleName();
   const auto& m = proc.getSliceMap();
@@ -1696,12 +1718,12 @@ void SamplerPage::timerCallback() {
   // Free: the Free BPM. DAW / Own: the sample's own tempo (what the loop is cut to).
   const bool freeMode = syncMode == 1;
   bpmSlider.setVisible(freeMode);
-  for (juce::Component* c : { (juce::Component*)&tempoBox, (juce::Component*)&tempoX2, (juce::Component*)&tempoHalf })
+  for (juce::Component* c : { (juce::Component*)&tempoBox, (juce::Component*)&tapBtn })
     c->setVisible(!freeMode);
-  tempoX2.setEnabled(audio != nullptr);
-  tempoHalf.setEnabled(audio != nullptr);
+  tapBtn.setEnabled(audio != nullptr);
+  if (!taps.empty() && juce::Time::getMillisecondCounterHiRes() - taps.back() > 1500.0) finishTap();
   bpmLabel.setText(freeMode ? "Tempo (Free)" : "Sample tempo", juce::dontSendNotification);
-  if (!tempoBox.isBeingEdited()) {
+  if (!tempoBox.isBeingEdited() && taps.empty()) {
     const juce::String tr = audio ? juce::String(own, 2).trimCharactersAtEnd("0").trimCharactersAtEnd(".") : juce::String("-");
     if (tempoBox.getText() != tr) tempoBox.setText(tr, juce::dontSendNotification);
   }
@@ -1870,9 +1892,7 @@ void SamplerPage::resized() {
       bpmSlider.setBounds(l2);
       {
         auto t = l2;
-        tempoHalf.setBounds(t.removeFromRight(24));
-        t.removeFromRight(2);
-        tempoX2.setBounds(t.removeFromRight(24));
+        tapBtn.setBounds(t.removeFromRight(50));
         t.removeFromRight(3);
         tempoBox.setBounds(t);
       }

@@ -342,4 +342,28 @@ void OscView::draw(juce::Graphics& g, juce::Rectangle<float> a) {
   if (car == mmfx::OSC_WAVETABLE) cap << "  (no table loaded: plays a sine)";
   drawCaption(g, a, cap + "   (click: spectrum)");
 }
+// ---- Plangent modes -------------------------------------------------------------
+
+void ModesView::draw(juce::Graphics& g, juce::Rectangle<float> a) {
+  SpectrumView::draw(g, a);
+  if (!active || !active() || !modes) return;
+  float hz[64], gain[64];
+  const int n = modes(hz, gain, 64);
+  const float lo = std::log(20.0f), hi = std::log(20000.0f);
+  const auto body = a.withTrimmedTop(14.0f);
+  for (int k = 0; k < n; ++k) {
+    if (hz[k] <= 20.0f || gain[k] <= 0.0f) continue;
+    const float x = body.getX() + body.getWidth() * (std::log(hz[k]) - lo) / (hi - lo);
+    const float h = body.getHeight() * juce::jlimit(0.04f, 1.0f, 0.15f + 0.85f * std::sqrt(gain[k]));
+    g.setColour(colour.withAlpha(0.18f));
+    g.fillRect(x - 1.5f, body.getBottom() - h, 3.0f, h);
+    g.setColour(colour.brighter(0.5f).withAlpha(0.85f));
+    g.fillRect(x - 0.5f, body.getBottom() - h, 1.0f, h);
+  }
+  if (label) {
+    g.setColour(colour.brighter(0.3f));
+    g.setFont(juce::FontOptions(10.5f));
+    g.drawText(label().toUpperCase(), a.removeFromTop(14.0f), juce::Justification::topRight);
+  }
+}
 }  // namespace vis

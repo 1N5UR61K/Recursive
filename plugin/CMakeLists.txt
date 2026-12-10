@@ -1,14 +1,14 @@
 include(FetchContent)
 FetchContent_Declare(JUCE
   GIT_REPOSITORY https://github.com/juce-framework/JUCE.git
-  GIT_TAG 8.0.4
+  GIT_TAG 8.0.17-security  # same as Sourcerer; includes the ASIO SDK headers
   GIT_SHALLOW TRUE)
 FetchContent_MakeAvailable(JUCE)
 
 # Two products from the same code (v1.0):
-#  - "Recursive Sampler" (target Recursive): the instrument. The sampler, the five modules and modulation.
+#  - "Recursive" (target Recursive): the instrument. The sampler, the five modules and modulation.
 #    (Keeps the old plugin code, so sessions from v0.x still find it.)
-#  - "Recursive" (target RecursiveCore): the effect. The five modules and modulation on the live input,
+#  - "Recursive FX" (target RecursiveCore): the effect. The five modules and modulation on the live input,
 #    no sampler (built with RECURSIVE_CORE=1).
 juce_add_plugin(Recursive
   COMPANY_NAME "Recursive"  # no brand name for now (shown as the vendor in DAWs)
@@ -16,7 +16,7 @@ juce_add_plugin(Recursive
   PLUGIN_MANUFACTURER_CODE Srcy
   PLUGIN_CODE Grmr
   FORMATS VST3 AU Standalone
-  PRODUCT_NAME "Recursive Sampler"
+  PRODUCT_NAME "Recursive"
   ICON_BIG "${CMAKE_CURRENT_SOURCE_DIR}/resources/icon.png"      # the logo sigil, black
   ICON_SMALL "${CMAKE_CURRENT_SOURCE_DIR}/resources/icon_small.png"
   IS_SYNTH TRUE
@@ -34,7 +34,7 @@ juce_add_plugin(RecursiveCore
   PLUGIN_MANUFACTURER_CODE Srcy
   PLUGIN_CODE Rcor
   FORMATS VST3 AU Standalone
-  PRODUCT_NAME "Recursive"
+  PRODUCT_NAME "Recursive FX"
   ICON_BIG "${CMAKE_CURRENT_SOURCE_DIR}/resources/icon.png"
   ICON_SMALL "${CMAKE_CURRENT_SOURCE_DIR}/resources/icon_small.png"
   IS_SYNTH FALSE
@@ -64,7 +64,8 @@ foreach(product Recursive RecursiveCore)
     JUCE_USE_CURL=0
     JUCE_VST3_CAN_REPLACE_VST2=0
     JUCE_USE_MP3AUDIOFORMAT=1
-    JUCE_DISPLAY_SPLASH_SCREEN=0)
+    JUCE_DISPLAY_SPLASH_SCREEN=0
+    JUCE_ASIO=1)  # RULE: every standalone we make offers ASIO on Windows (ignored elsewhere)
 
   target_link_libraries(${product}
     PRIVATE

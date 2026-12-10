@@ -135,7 +135,16 @@ juce::AudioProcessorValueTreeState::ParameterLayout params::createLayout() {
 
   // Plangent (resonator, Rings DSP)
   choice("rng_model", "Plangent Model", { "Modal", "Sympathetic Strings", "String", "FM Voice",
-                                       "Sympathetic Quantized", "String + Reverb" }, 0);
+                                       "Sympathetic Quantized", "String + Reverb", "Modal Bank" }, 6);
+  {  // Modal Bank (v1.0.5): two materials, morph, partials
+    juce::StringArray mats;
+    for (int m = 0; m < mmfx::ModalBank::kMaterials; ++m) mats.add(mmfx::ModalBank::materialName(m));
+    choice("rng_mata", "Plangent Material A", mats, mmfx::ModalBank::BELL);
+    choice("rng_matb", "Plangent Material B", mats, mmfx::ModalBank::GLASS);
+  }
+  pct("rng_morph", "Plangent Morph", 0.0f);
+  p.push_back(std::make_unique<APF>(juce::ParameterID { "rng_partials", 1 }, "Plangent Partials",
+      Range(1.0f, 64.0f, 0.01f), 32.0f, attr([](float v) { return juce::String(juce::roundToInt(v)); })));
   choice("rng_poly", "Plangent Polyphony", { "1", "2", "4" }, 0);
   choice("rng_exciter", "Plangent Exciter", { "Audio Input", "Internal (MIDI)" }, 0);
   pct("rng_struct", "Plangent Structure", 0.4f);
@@ -465,6 +474,10 @@ void GrimoireProcessor::pullParameters() {
   r.trigThresholdDb = getF(s, "rng_tthr");
   r.trigSensitivity = getF(s, "rng_tsens");
   r.trigHoldMs = getF(s, "rng_thold");
+  r.materialA = getI(s, "rng_mata");
+  r.materialB = getI(s, "rng_matb");
+  r.morph = getF(s, "rng_morph");
+  r.partials = getF(s, "rng_partials");
 
   auto& g = chain.glitch.params;
   g.style = getI(s, "sed_style");

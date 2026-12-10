@@ -57,11 +57,16 @@ inline const std::vector<Item>& pageItems(int moduleId) {
   };
   static const std::vector<Item> rings = {
     { "rng_model", "Model", Ctl::Choice },
+    { "rng_mata", "Material A", Ctl::Choice },
+    { "rng_matb", "Material B", Ctl::Choice },
     { "rng_poly", "Polyphony", Ctl::Choice },
     { "rng_exciter", "Exciter", Ctl::Choice },
     { "rng_trig", "Played By", Ctl::Choice },
     { "rng_notes", "Notes", Ctl::Choice },
     { "rng_scale", "Scale", Ctl::Choice },
+    // Row 1: the sound (7 knobs); row 2: input and hits.
+    { "rng_morph", "Morph A > B", Ctl::Knob },
+    { "rng_partials", "Partials", Ctl::Knob },
     { "rng_struct", "Structure", Ctl::Knob },
     { "rng_bright", "Brightness", Ctl::Knob },
     { "rng_damp", "Damping", Ctl::Knob },
@@ -181,10 +186,14 @@ inline const char* tooltip(const juce::String& id) {
     { "wrp_tsens", "How small a jump in loudness counts as a hit (to step the note). Up = more hits." },
     { "wrp_thold", "Minimum time between hits. Raise it to stop fast rolls stepping too many notes." },
     // Plangent
-    { "rng_model", "Type of resonating object: modal (bells, plates), sympathetic strings, plucked string, FM voice, tuned strings, or string plus reverb." },
+    { "rng_model", "Type of resonating object. Modal Bank = our modal resonator: up to 64 tuned modes shaped by two Materials you can morph between (wood, glass, metal, bells, chords, vowels, noise...). The others: modal, sympathetic strings, plucked string, FM voice, tuned strings, string plus reverb." },
+    { "rng_mata", "Modal Bank: the first material (Morph at 0%). Its modes are the frequencies the object rings at." },
+    { "rng_matb", "Modal Bank: the second material (Morph at 100%). Set A and B, then sweep or modulate Morph to glide every mode from one to the other." },
+    { "rng_morph", "Modal Bank: blend from Material A to Material B. Every mode glides smoothly, so you can modulate it for evolving, morphing tones." },
+    { "rng_partials", "Modal Bank: how many modes ring (1 to 64). Few = pure and simple, many = rich and dense." },
     { "rng_poly", "How many notes can ring at once." },
-    { "rng_exciter", "What makes it ring: your audio input, or an internal pluck triggered by MIDI (turns Plangent into a synth voice)." },
-    { "rng_struct", "Shape of the resonator: harmonic content, string spacing or chord, depending on the model." },
+    { "rng_exciter", "What makes it ring: your audio input (Modal Bank: a modal filter your sound rings through), or an internal strike triggered by MIDI or audio hits (turns Plangent into a synth voice)." },
+    { "rng_struct", "Shape of the resonator: harmonic content, string spacing or chord, depending on the model. Modal Bank: stretches the modes (50% = the material as it is; lower squeezes, higher spreads them, from musical to mangled)." },
     { "rng_bright", "How bright the ringing is." },
     { "rng_damp", "How long the ringing lasts. Up = shorter." },
     { "rng_pos", "Where the object is struck. Changes the tone, like plucking a string near the bridge or the middle." },
@@ -269,6 +278,8 @@ inline const std::vector<juce::String>& modDestinations() {
       for (const char* s : { "_rate", "_shape", "_phase", "_speed", "_slamt", "_macro" })
         v.push_back("mod" + juce::String(i) + s);
     v.push_back("wrp_shape");  // v1.0.4
+    v.push_back("rng_morph");  // v1.0.5
+    v.push_back("rng_partials");
     return v;
   }();
   return d;
@@ -297,10 +308,11 @@ inline int nearestLoopSpeed(double speed) {
 // Per-slot parameters: "<prefix>_on" and "<prefix>_mix".
 // Which knobs matter for the current Sediment style (others are dimmed).
 // Plangent: trigger knobs only matter when audio plays it; range only for scale modes.
-inline bool crystalKnobActive(const juce::String& id, int trig, int notes) {
+inline bool crystalKnobActive(const juce::String& id, int trig, int notes, int model = 6) {
   // Audio hits strike (Played By = Audio / Both) or move the note pattern (any Notes mode but Fixed).
   if (id == "rng_tthr" || id == "rng_tsens" || id == "rng_thold") return trig != 0 || notes != 0;
   if (id == "rng_range") return notes != 0;
+  if (id == "rng_mata" || id == "rng_matb" || id == "rng_morph" || id == "rng_partials") return model == 6;
   if (id == "rng_nvar") return notes >= 5;
   return true;
 }

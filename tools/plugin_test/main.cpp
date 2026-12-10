@@ -116,6 +116,49 @@ static void commonChecks() {
 
 static int coreTest();
 
+// Plangent Modal Bank: every material as a filter (input) and struck (internal, by audio hits),
+// plus a fast morph sweep. Sound comes out, no overload, no NaN; CPU per voice.
+static void checkModalBank() {
+  bool allOk = true;
+  double worstCpu = 0.0;
+  for (int ex : { 0, 1 })
+    for (int mat = 0; mat < mmfx::ModalBank::kMaterials; ++mat) {
+      mmfx::RingsModule m;
+      m.params.model = mmfx::RingsModule::MODAL_BANK;
+      m.params.exciter = ex;
+      m.params.trigger = mmfx::RingsModule::TRIG_AUDIO;
+      m.params.materialA = mat; m.params.materialB = (mat + 7) % mmfx::ModalBank::kMaterials;
+      m.params.partials = 64.0f; m.params.polyphony = 4; m.params.followMidi = false; m.params.pitch = 43.0f;
+      m.prepare(44100.0, 512);
+      std::vector<float> l(512), r(512);
+      double peak = 0, sum = 0; long cnt = 0; bool nan = false;
+      mmfx::ProcessContext ctx{};
+      const auto t0 = juce::Time::getHighResolutionTicks();
+      for (int b = 0; b < 200; ++b) {
+        m.params.morph = 0.5f + 0.5f * std::sin(b * 0.2f);  // fast morph sweep
+        for (int i = 0; i < 512; ++i) {
+          const float t = float(b * 512 + i) / 44100.0f;
+          const float hit = std::fmod(t, 0.5f) < 0.01f ? 1.0f : 0.0f;  // a click every half second
+          const float noise = (float(std::rand()) / RAND_MAX - 0.5f) * 0.3f;
+          l[size_t(i)] = r[size_t(i)] = hit * 0.8f + noise * (std::fmod(t, 0.5f) < 0.08f ? 1.0f : 0.1f);
+        }
+        m.process(l.data(), r.data(), 512, ctx);
+        for (int i = 0; i < 512; ++i) {
+          if (!std::isfinite(l[size_t(i)]) || !std::isfinite(r[size_t(i)])) nan = true;
+          if (b > 10) { peak = std::max(peak, double(std::fabs(l[size_t(i)]))); sum += l[size_t(i)] * l[size_t(i)]; ++cnt; }
+        }
+      }
+      const double secs = juce::Time::highResolutionTicksToSeconds(juce::Time::getHighResolutionTicks() - t0);
+      const double cpu = 100.0 * secs / (200.0 * 512.0 / 44100.0);
+      worstCpu = std::max(worstCpu, cpu);
+      const double rms = std::sqrt(sum / std::max(1L, cnt));
+      const bool ok = !nan && peak <= 1.0 && rms > 0.003;
+      allOk = allOk && ok;
+      printf("plangent %s %-12s peak %.2f rms %.3f cpu %.1f%% %s\n", ex ? "struck" : "filter", mmfx::ModalBank::materialName(mat), peak, rms, cpu, ok ? "ok" : "FAILED");
+    }
+  printf("plangent modal bank: %s (worst cpu %.1f%%, 4 voices x 64 modes)\n", allOk ? "ok" : "FAILED", worstCpu);
+}
+
 // Every Morphic wave in Synth and Cross-mod: sound comes out, no overload, no NaN.
 static void checkMorphicWaves() {
   bool allOk = true;
@@ -207,6 +250,7 @@ int main() {
   commonChecks();
   if (edition::kCore) return coreTest();
   checkMorphicWaves();
+  checkModalBank();
   GrimoireProcessor proc;
   proc.enableAllBuses();
   proc.setPlayConfigDetails(4, 2, 44100.0, 512);

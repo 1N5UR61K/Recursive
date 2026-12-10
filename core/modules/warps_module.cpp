@@ -75,6 +75,7 @@ void WarpsModule::prepare(double sr, int maxBlock) {
   pw_.init(sr, 15.0f, params.pulseWidth);
   wtPos_.init(sr, 15.0f, params.wtPos);
   shape_.init(sr, 15.0f, params.shape);
+  timbre_.init(sr, 25.0f, params.timbre);
   reset();
 }
 
@@ -92,7 +93,7 @@ void WarpsModule::renderSynth(const float* inL, const float* inR, float* outL, f
   const float fAtk = float(1.0 - std::exp(-1.0 / (0.001 * 1.0 * sr_)));
   const float fRel = float(1.0 - std::exp(-1.0 / (0.001 * 30.0 * sr_)));
   const float thr = params.trigThresholdDb;
-  const float drive = 1.0f + 4.0f * params.timbre * params.timbre;  // Timbre = wavefold amount
+  const float timbreTarget = std::max(0.0f, std::min(1.0f, params.timbre));  // Timbre = wavefold amount (smoothed per sample)
   const int shape = params.carrier == CARRIER_SIDECHAIN ? CARRIER_SINE : params.carrier;
   const Wavetable* wt = wavetable.load();
   constexpr int kChunk = 32;
@@ -114,6 +115,8 @@ void WarpsModule::renderSynth(const float* inL, const float* inR, float* outL, f
       pw_.next(std::max(0.05f, std::min(0.95f, params.pulseWidth)));
       wtPos_.next(std::max(0.0f, std::min(1.0f, params.wtPos)));
       shape_.next(std::max(0.0f, std::min(1.0f, params.shape)));
+      const float tb = timbre_.next(timbreTarget);
+      const float drive = 1.0f + 4.0f * tb * tb;
       const float osc = voice_.next(shape, inc, shape_.value, pw_.value, wtPos_.value, wt);
       // (A square is flat: folding it only changes its level, down to silence at Timbre ~50%. So it skips the fold.)
       const float y = std::sin(1.5707963f * osc * (shape == CARRIER_SQUARE ? 1.0f : drive)) * 0.5f * gain_;

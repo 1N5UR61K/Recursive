@@ -9,14 +9,14 @@
 ## What this is
 **Recursive** (formerly "Grimoire", before that "Strata FX"; renamed to avoid clashes with other products): a
 multi-module effects plugin (VST3 + Standalone, later AU and Linux). **Since v1.0 two products** from one code base:
-product **"Recursive Sampler"** (CMake target `Recursive`; instrument: sampler + 5 modules + modulation; PLUGIN_CODE `Grmr`,
-IS_SYNTH, input bus optional; header shows a green "SAMPLER" under the title) and product **"Recursive"** (CMake target
+product **"Recursive"** (CMake target `Recursive`; the full instrument: sampler + 5 modules + modulation; PLUGIN_CODE `Grmr`,
+IS_SYNTH, input bus optional; called "Recursive Sampler" up to v1.0.4; **no subtitle** in the UI) and product **"Recursive FX"** (CMake target
 `RecursiveCore`, called "Core" in the code; effect: live input, 5 modules + modulation, no sampler; PLUGIN_CODE `Rcor`, built with
 `RECURSIVE_CORE=1`, see `plugin/Edition.h` `edition::kCore`). Targets `RecursiveCore_VST3/_Standalone`, test app `RecursiveCoreTest`. **No company/brand name anywhere** for now
 ("Sourcery Audio" was dropped: clashes with an existing audio brand; vendor shown in DAWs = "Recursive"; the hidden
 manufacturer code `Srcy` and bundle id stay so sessions still load). It will later become the FX
 section of **Sourcerer** (possible new name: "Sourceweaver"), the owner's 64×64 grid sample sequencer (a separate
-project). Version 1.0.4 (`project(MMFX VERSION ...)` in the top CMakeLists; if the exe still shows the old version,
+project). Version 1.0.5 (`project(MMFX VERSION ...)` in the top CMakeLists; if the exe still shows the old version,
 delete `build/plugin/Recursive_artefacts/JuceLibraryCode/Recursive_resources.rc` and rebuild). The plugin code `Grmr` and bundle id were kept, so old DAW sessions still find it.
 Internal C++ class names still say `Grimoire*` (not visible to users; fine to leave).
 
@@ -173,6 +173,17 @@ Based on the owner's mood board (dark concrete, brass, phosphor CRT, occult geom
   when Morphic is off); click = spectrum. Wavetable `<` `>` = `GrimoireProcessor::stepWavetable` (same folder, natural
   sort, wraps). Fixed: Synth-mode Square was nearly silent at Timbre ~50% (the fold nulls a flat wave; Square skips it).
   The mod target menu groups by module in first-seen order (`ModPanel`), so late additions join their module.
+- v1.0.5: names: instrument = **"Recursive"**, effect = **"Recursive FX"** (PRODUCT_NAME only; plugin codes and bundle ids
+  unchanged), no "SAMPLER" subtitle. **JUCE 8.0.17-security** (same as Sourcerer; ships the ASIO SDK headers) and
+  `JUCE_ASIO=1`. Morphic Synth: Timbre is smoothed per sample (`timbre_`; block steps made a fine zipper on low basses).
+  **Plangent Modal Bank** (`core/modules/modal_bank.h`, our own, JUCE-free): `rng_model` appended "Modal Bank" (id 6, the
+  new default); up to 64 coupled-form resonators per voice (1/2/4 voices round-robin), coefficients every 32 samples,
+  29 materials (`ModalBank::Material`, list order = `rng_mata`/`rng_matb` choices, append-only) built in `prepare()`;
+  `rng_morph` glides every mode A->B (log ratio, levels, decays), `rng_partials` 1..64 (fractional fade). Structure =
+  stretch, Brightness = tilt + mallet, Damping = T60 (20 s .. 60 ms), Position = mode comb. Exciter Input = modal filter
+  (input feeds the voices that have been played); Internal = click + noise mallet per strike. Runs at host rate,
+  delayed by the original engine's latency (`bankDelay_`), crossfaded with it (`wR_/wB_`), soft-limited. Display:
+  `vis::ModesView` draws the modes over the spectrum. `RecursiveTest` checks all materials both ways (`checkModalBank`).
 
 ## Rules that must not be broken
 - **Never show Mutable Instruments product names** (Warps, Rings, Beads…) in the UI or parameter names. Keep the
@@ -183,6 +194,8 @@ Based on the owner's mood board (dark concrete, brass, phosphor CRT, occult geom
 - Parameter IDs (`drv_*`, `flt_*`, `wrp_*`, `rng_*`, `sed_*`, `smp_*`, `in_*`) must not be renamed, or saved DAW
   sessions break. Add new parameters freely. Choice lists (scales, note modes) may only grow at the end.
 - Latency must stay constant whatever the order or bypass state (the chain reports it to the DAW).
+- **Every standalone has ASIO on Windows. Always, no matter what** (owner's rule for every audio tool we make):
+  `JUCE_ASIO=1` with a JUCE that ships the ASIO headers (8.0.17-security or newer).
 
 ## Project layout
 - `core/`: DSP. `chain.*` (order, bypass, mix, latency alignment, per-slot tempo-position shift), `modules/`,

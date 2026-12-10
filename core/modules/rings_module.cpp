@@ -76,6 +76,7 @@ struct RingsEngine : BlockEngine {
 struct RingsModule::Impl {
   RingsEngine eng;
   RateAdapter ad;
+  std::vector<float> mono, bl, br;  // Modal Bank: input copy and output
 };
 
 RingsModule::RingsModule() : impl_(new Impl) {}
@@ -85,6 +86,15 @@ void RingsModule::prepare(double sr, int maxBlock) {
   impl_->eng.init();
   impl_->ad.prepare(sr, kRingsRate, kRingsBlock, maxBlock);
   latency_ = measureAdapterLatency(sr, kRingsRate, kRingsBlock);
+  impl_->mono.assign(size_t(maxBlock), 0.0f);
+  impl_->bl.assign(size_t(maxBlock), 0.0f);
+  impl_->br.assign(size_t(maxBlock), 0.0f);
+  bank.prepare(sr);
+  bankDelay_.prepare(latency_ + 4);
+  bankDelay_.setDelay(latency_);
+  const bool b = params.model == MODAL_BANK;
+  wR_.init(sr, 20.0f, b ? 0.0f : 1.0f);
+  wB_.init(sr, 20.0f, b ? 1.0f : 0.0f);
   detector.prepare(sr);
   walker_.reset();
   heldNote_ = -1.0f;
@@ -92,14 +102,34 @@ void RingsModule::prepare(double sr, int maxBlock) {
 
 void RingsModule::reset() {
   impl_->eng.init(); impl_->ad.reset();
+  bank.reset(); bankDelay_.reset();
   detector.reset(); walker_.reset(); heldNote_ = -1.0f;
 }
 
 void RingsModule::process(float* l, float* r, int n, const ProcessContext& ctx) {
-  RingsEngine& E = impl_->eng;
+  Impl& I = *impl_;
+  RingsEngine& E = I.eng;
   E.p = params;
   E.p.polyphony = params.polyphony >= 4 ? 4 : (params.polyphony >= 2 ? 2 : 1);
-  E.p.model = std::max(0, std::min(int(MODEL_COUNT) - 1, params.model));
+  E.p.model = std::max(0, std::min(int(STRING_REVERB), params.model));
+
+  // Which engine you hear: the original models, or the Modal Bank (crossfaded, never clicks).
+  const bool useBank = params.model == MODAL_BANK;
+  const bool runR = !useBank || wR_.value > 1e-4f;
+  const bool runB = useBank || wB_.value > 1e-4f;
+  bankShown.store(useBank, std::memory_order_relaxed);
+  const bool internal = params.exciter == EXCITER_INTERNAL;
+  if (runB) {
+    ModalBank::Params& B = bank.params;
+    B.matA = params.materialA; B.matB = params.materialB;
+    B.morph = params.morph; B.partials = params.partials;
+    B.stretch = params.structure; B.brightness = params.brightness;
+    B.damping = params.damping; B.position = params.position;
+    B.inputGain = dbToGain(-24.0f + 36.0f * params.inputGain);
+    B.inputExcites = !internal;
+    B.voices = E.p.polyphony;
+    for (int i = 0; i < n; ++i) { I.mono[size_t(i)] = 0.5f * (l[i] + r[i]); I.bl[size_t(i)] = I.br[size_t(i)] = 0.0f; }
+  }
 
   const bool midiStrikes = params.trigger != TRIG_AUDIO;
   const bool audioStrikes = params.trigger != TRIG_MIDI;
@@ -111,36 +141,47 @@ void RingsModule::process(float* l, float* r, int n, const ProcessContext& ctx) 
   if (params.followMidi && ctx.noteOn && midiStrikes) {
     E.pendingStrum = true;
     heldNote_ = walking ? walker_.next(params.noteMode, params.scale, root, params.octaves, params.variation) : -1.0f;
+    if (runB) bank.strike(walking ? heldNote_ : root, 0.8f, internal);
   }
   E.audioTriggered = audioStrikes;
 
-  if (!audioStrikes && !walking) {  // original behaviour
-    E.midiNote = useMidiPitch;
-    E.midiPitch = root;
-    impl_->ad.process(E, l, r, n);
-    return;
-  }
-
   // Audio hits: scan in short chunks so hits land within ~1 ms. When only MIDI strikes,
   // hits still move the note (like Morphic's synth), so the notes follow your beat.
-  constexpr int kChunk = 32;
-  for (int off = 0; off < n; off += kChunk) {
-    const int len = std::min(kChunk, n - off);
+  const bool detect = audioStrikes || walking;
+  const int chunk = detect ? 32 : n;
+  for (int off = 0; off < n; off += chunk) {
+    const int len = std::min(chunk, n - off);
     float vel = 0.0f;
-    if (detector.process(l + off, r + off, len, params.trigThresholdDb, params.trigSensitivity,
-                         params.trigHoldMs, vel) >= 0) {
+    if (detect && detector.process(l + off, r + off, len, params.trigThresholdDb, params.trigSensitivity,
+                                   params.trigHoldMs, vel) >= 0) {
       if (walking) heldNote_ = walker_.next(params.noteMode, params.scale, root, params.octaves, params.variation);
-      if (audioStrikes) E.pendingStrum = true;
+      if (audioStrikes) {
+        E.pendingStrum = true;
+        if (runB) bank.strike(walking && heldNote_ >= 0.0f ? heldNote_ : root, std::max(0.3f, vel), internal);
+      }
     }
-    if (params.noteMode != ScaleWalker::FIXED && heldNote_ >= 0.0f) {
-      E.midiNote = true;
-      E.midiPitch = heldNote_;
-    } else {
-      E.midiNote = useMidiPitch;
-      E.midiPitch = root;
+    const bool held = walking && heldNote_ >= 0.0f;
+    E.midiNote = held ? true : useMidiPitch;
+    E.midiPitch = held ? heldNote_ : root;
+    if (runR) I.ad.process(E, l + off, r + off, len);
+    if (runB) {
+      // The voice played last follows the pitch knob / MIDI, or the hit-stepped note.
+      bank.setLastNote(held ? heldNote_ : root);
+      bank.process(I.mono.data() + off, I.bl.data() + off, I.br.data() + off, len);
     }
-    impl_->ad.process(E, l + off, r + off, len);
+  }
+
+  const float tR = useBank ? 0.0f : 1.0f, tB = useBank ? 1.0f : 0.0f;
+  for (int i = 0; i < n; ++i) {
+    const float wr = wR_.next(tR), wb = wB_.next(tB);
+    float bl = runB ? I.bl[size_t(i)] : 0.0f, br = runB ? I.br[size_t(i)] : 0.0f;
+    bankDelay_.process(bl, br);
+    // Gentle safety limiter on the bank (long decays fed with loud input can pile up).
+    bl = bl * (27.0f + bl * bl) / (27.0f + 9.0f * bl * bl);
+    br = br * (27.0f + br * br) / (27.0f + 9.0f * br * br);
+    bl = std::max(-1.0f, std::min(1.0f, bl)); br = std::max(-1.0f, std::min(1.0f, br));
+    l[i] = (runR ? l[i] * wr : 0.0f) + bl * wb;
+    r[i] = (runR ? r[i] * wr : 0.0f) + br * wb;
   }
 }
-
 }  // namespace mmfx

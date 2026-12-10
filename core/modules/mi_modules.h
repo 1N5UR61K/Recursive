@@ -7,6 +7,7 @@
 #include "module.h"
 #include "../common/wavetable.h"
 #include "../common/osc_shapes.h"
+#include "modal_bank.h"
 #include "../common/rate_adapter.h"
 #include "../common/trigger.h"
 
@@ -68,7 +69,7 @@ class WarpsModule : public Module {
   ScaleWalker walker_;
   float heldNote_ = -1.0f;
   OscVoice voice_, xVoice_;  // synth voice / own cross-mod carrier
-  Smoother pw_, wtPos_, shape_;
+  Smoother pw_, wtPos_, shape_, timbre_;
   float level_ = 0.0f;   // fast input level follower
   float gain_ = 0.0f;    // voice volume (attack / release)
   Smoother wX_, wS_;     // cross-mod / synth crossfade weights
@@ -78,7 +79,8 @@ class WarpsModule : public Module {
 // ---------------------------------------------------------------- Rings ----
 class RingsModule : public Module {
  public:
-  enum Model { MODAL = 0, SYMPATHETIC, STRING, FM_VOICE, SYMPATHETIC_QUANTIZED, STRING_REVERB, MODEL_COUNT };
+  // MODAL_BANK (v1.0.5) is our own modal resonator (modal_bank.h); the others run the original engine.
+  enum Model { MODAL = 0, SYMPATHETIC, STRING, FM_VOICE, SYMPATHETIC_QUANTIZED, STRING_REVERB, MODAL_BANK, MODEL_COUNT };
   enum Exciter { EXCITER_INPUT = 0, EXCITER_INTERNAL };
   struct Params {
     int model = MODAL;
@@ -100,6 +102,10 @@ class RingsModule : public Module {
     float trigThresholdDb = -30.0f;
     float trigSensitivity = 0.5f; // 0..1
     float trigHoldMs = 60.0f;
+    // Modal Bank
+    int materialA = ModalBank::BELL, materialB = ModalBank::GLASS;
+    float morph = 0.0f;
+    float partials = 32.0f;
   } params;
   enum Trigger { TRIG_MIDI = 0, TRIG_AUDIO, TRIG_BOTH };
 
@@ -111,6 +117,8 @@ class RingsModule : public Module {
   void process(float* l, float* r, int n, const ProcessContext& ctx) override;
 
   OnsetTrigger detector;  // public so the UI can show hits
+  ModalBank bank;         // public so the UI can show its modes
+  std::atomic<bool> bankShown { false };  // the Modal Bank is what you hear
 
   struct Impl;
  private:
@@ -118,6 +126,9 @@ class RingsModule : public Module {
   int latency_ = 0;
   ScaleWalker walker_;
   float heldNote_ = -1.0f;  // note chosen by the last audio hit (-1 = none yet)
+  Smoother wR_, wB_;        // original engine / Modal Bank crossfade
+  StereoDelay bankDelay_;   // keeps the bank aligned with the original engine's latency
+  float lastRoot_ = -1.0f;
 };
 
 }  // namespace mmfx

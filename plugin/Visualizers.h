@@ -120,4 +120,15 @@ class OscView : public SpectrumView, public juce::SettableTooltipClient {
   bool spectrum = false;
   std::vector<float> buf;
 };
+// Plangent: the spectrum, plus the Modal Bank's modes as lines (height = level) when it plays.
+class ModesView : public SpectrumView {
+ public:
+  ModesView(const mmfx::ScopeTap& tap, std::function<double()> sampleRate, juce::Colour c, juce::String caption)
+      : SpectrumView(tap, std::move(sampleRate), c, std::move(caption)) {}
+  std::function<bool()> active;
+  std::function<int(float* hz, float* gain, int max)> modes;  // returns how many
+  std::function<juce::String()> label;
+ protected:
+  void draw(juce::Graphics&, juce::Rectangle<float>) override;
+};
 }  // namespace vis

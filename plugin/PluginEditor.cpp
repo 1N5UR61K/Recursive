@@ -25,7 +25,7 @@ const char* blurb(int moduleId) {
     case 0: return "DRIVE  -  Saturation and destruction. Tube and Tape are smooth and warm, the digital types are not. Env Amount pushes the drive harder (or softer, below 0) when the input rises above the threshold.";
     case 1: return "FILTER  -  MS-20 (screams), Polivoks (gritty), Ladder (creamy 24 dB), Diode (rubbery, 303-ish) or Comb (pitched). Env Amount opens the filter when the input rises above the threshold.";
     case 2: return "CROSS-MODULATION / SYNTH  -  Cross-mod combines your sound with an oscillator or the sidechain (crossfade > fold > ring mod > XOR > compare > spectral > vocoder). Synth mode turns the oscillator into a voice played by your audio's loudness.";
-    case 3: return "RESONATOR  -  Whatever comes in rings like strings, bells or plates. Exciter = Internal makes it a synth voice: play it with MIDI, or set Played By = Audio and your beat plays it (Notes = Scale for melodies).";
+    case 3: return "MODAL RESONATOR  -  Whatever comes in rings through up to 64 tuned modes: 29 materials from wood, glass and bells to chords, vowels and noise, morphing A > B. Exciter = Internal makes it a synth voice: play it with MIDI, or set Played By = Audio and your beat plays it.";
     case 4: return "GLITCH SLICER  -  Chops the input into tempo-synced cuts: Stutter (repeats and end-of-phrase bursts), Warp (speeding/slowing rolls) or Pusher (drum'n'bass fills). Tempo: DAW follows your project, Free uses the Free BPM knob, Own follows the sampler's clock.";
     default: return "";
   }
@@ -455,7 +455,23 @@ ModulePage::ModulePage(GrimoireProcessor& p, int id) : proc(p), moduleId(id), bl
       }
       break;
     case mmfx::MODULE_RINGS:
-      add(new vis::SpectrumView(chain.tapOut[id], sr, col, "spectrum  -  resonant partials"), 2.0f);
+      {
+        auto* mv = new vis::ModesView(chain.tapOut[id], sr, col, "spectrum  -  resonant partials");
+        auto& rm = chain.rings;
+        mv->active = [&rm] { return rm.bankShown.load(); };
+        mv->modes = [&rm](float* hz, float* gain, int max) {
+          const int n = std::min(max, rm.bank.shownCount.load());
+          for (int k = 0; k < n; ++k) { hz[k] = rm.bank.shownHz[k].load(); gain[k] = rm.bank.shownGain[k].load(); }
+          return n;
+        };
+        mv->label = [&apv] {
+          const int a = juce::roundToInt(apv.getRawParameterValue("rng_mata")->load());
+          const int b = juce::roundToInt(apv.getRawParameterValue("rng_matb")->load());
+          const int m = juce::roundToInt(100.0f * apv.getRawParameterValue("rng_morph")->load());
+          return juce::String(mmfx::ModalBank::materialName(a)) + "  >  " + mmfx::ModalBank::materialName(b) + "   " + juce::String(m) + "%";
+        };
+        add(mv, 2.0f);
+      }
       add(new vis::ScopeView(chain.tapIn[id], chain.tapOut[id], col), 1.0f);
       break;
     case mmfx::MODULE_GLITCH:
@@ -522,12 +538,12 @@ void ModulePage::timerCallback() {
     }
   };
   if (moduleId == mmfx::MODULE_RINGS) {
-    const int trig = val("rng_trig"), notes = val("rng_notes");
+    const int trig = val("rng_trig"), notes = val("rng_notes"), model = val("rng_model");
     hitActive = trig != 0 || notes != 0;
     dim([&](const juce::String& id) {
       if (id == "rng_notes") return true;
       if (id == "rng_scale") return notes != 0;
-      return params::crystalKnobActive(id, trig, notes);
+      return params::crystalKnobActive(id, trig, notes, model);
     });
   }
   if (moduleId == mmfx::MODULE_WARPS) {
@@ -998,11 +1014,6 @@ void GrimoireView::paint(juce::Graphics& g) {
   g.setColour(kText);
   g.setFont(juce::FontOptions(26.0f, juce::Font::plain).withKerningFactor(0.32f));
   g.drawText("RECURSIVE", 60, 15, 320, 30, juce::Justification::left);
-  if (!edition::kCore) {  // the instrument: "Recursive Sampler"
-    g.setColour(theme::accent(5));
-    g.setFont(juce::FontOptions(11.0f, juce::Font::bold).withKerningFactor(0.45f));
-    g.drawText("SAMPLER", 62, 44, 200, 14, juce::Justification::left);
-  }
 
   // Tooltip of the last hovered control (instead of pop-ups next to the mouse).
   g.setColour(tipText.isEmpty() ? kDim.withAlpha(0.6f) : kText.withAlpha(0.85f));

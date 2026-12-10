@@ -16,7 +16,7 @@ IS_SYNTH, input bus optional; header shows a green "SAMPLER" under the title) an
 ("Sourcery Audio" was dropped: clashes with an existing audio brand; vendor shown in DAWs = "Recursive"; the hidden
 manufacturer code `Srcy` and bundle id stay so sessions still load). It will later become the FX
 section of **Sourcerer** (possible new name: "Sourceweaver"), the owner's 64×64 grid sample sequencer (a separate
-project). Version 1.0.3 (`project(MMFX VERSION ...)` in the top CMakeLists; if the exe still shows the old version,
+project). Version 1.0.4 (`project(MMFX VERSION ...)` in the top CMakeLists; if the exe still shows the old version,
 delete `build/plugin/Recursive_artefacts/JuceLibraryCode/Recursive_resources.rc` and rebuild). The plugin code `Grmr` and bundle id were kept, so old DAW sessions still find it.
 Internal C++ class names still say `Grimoire*` (not visible to users; fine to leave).
 
@@ -164,6 +164,15 @@ Based on the owner's mood board (dark concrete, brass, phosphor CRT, occult geom
   that one wins, exact from the length (owner's "Ten Break 2.wav": 106.6 -> 160.16, 8 beats). The x2 / /2 buttons
   were replaced by **TAP** (`SamplerPage::tapped/finishTap`: 4+ taps, applied 1.5 s after the last tap as one undo
   step, fitted to whole beats when within 3%).
+- v1.0.4: **Morphic waves** in `core/common/osc_shapes.h` (`OscVoice`, our own code, modular-inspired): carrier list
+  appended Supersaw, FM, Sync, Fold, Formant, Harmonics, Chord, Noise, Phase Dist (ids 6..14 = `OscShape`), all with
+  one new knob `wrp_shape` "Wave Shape" (mod target appended at the END of modDestinations). Wave Shape / Pulse Width /
+  WT Position share ONE grid place (no longer swapped with Algorithm; Algorithm just dims in Synth). Knob rows: 7 sound
+  knobs, then Attack Release Threshold Trig Sens Trig Hold Pattern. `vis::OscView` (Morphic's right display) draws the
+  wave's cycle, or the wavetable stacked in depth with the live position (`WarpsModule::live*` atomics; knob values
+  when Morphic is off); click = spectrum. Wavetable `<` `>` = `GrimoireProcessor::stepWavetable` (same folder, natural
+  sort, wraps). Fixed: Synth-mode Square was nearly silent at Timbre ~50% (the fold nulls a flat wave; Square skips it).
+  The mod target menu groups by module in first-seen order (`ModPanel`), so late additions join their module.
 
 ## Rules that must not be broken
 - **Never show Mutable Instruments product names** (Warps, Rings, Beads…) in the UI or parameter names. Keep the

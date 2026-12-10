@@ -74,43 +74,14 @@ void WarpsModule::prepare(double sr, int maxBlock) {
   wS_.init(sr, 20.0f, sy ? 1.0f : 0.0f);
   pw_.init(sr, 15.0f, params.pulseWidth);
   wtPos_.init(sr, 15.0f, params.wtPos);
+  shape_.init(sr, 15.0f, params.shape);
   reset();
 }
 
 void WarpsModule::reset() {
   for (int c = 0; c < 2; ++c) { impl_->eng[c].init(); impl_->ad[c].reset(); }
   detector.reset(); walker_.reset(); synthDelay_.reset();
-  heldNote_ = -1.0f; phase_ = 0.0; xPhase_ = 0.0; level_ = gain_ = 0.0f;
-}
-
-// One sample of an oscillator shape (band-limited where it matters). Advances phase.
-float WarpsModule::oscillator(int shape, double& phase, double inc, const Wavetable* wt) const {
-  phase += inc;
-  if (phase >= 1.0) phase -= std::floor(phase);
-  const float p = float(phase);
-  const float t = float(inc);
-  // polyBLEP: smooths a jump of size 2 at phase 0 (the correction for a rising edge).
-  auto blep = [t](float x) {
-    if (x < t) { const float u = x / t; return u + u - u * u - 1.0f; }
-    if (x > 1.0f - t) { const float u = (x - 1.0f) / t; return u * u + u + u + 1.0f; }
-    return 0.0f;
-  };
-  switch (shape) {
-    case CARRIER_TRIANGLE: return 4.0f * std::fabs(p - 0.5f) - 1.0f;
-    case CARRIER_SAW: return 2.0f * p - 1.0f - blep(p);
-    case CARRIER_SQUARE: {
-      const float pw = pw_.value;
-      float y = p < pw ? 1.0f : -1.0f;
-      y += blep(p);                         // rising edge at 0
-      float q = p - pw; if (q < 0.0f) q += 1.0f;
-      y -= blep(q);                         // falling edge at pw
-      return y;
-    }
-    case CARRIER_WAVETABLE:
-      if (wt != nullptr) return wt->sample(phase, wtPos_.value, inc);
-      return std::sin(6.2831853f * p);
-    default: return std::sin(6.2831853f * p);
-  }
+  heldNote_ = -1.0f; voice_.reset(); xVoice_.reset(); level_ = gain_ = 0.0f;
 }
 
 // The synth voice: an oscillator whose volume follows the input, and whose note
@@ -142,8 +113,10 @@ void WarpsModule::renderSynth(const float* inL, const float* inR, float* outL, f
 
       pw_.next(std::max(0.05f, std::min(0.95f, params.pulseWidth)));
       wtPos_.next(std::max(0.0f, std::min(1.0f, params.wtPos)));
-      const float osc = oscillator(shape, phase_, inc, wt);
-      const float y = std::sin(1.5707963f * osc * drive) * 0.5f * gain_;
+      shape_.next(std::max(0.0f, std::min(1.0f, params.shape)));
+      const float osc = voice_.next(shape, inc, shape_.value, pw_.value, wtPos_.value, wt);
+      // (A square is flat: folding it only changes its level, down to silence at Timbre ~50%. So it skips the fold.)
+      const float y = std::sin(1.5707963f * osc * (shape == CARRIER_SQUARE ? 1.0f : drive)) * 0.5f * gain_;
       outL[i] = y; outR[i] = y;
     }
   }
@@ -153,7 +126,7 @@ void WarpsModule::process(float* l, float* r, int n, const ProcessContext& ctx) 
   wavetableBusy.store(true, std::memory_order_seq_cst);
   struct Done { std::atomic<bool>& b; ~Done() { b.store(false, std::memory_order_release); } } done { wavetableBusy };
   // Square / Wavetable: our own oscillator is the cross-mod carrier (fed in like a sidechain).
-  const bool ownCarrier = params.carrier == CARRIER_SQUARE || params.carrier == CARRIER_WAVETABLE;
+  const bool ownCarrier = WarpsModule::ownCarrier(params.carrier);
   const bool external = (params.carrier == CARRIER_SIDECHAIN && ctx.sideL != nullptr) || ownCarrier;
   float note = params.pitch;
   if (params.followMidi && ctx.midiActive) note = ctx.note + (params.pitch - 48.0f);
@@ -186,7 +159,7 @@ void WarpsModule::process(float* l, float* r, int n, const ProcessContext& ctx) 
     float* car = impl_->car.data();
     const double inc = 440.0 * std::pow(2.0, (double(note) - 69.0) / 12.0) / sr_;
     const Wavetable* wt = wavetable.load();
-    for (int i = 0; i < n; ++i) car[i] = 0.8f * oscillator(params.carrier, xPhase_, inc, wt);
+    for (int i = 0; i < n; ++i) car[i] = 0.8f * xVoice_.next(params.carrier, inc, shape_.value, pw_.value, wtPos_.value, wt);
     side[0] = side[1] = car;
   }
   for (int c = 0; c < 2; ++c) {
@@ -203,6 +176,10 @@ void WarpsModule::process(float* l, float* r, int n, const ProcessContext& ctx) 
     I.ad[c].process(I.eng[c], A, B, n);
     for (int i = 0; i < n; ++i) io[c][i] = A[i];
   }
+
+  livePw.store(pw_.value, std::memory_order_relaxed);
+  liveWtPos.store(wtPos_.value, std::memory_order_relaxed);
+  liveShape.store(shape_.value, std::memory_order_relaxed);
 
   // Blend cross-mod and synth voice (smoothed, so mode changes don't click).
   const float tx = params.mode == MODE_SYNTH ? 0.0f : (params.mode == MODE_BOTH ? 0.75f : 1.0f);

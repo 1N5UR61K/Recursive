@@ -628,17 +628,19 @@ ModPanel::ModPanel(GrimoireProcessor& p) : proc(p) {
     // Targets, grouped by module in sub-menus (same order as the parameter's list).
     auto* root = row->dst.getRootMenu();
     root->addItem(1, "None");
-    juce::PopupMenu sub;
-    juce::String group;
-    auto flush = [&] { if (group.isNotEmpty() && sub.getNumItems() > 0) root->addSubMenu(group, sub); sub = {}; };
+    // One sub-menu per group, in order of first appearance (later additions to the list,
+    // e.g. Morphic Wave Shape, join their module's menu instead of making a second one).
+    juce::StringArray groups;
+    std::vector<juce::PopupMenu> subs;
     for (size_t i = 0; i < dests.size(); ++i) {
       const auto g = groupOf(dests[i]);
       if (edition::kCore && g == "Sampler") continue;  // Recursive Core has no sampler
-      if (g != group) { flush(); group = g; }
+      if (!groups.contains(g)) { groups.add(g); subs.emplace_back(); }
       auto* prm = proc.apvts.getParameter(dests[i]);
-      sub.addItem(int(i) + 2, prm ? prm->getName(64) : dests[i]);
+      subs[size_t(groups.indexOf(g))].addItem(int(i) + 2, prm ? prm->getName(64) : dests[i]);
     }
-    flush();
+    for (int gi = 0; gi < groups.size(); ++gi)
+      if (subs[size_t(gi)].getNumItems() > 0) root->addSubMenu(groups[gi], subs[size_t(gi)]);
     row->dst.setTextWhenNothingSelected("None");
     row->amt.setSliderStyle(juce::Slider::LinearBar);
     row->amt.setColour(juce::Slider::textBoxTextColourId, theme::text);

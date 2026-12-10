@@ -36,19 +36,22 @@ inline const std::vector<Item>& pageItems(int moduleId) {
     { "wrp_carrier", "Carrier / Wave", Ctl::Choice },
     { "wrp_notes", "Notes", Ctl::Choice },
     { "wrp_scale", "Scale", Ctl::Choice },
+    // Row 1: the sound (7 knobs). Pulse Width / WT Position / Wave Shape share one place (one shows at a time).
     { "wrp_algo", "Algorithm", Ctl::Knob },
+    { "wrp_shape", "Wave Shape", Ctl::Knob },
     { "wrp_pw", "Pulse Width", Ctl::Knob },
-    { "wrp_wtpos", "WT Position", Ctl::Knob },  // shares Pulse Width's place (one shows at a time)
+    { "wrp_wtpos", "WT Position", Ctl::Knob },
     { "wrp_timbre", "Timbre", Ctl::Knob },
     { "wrp_pitch", "Pitch / Root", Ctl::Knob },
     { "wrp_level", "Input Level", Ctl::Knob },
     { "wrp_sclevel", "Carrier Lvl", Ctl::Knob },
+    { "wrp_range", "Note Range", Ctl::Knob },
+    // Row 2: the synth voice and its hits.
     { "wrp_atk", "Attack", Ctl::Knob },
     { "wrp_rel", "Release", Ctl::Knob },
     { "wrp_tthr", "Threshold", Ctl::Knob },
     { "wrp_tsens", "Trig Sensitivity", Ctl::Knob },
     { "wrp_thold", "Trig Hold", Ctl::Knob },
-    { "wrp_range", "Note Range", Ctl::Knob },
     { "wrp_nvar", "Pattern", Ctl::Knob },
     { "wrp_midi", "MIDI Pitch", Ctl::Toggle },
   };
@@ -129,9 +132,10 @@ inline const char* tooltip(const juce::String& id) {
     { "flt_thresh", "The envelope only reacts to input louder than this level. Lower = reacts to quieter sounds." },
     { "flt_release", "How quickly the cutoff falls back after the input gets quieter." },
     // Morphic
-    { "wrp_carrier", "The oscillator wave: sine, triangle, saw, square (Pulse Width knob) or wavetable (load one, or make one from the sampler's sample; WT Position knob). Sidechain = the sidechain input as the cross-mod carrier (in Synth mode it plays a sine)." },
-    { "wrp_pw", "Square wave: pulse width. 50% = a hollow square, lower or higher = thinner, nasal pulses. (In Synth mode it takes the Algorithm knob's place; in Cross-mod, modulate it from the mod matrix.)" },
-    { "wrp_wtpos", "Wavetable: which wave of the table plays (sweep it, or modulate it, to morph through the table). (In Synth mode it takes the Algorithm knob's place; in Cross-mod, modulate it from the mod matrix.)" },
+    { "wrp_carrier", "The oscillator wave: sine, triangle, saw, square (Pulse Width knob), wavetable (load one, or make one from the sampler's sample; WT Position knob), or one of the modular-style waves (Supersaw, FM, Sync, Fold, Formant, Harmonics, Chord, Noise, Phase Dist; Wave Shape knob). Sidechain = the sidechain input as the cross-mod carrier (in Synth mode it plays a sine)." },
+    { "wrp_pw", "Square wave: pulse width. 50% = a hollow square, lower or higher = thinner, nasal pulses." },
+    { "wrp_wtpos", "Wavetable: which wave of the table plays (sweep it, or modulate it, to morph through the table). The display above shows the table and where you are in it." },
+    { "wrp_shape", "Wave Shape: Supersaw = detune spread, FM = brightness (modulation depth), Sync = pitch of the synced wave, Fold = how hard it folds, Formant = the vowel-like resonance, Harmonics = dark to bright, Chord = which chord (fifths, minor, major, sus4, minor 7, major 7, minor add 9), Noise = airy to whistling (tuned to the pitch), Phase Dist = soft to saw-like." },
     // Modulation
     { "mod_type", "What this modulator is: LFO, Envelope Follower (follows the input's loudness), Random, AD (attack/decay), Shape (draw your own curve), Step Mod (up to 32 steps) or Macro (one knob that moves all its targets). Off = empty slot. Tip: right-click any knob to modulate it." },
     { "mod_sync", "Free = runs at its own Rate (Hz). Sync = follows the tempo and lines up with the song position." },
@@ -160,7 +164,7 @@ inline const char* tooltip(const juce::String& id) {
     { "mm_src", "Mod matrix: which modulator drives this row." },
     { "mm_dst", "Mod matrix: what it moves (any knob of the modules, the sampler, or another modulator)." },
     { "mm_amt", "Mod matrix: how much, and in which direction (left = inverted). 100% sweeps the whole range of the target." },
-    { "wrp_algo", "Cross-mod: how the two signals are combined, sweeping through: crossfade, fold, ring mod, digital XOR, compare, spectral, vocoder. (In Synth mode this knob becomes Pulse Width for Square, WT Position for Wavetable.)" },
+    { "wrp_algo", "Cross-mod: how the two signals are combined, sweeping through: crossfade, fold, ring mod, digital XOR, compare, spectral, vocoder." },
     { "wrp_timbre", "Cross-mod: fine character of the algorithm. Synth: wavefolding, from pure to buzzy." },
     { "wrp_pitch", "Pitch of the internal oscillator. Follows MIDI notes when MIDI Pitch is on." },
     { "wrp_level", "How hard your input drives the modulation." },
@@ -264,6 +268,7 @@ inline const std::vector<juce::String>& modDestinations() {
     for (int i = 1; i <= 4; ++i)
       for (const char* s : { "_rate", "_shape", "_phase", "_speed", "_slamt", "_macro" })
         v.push_back("mod" + juce::String(i) + s);
+    v.push_back("wrp_shape");  // v1.0.4
     return v;
   }();
   return d;
@@ -304,6 +309,7 @@ inline bool metamorphActive(const juce::String& id, int mode, int notes, int car
   const bool synth = mode != 0, xmod = mode != 1;
   if (id == "wrp_algo" || id == "wrp_level") return xmod;
   if (id == "wrp_sclevel") return xmod && carrier >= 3;
+  if (id == "wrp_shape") return carrier >= 6;
   if (id == "wrp_pw") return carrier == 4;
   if (id == "wrp_wtpos") return carrier == 5;
   if (id == "wrp_atk" || id == "wrp_rel" || id == "wrp_tthr" || id == "wrp_tsens" || id == "wrp_thold" ||

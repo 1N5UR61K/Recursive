@@ -149,6 +149,7 @@ class GrimoireProcessor : public juce::AudioProcessor, private juce::AudioProces
   // Morphic wavetable (message thread).
   bool loadWavetable(const juce::File& f, juce::String& error);
   bool wavetableFromSample(juce::String& error);
+  bool stepWavetable(int dir, juce::String& error);  // -1 / +1: neighbour file in the same folder
   juce::String wavetableName() const { return wtName_; }
   const mmfx::Wavetable* getWavetable() const { return wtOwned_.get(); }
 

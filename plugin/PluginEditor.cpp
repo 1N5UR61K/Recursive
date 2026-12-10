@@ -438,7 +438,21 @@ ModulePage::ModulePage(GrimoireProcessor& p, int id) : proc(p), moduleId(id), bl
     }
     case mmfx::MODULE_WARPS:
       add(new vis::ScopeView(chain.tapIn[id], chain.tapOut[id], col), 1.0f);
-      add(new vis::SpectrumView(chain.tapOut[id], sr, col), 1.0f);
+      {
+        auto* ov = new vis::OscView(chain.tapOut[id], sr, col);
+        auto& wm = chain.warps;
+        // Live values (after modulation) while Morphic runs; the knobs while it is off.
+        auto live = [&apv, &wm](std::atomic<float>& v, const char* id) {
+          return [&apv, &v, id] { return apv.getRawParameterValue("wrp_on")->load() > 0.5f ? v.load() : apv.getRawParameterValue(id)->load(); };
+        };
+        ov->carrier = [&apv] { return juce::roundToInt(apv.getRawParameterValue("wrp_carrier")->load()); };
+        ov->pw = live(wm.livePw, "wrp_pw");
+        ov->wtPos = live(wm.liveWtPos, "wrp_wtpos");
+        ov->shape = live(wm.liveShape, "wrp_shape");
+        ov->table = [&p] { return p.getWavetable(); };
+        ov->tableName = [&p] { return p.wavetableName(); };
+        add(ov, 1.0f);
+      }
       break;
     case mmfx::MODULE_RINGS:
       add(new vis::SpectrumView(chain.tapOut[id], sr, col, "spectrum  -  resonant partials"), 2.0f);
@@ -459,7 +473,15 @@ ModulePage::ModulePage(GrimoireProcessor& p, int id) : proc(p), moduleId(id), bl
   }
 
   if (id == mmfx::MODULE_WARPS) {
-    for (auto* b : { &wtLoad, &wtFromSample }) { b->setColour(juce::TextButton::buttonColourId, kPanel2); addChildComponent(*b); }
+    for (auto* b : { &wtLoad, &wtFromSample, &wtPrev, &wtNext }) { b->setColour(juce::TextButton::buttonColourId, kPanel2); addChildComponent(*b); }
+    wtPrev.setTooltip("Previous wavetable in the same folder.");
+    wtNext.setTooltip("Next wavetable in the same folder.");
+    auto step = [this](int dir) {
+      juce::String err;
+      if (!proc.stepWavetable(dir, err)) wtName.setText(err, juce::dontSendNotification);
+    };
+    wtPrev.onClick = [step] { step(-1); };
+    wtNext.onClick = [step] { step(1); };
     wtName.setFont(juce::FontOptions(12.5f));
     wtName.setColour(juce::Label::textColourId, kDim);
     addChildComponent(wtName);
@@ -515,21 +537,22 @@ void ModulePage::timerCallback() {
     if (carrier * 10 + mode != shownCarrier) {
       shownCarrier = carrier * 10 + mode;
       const bool wt = carrier == 5;
-      // Algorithm, Pulse Width and WT Position share one knob: Synth mode has no algorithm,
-      // so there it becomes the Square's pulse width or the wavetable position.
-      const juce::String shown = mode != 1 ? "wrp_algo" : carrier == 4 ? "wrp_pw" : wt ? "wrp_wtpos" : "wrp_algo";
+      // Wave Shape, Pulse Width and WT Position share one place: the one this wave uses shows.
+      const juce::String shown = carrier == 4 ? "wrp_pw" : wt ? "wrp_wtpos" : "wrp_shape";
       for (auto& c : controls)
-        if (c->id == "wrp_algo" || c->id == "wrp_pw" || c->id == "wrp_wtpos") {
+        if (c->id == "wrp_shape" || c->id == "wrp_pw" || c->id == "wrp_wtpos") {
           c->slider->setVisible(c->id == shown);
           c->label->setVisible(c->id == shown);
         }
       wtLoad.setVisible(wt);
+      wtPrev.setVisible(wt);
+      wtNext.setVisible(wt);
       wtFromSample.setVisible(wt && !edition::kCore);  // Core has no sampler
       wtName.setVisible(wt);
     }
     if (carrier == 5) {
       const auto n = proc.wavetableName();
-      const auto t = n.isEmpty() ? juce::String("no wavetable yet (plays a saw)") : "wavetable: " + n;
+      const auto t = n.isEmpty() ? juce::String("no wavetable yet (plays a sine)") : "wavetable: " + n;
       if (!wtName.getText().startsWith("wavetable") && !wtName.getText().startsWith("no wavetable") && wtName.getText().isNotEmpty()
           && n == lastWtName) {
         // keep showing the last error until something changes
@@ -656,7 +679,11 @@ void ModulePage::resized() {
   }
   if (moduleId == mmfx::MODULE_WARPS) {
     bottom.removeFromLeft(10);
-    wtLoad.setBounds(bottom.removeFromLeft(150));
+    wtLoad.setBounds(bottom.removeFromLeft(140));
+    bottom.removeFromLeft(4);
+    wtPrev.setBounds(bottom.removeFromLeft(30));
+    bottom.removeFromLeft(2);
+    wtNext.setBounds(bottom.removeFromLeft(30));
     bottom.removeFromLeft(8);
     wtFromSample.setBounds(bottom.removeFromLeft(110));
     bottom.removeFromLeft(10);
@@ -664,12 +691,12 @@ void ModulePage::resized() {
   }
   area.removeFromBottom(8);
 
-  // Knob grid (Pulse Width and WT Position sit in Algorithm's place).
+  // Knob grid (Pulse Width and WT Position sit in Wave Shape's place).
   auto shared = [this](const Control& c) { return moduleId == mmfx::MODULE_WARPS && (c.id == "wrp_wtpos" || c.id == "wrp_pw"); };
   int nKnobs = 0;
   for (auto& c : controls) if (c->kind == params::Ctl::Knob && !shared(*c)) ++nKnobs;
   if (nKnobs == 0) return;
-  const int perRow = std::min(nKnobs, nKnobs > 12 ? 9 : 6);
+  const int perRow = std::min(nKnobs, nKnobs > 14 ? 9 : nKnobs > 12 ? 7 : 6);
   const int rows = (nKnobs + perRow - 1) / perRow;
   const int cw = area.getWidth() / perRow;
   const int ch = std::min(area.getHeight() / rows, 130);
@@ -678,7 +705,7 @@ void ModulePage::resized() {
   for (auto& c : controls) {
     if (c->kind != params::Ctl::Knob) continue;
     if (shared(*c)) { c->label->setBounds(pwLabel); c->slider->setBounds(pwSlider); continue; }
-    if (c->id == "wrp_algo") {
+    if (c->id == "wrp_shape") {
       int rr = i / perRow, cc = i % perRow;
       juce::Rectangle<int> cell(area.getX() + cc * cw, area.getY() + rr * ch, cw, ch);
       cell = cell.reduced(6, 2);

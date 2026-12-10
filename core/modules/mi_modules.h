@@ -6,6 +6,7 @@
 #include <memory>
 #include "module.h"
 #include "../common/wavetable.h"
+#include "../common/osc_shapes.h"
 #include "../common/rate_adapter.h"
 #include "../common/trigger.h"
 
@@ -14,11 +15,14 @@ namespace mmfx {
 // ---------------------------------------------------------------- Warps ----
 class WarpsModule : public Module {
  public:
-  // Square and Wavetable are our own oscillators (fed to the cross-mod as its carrier).
+  // Square, Wavetable and everything after are our own oscillators (osc_shapes.h; fed to the
+  // cross-mod as its carrier). Append-only (saved in projects).
   enum Carrier { CARRIER_SINE = 0, CARRIER_TRIANGLE, CARRIER_SAW, CARRIER_SIDECHAIN, CARRIER_SQUARE, CARRIER_WAVETABLE };
+  static bool ownCarrier(int c) { return c >= CARRIER_SQUARE && c < OSC_COUNT; }
   struct Params {
     float pulseWidth = 0.5f;   // Square: 0.05 .. 0.95
     float wtPos = 0.0f;        // Wavetable: which frame, 0..1
+    float shape = 0.5f;        // Wave Shape for the newer waves (supersaw detune, FM index, ...)
     float algorithm = 0.25f;   // 0..1 morph: xfade, fold, ring mods, xor, compare, spectral, vocoder
     float timbre = 0.5f;       // 0..1
     int carrier = CARRIER_SINE;
@@ -50,19 +54,21 @@ class WarpsModule : public Module {
   // The wavetable for CARRIER_WAVETABLE (owned by the caller, swapped from the message thread).
   std::atomic<const Wavetable*> wavetable { nullptr };
   std::atomic<bool> wavetableBusy { false };  // audio thread is reading it (the owner waits before freeing)
+  // What the oscillator is playing right now (after modulation and smoothing), for the display.
+  std::atomic<float> livePw { 0.5f }, liveWtPos { 0.0f }, liveShape { 0.5f };
 
   struct Impl;
  private:
   std::unique_ptr<Impl> impl_;
   int latency_ = 0;
   void renderSynth(const float* inL, const float* inR, float* outL, float* outR, int n, float root);
-  float oscillator(int shape, double& phase, double inc, const Wavetable* wt) const;
+
   // Synth voice state.
   double sr_ = 48000.0;
   ScaleWalker walker_;
   float heldNote_ = -1.0f;
-  double phase_ = 0.0, xPhase_ = 0.0;  // synth voice / own cross-mod carrier
-  Smoother pw_, wtPos_;
+  OscVoice voice_, xVoice_;  // synth voice / own cross-mod carrier
+  Smoother pw_, wtPos_, shape_;
   float level_ = 0.0f;   // fast input level follower
   float gain_ = 0.0f;    // voice volume (attack / release)
   Smoother wX_, wS_;     // cross-mod / synth crossfade weights

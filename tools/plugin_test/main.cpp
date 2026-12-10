@@ -7,6 +7,7 @@
 #include "../../plugin/PluginEditor.h"
 #include "../../plugin/SamplerPage.h"
 #include "sampler/tempo.h"
+#include "modules/mi_modules.h"
 
 // v1.0 checks shared by both editions.
 static void commonChecks() {
@@ -115,6 +116,37 @@ static void commonChecks() {
 
 static int coreTest();
 
+// Every Morphic wave in Synth and Cross-mod: sound comes out, no overload, no NaN.
+static void checkMorphicWaves() {
+  bool allOk = true;
+  for (int mode : { 1, 0 })
+    for (int car = 0; car < mmfx::OSC_COUNT; ++car) {
+      if (car == mmfx::OSC_SIDECHAIN) continue;
+      mmfx::WarpsModule w;
+      w.params.mode = mode; w.params.carrier = car; w.params.shape = 0.7f; w.params.followMidi = false;
+      w.prepare(44100.0, 512);
+      std::vector<float> l(512), r(512);
+      double peak = 0, sum = 0; long cnt = 0; bool nan = false;
+      mmfx::ProcessContext ctx{};
+      for (int b = 0; b < 120; ++b) {
+        for (int i = 0; i < 512; ++i) {
+          const float t = float(b * 512 + i) / 44100.0f;
+          l[size_t(i)] = r[size_t(i)] = 0.4f * std::sin(6.2831853f * 110.0f * t) * (std::fmod(t, 0.4f) < 0.2f ? 1.0f : 0.05f);
+        }
+        w.process(l.data(), r.data(), 512, ctx);
+        for (int i = 0; i < 512; ++i) {
+          if (!std::isfinite(l[size_t(i)])) nan = true;
+          if (b > 20) { peak = std::max(peak, double(std::fabs(l[size_t(i)]))); sum += l[size_t(i)] * l[size_t(i)]; ++cnt; }
+        }
+      }
+      const double rms = std::sqrt(sum / std::max(1L, cnt));
+      const bool ok = !nan && peak < 1.6 && rms > 0.01;
+      allOk = allOk && ok;
+      printf("morphic %s wave %2d: peak %.2f rms %.3f %s\n", mode ? "synth" : "xmod ", car, peak, rms, ok ? "ok" : "FAILED");
+    }
+  printf("morphic waves: %s\n", allOk ? "ok" : "FAILED");
+}
+
 // The matrix target menu must show and set the same target as the parameter (v1.0.1: the effect
 // edition hides the sampler targets, which used to shift every later choice by one or more).
 static void checkMatrixMenu(GrimoireProcessor& p, juce::Component& root) {
@@ -174,6 +206,7 @@ int main() {
   printf("edition: %s\n", edition::productName());
   commonChecks();
   if (edition::kCore) return coreTest();
+  checkMorphicWaves();
   GrimoireProcessor proc;
   proc.enableAllBuses();
   proc.setPlayConfigDetails(4, 2, 44100.0, 512);
@@ -642,6 +675,37 @@ int main() {
     { juce::String err; printf("wavetable from sample: %s %s\n", proc.wavetableFromSample(err) ? "ok" : "FAILED", err.toRawUTF8()); }
     feed(60);
     snap("ui_2_wavetable.png");
+    // < > through a folder of wavetables (sorted by name, wraps round).
+    {
+      auto dir = juce::File::getCurrentWorkingDirectory().getChildFile("wt_folder");
+      dir.deleteRecursively(); dir.createDirectory();
+      for (int k = 0; k < 3; ++k) {
+        juce::AudioBuffer<float> t(1, 2048 * 8);
+        for (int i = 0; i < t.getNumSamples(); ++i)
+          t.setSample(0, i, 0.8f * std::sin(6.2831853f * (i % 2048) / 2048.0f * float(1 + k + (i / 2048))));
+        juce::WavAudioFormat fmt;
+        std::unique_ptr<juce::AudioFormatWriter> w(fmt.createWriterFor(new juce::FileOutputStream(dir.getChildFile("wt " + juce::String(k + 1) + ".wav")), 44100.0, 1, 24, {}, 0));
+        w->writeFromAudioSampleBuffer(t, 0, t.getNumSamples());
+      }
+      juce::String err;
+      proc.loadWavetable(dir.getChildFile("wt 1.wav"), err);
+      juce::String seq = proc.wavetableName();
+      for (int d : { 1, 1, 1, -1 }) { proc.stepWavetable(d, err); seq << " > " << proc.wavetableName(); }
+      printf("wavetable < >: %s  %s\n", seq.toRawUTF8(), seq == "wt 1 > wt 2 > wt 3 > wt 1 > wt 3" ? "ok" : "FAILED");
+      setP("wrp_wtpos", 0.6f);
+      feed(30);
+      snap("ui_2_wavetable_folder.png");
+    }
+    // The new waves: Supersaw in Synth mode (Wave Shape knob, cycle shown).
+    setP("wrp_mode", 1.0f);
+    setP("wrp_carrier", 6.0f);
+    feed(30);
+    snap("ui_2_supersaw.png");
+    setP("wrp_carrier", 12.0f);
+    feed(30);
+    snap("ui_2_chord.png");
+    setP("wrp_mode", 0.0f);
+    setP("wrp_carrier", 0.0f);
     se->setModPanelOpen(false);
     printf("sidebar closed: window %d wide (expect %d)\n", ed->getWidth(), w0);
   }

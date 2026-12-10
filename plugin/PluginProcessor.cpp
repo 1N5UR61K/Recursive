@@ -110,7 +110,9 @@ juce::AudioProcessorValueTreeState::ParameterLayout params::createLayout() {
   }
 
   // Morphic (cross-modulation, Warps DSP)
-  choice("wrp_carrier", "Morphic Carrier", { "Sine", "Triangle", "Saw", "Sidechain", "Square", "Wavetable" }, 0);
+  choice("wrp_carrier", "Morphic Carrier", { "Sine", "Triangle", "Saw", "Sidechain", "Square", "Wavetable",
+                                                   "Supersaw", "FM", "Sync", "Fold", "Formant", "Harmonics", "Chord", "Noise", "Phase Dist" }, 0);
+  pct("wrp_shape", "Morphic Wave Shape", 0.5f);
   pct("wrp_pw", "Morphic Pulse Width", 0.5f, 0.05f, 0.95f);
   pct("wrp_wtpos", "Morphic Wavetable Position", 0.0f);
   pct("wrp_algo", "Morphic Algorithm", 0.3f);
@@ -441,6 +443,7 @@ void GrimoireProcessor::pullParameters() {
   w.trigHoldMs = getF(s, "wrp_thold");
   w.pulseWidth = getF(s, "wrp_pw");
   w.wtPos = getF(s, "wrp_wtpos");
+  w.shape = getF(s, "wrp_shape");
 
   auto& r = chain.rings.params;
   r.model = getI(s, "rng_model");
@@ -1678,6 +1681,32 @@ bool GrimoireProcessor::wavetableFromSample(juce::String& error) {
   }
   installWavetable(std::move(wt), file.existsAsFile() ? file.getFullPathName() : juce::String(), name);
   return true;
+}
+
+// The previous / next wavetable file in the current one's folder (by name, wraps around).
+bool GrimoireProcessor::stepWavetable(int dir, juce::String& error) {
+  const juce::File cur(wtPath_);
+  const auto folder = cur.getParentDirectory();
+  if (wtPath_.isEmpty() || !folder.isDirectory()) { error = "Load a wavetable first: then < > step through its folder."; return false; }
+  auto files = folder.findChildFiles(juce::File::findFiles, false, "*.wav;*.aif;*.aiff;*.flac");
+  if (files.isEmpty()) { error = "No wavetables in " + folder.getFileName(); return false; }
+  std::sort(files.begin(), files.end(), [](const juce::File& a, const juce::File& b) {
+    return a.getFileName().compareNatural(b.getFileName()) < 0;
+  });
+  int at = files.indexOf(cur);
+  if (at < 0) {  // the current file is gone: start from where its name would sort
+    at = 0;
+    while (at < files.size() && files[at].getFileName().compareNatural(cur.getFileName()) < 0) ++at;
+    if (dir > 0) --at;
+  }
+  // Skip files that won't load (wrong format, too long), at most once round the folder.
+  for (int tries = 0; tries < files.size(); ++tries) {
+    at = ((at + dir) % files.size() + files.size()) % files.size();
+    juce::String err;
+    if (loadWavetable(files[at], err)) return true;
+    error = err;
+  }
+  return false;
 }
 
 void GrimoireProcessor::loadWavetableFromState() {

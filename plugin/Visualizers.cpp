@@ -261,4 +261,85 @@ void CutView::draw(juce::Graphics& g, juce::Rectangle<float> a) {
   }
 }
 
+// ---- Morphic oscillator ------------------------------------------------------
+
+OscView::OscView(const mmfx::ScopeTap& t, std::function<double()> sr, juce::Colour c)
+    : SpectrumView(t, std::move(sr), c, "spectrum  (click: wave)"), buf(512) {
+  setMouseCursor(juce::MouseCursor::PointingHandCursor);
+  setTooltip("Click to switch between the oscillator's wave and the output spectrum.");
+}
+
+void OscView::draw(juce::Graphics& g, juce::Rectangle<float> a) {
+  const int car = carrier ? carrier() : 0;
+  if (spectrum || car == mmfx::OSC_SIDECHAIN) { SpectrumView::draw(g, a); return; }
+  static const char* names[] = { "sine", "triangle", "saw", "sine", "square", "wavetable", "supersaw", "fm",
+                                 "sync", "fold", "formant", "harmonics", "chord", "noise", "phase dist" };
+  const juce::String name = car >= 0 && car < mmfx::OSC_COUNT ? names[car] : "wave";
+  const mmfx::Wavetable* wt = car == mmfx::OSC_WAVETABLE && table ? table() : nullptr;
+  const float pos = juce::jlimit(0.0f, 1.0f, wtPos ? wtPos() : 0.0f);
+
+  if (wt != nullptr && wt->frames() > 1) {
+    // The table in depth: back frames dim, the playing frame bright.
+    const int frames = wt->frames();
+    const int shown = std::min(frames, 40);
+    const auto body = a.withTrimmedTop(14.0f).reduced(2.0f, 4.0f);
+    const float dx = body.getWidth() * 0.22f, dy = body.getHeight() * 0.42f;
+    const float w = body.getWidth() - dx, amp = (body.getHeight() - dy) * 0.46f;
+    const int pts = 128;
+    auto framePath = [&](float depth, std::function<float(float)> value) {
+      juce::Path p;
+      const float x0 = body.getX() + depth * dx, yMid = body.getBottom() - amp - depth * dy;
+      for (int i = 0; i <= pts; ++i) {
+        const float x = x0 + w * float(i) / pts;
+        const float y = yMid - amp * juce::jlimit(-1.2f, 1.2f, value(float(i) / pts));
+        if (i == 0) p.startNewSubPath(x, y); else p.lineTo(x, y);
+      }
+      return p;
+    };
+    for (int k = shown - 1; k >= 0; --k) {
+      const int f = shown > 1 ? juce::roundToInt(float(k) * float(frames - 1) / float(shown - 1)) : 0;
+      const float depth = shown > 1 ? float(k) / float(shown - 1) : 0.0f;
+      const float* t = wt->table(f, 0);
+      const float near = 1.0f - std::min(1.0f, std::abs(depth - pos) * 6.0f);
+      g.setColour(colour.withAlpha(0.10f + 0.25f * (1.0f - depth) + 0.3f * near));
+      g.strokePath(framePath(depth, [t](float x) { return t[int(x * (mmfx::Wavetable::kSize - 1))]; }), juce::PathStrokeType(1.0f));
+    }
+    auto live = framePath(pos, [wt, pos](float x) { return wt->sample(double(x), pos, 1.0 / 2048.0); });
+    g.setColour(colour.withAlpha(0.25f));
+    g.strokePath(live, juce::PathStrokeType(5.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+    g.setColour(colour.brighter(0.4f));
+    g.strokePath(live, juce::PathStrokeType(2.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+    const int cur = juce::roundToInt(pos * float(frames - 1)) + 1;
+    drawCaption(g, a, "wavetable  " + (tableName ? tableName() : juce::String()) + "   wave " + juce::String(cur) + " / " +
+                          juce::String(frames) + "   (click: spectrum)");
+    return;
+  }
+
+  // One cycle of the wave.
+  const int n = 256;
+  mmfx::OscVoice::cycle(car, shape ? shape() : 0.5f, pw ? pw() : 0.5f, pos, wt, buf.data(), n);
+  float peak = 0.2f;
+  for (int i = 0; i < n; ++i) peak = std::max(peak, std::fabs(buf[size_t(i)]));
+  const auto body = a.withTrimmedTop(14.0f).reduced(4.0f, 6.0f);
+  const float mid = body.getCentreY(), amp = body.getHeight() * 0.48f / peak;
+  g.setColour(kGrid);
+  g.drawHorizontalLine(int(mid), body.getX(), body.getRight());
+  juce::Path p;
+  for (int i = 0; i < n; ++i) {
+    const float x = body.getX() + body.getWidth() * float(i) / float(n - 1);
+    const float y = mid - amp * buf[size_t(i)];
+    if (i == 0) p.startNewSubPath(x, y); else p.lineTo(x, y);
+  }
+  g.setColour(colour.withAlpha(0.22f));
+  g.strokePath(p, juce::PathStrokeType(5.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+  g.setColour(colour.brighter(0.3f));
+  g.strokePath(p, juce::PathStrokeType(1.8f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+  juce::String cap = "wave  " + name;
+  if (car == mmfx::OSC_CHORD) {
+    static const char* chords[] = { "fifths", "minor", "major", "sus4", "minor 7", "major 7", "minor add 9" };
+    cap << "  " << chords[std::min(6, int((shape ? shape() : 0.5f) * 7.0f))];
+  }
+  if (car == mmfx::OSC_WAVETABLE) cap << "  (no table loaded: plays a sine)";
+  drawCaption(g, a, cap + "   (click: spectrum)");
+}
 }  // namespace vis

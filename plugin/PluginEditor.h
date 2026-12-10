@@ -99,7 +99,7 @@ class ModulePage : public juce::Component, private juce::Timer {
   bool hitActive = false;
   juce::Rectangle<int> hitLightArea() const { return { getWidth() - 160, 14, 140, 20 }; }
   // Morphic: wavetable loading (shown when the wave is Wavetable).
-  juce::TextButton wtLoad { "Load wavetable..." }, wtFromSample { "From sample" };
+  juce::TextButton wtLoad { "Load wavetable..." }, wtFromSample { "From sample" }, wtPrev { "<" }, wtNext { ">" };
   juce::Label wtName;
   std::unique_ptr<juce::FileChooser> chooser;
   int shownCarrier = -1;

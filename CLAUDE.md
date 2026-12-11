@@ -16,7 +16,7 @@ IS_SYNTH, input bus optional; called "Recursive Sampler" up to v1.0.4; **no subt
 ("Sourcery Audio" was dropped: clashes with an existing audio brand; vendor shown in DAWs = "Recursive"; the hidden
 manufacturer code `Srcy` and bundle id stay so sessions still load). It will later become the FX
 section of **Sourcerer** (possible new name: "Sourceweaver"), the owner's 64×64 grid sample sequencer (a separate
-project). Version 1.0.5 (`project(MMFX VERSION ...)` in the top CMakeLists; if the exe still shows the old version,
+project). Version 1.0.6 (`project(MMFX VERSION ...)` in the top CMakeLists; if the exe still shows the old version,
 delete `build/plugin/Recursive_artefacts/JuceLibraryCode/Recursive_resources.rc` and rebuild). The plugin code `Grmr` and bundle id were kept, so old DAW sessions still find it.
 Internal C++ class names still say `Grimoire*` (not visible to users; fine to leave).
 
@@ -184,6 +184,13 @@ Based on the owner's mood board (dark concrete, brass, phosphor CRT, occult geom
   (input feeds the voices that have been played); Internal = click + noise mallet per strike. Runs at host rate,
   delayed by the original engine's latency (`bankDelay_`), crossfaded with it (`wR_/wB_`), soft-limited. Display:
   `vis::ModesView` draws the modes over the spectrum. `RecursiveTest` checks all materials both ways (`checkModalBank`).
+- v1.0.6: **Key commands** (`plugin/KeyCommands.*`, window `plugin/KeyCommandsWindow.*`): one table `keycmd::commands()`
+  (stable ids like `transport.play`, **never rename, only append**), `GrimoireView::keyPressed` -> `keycmd::userMap().commandFor`
+  -> `GrimoireView::runCommand` (sampler tools via `SamplerPage::runCommand`). Settings > "My commands..." = search,
+  Assign / Add key / Remove keys, conflict -> Swap or Cancel, Reset, Export / Import XML. Saved app-wide in `appSettings()`
+  "keyCommands". XML shared with Sourceweaver: `<KeyCommands app="Recursive" version="1"><Command id=".." keys="ctrl + Z;F5"/>`
+  (keys = `KeyPress::getTextDescription` joined by ';'; import ignores unknown ids, missing ids keep defaults, another
+  app's file only if all its ids are ours). The test app calls `keycmd::setPersistence(false)`.
 
 ## Rules that must not be broken
 - **Never show Mutable Instruments product names** (Warps, Rings, Beads…) in the UI or parameter names. Keep the

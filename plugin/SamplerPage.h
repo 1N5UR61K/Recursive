@@ -27,6 +27,8 @@ class SliceView : public juce::Component, public juce::SettableTooltipClient, pr
   juce::Rectangle<float> itemBounds(int i) const;
   // Zoom: 1 = the whole loop; the view shows [viewStart, viewStart + 1/zoom) of it.
   void setZoom(double z, double anchorFrac);
+  void zoomBy(double factor) { setZoom(zoom * factor, viewStart + 0.5 / zoom); }  // around the middle of the view
+  double getZoom() const { return zoom; }
 
   // Retrigger lanes: one bar under each slice, drawn like velocity in a piano roll.
   static constexpr int kLaneSteps = 6;           // off, then 1/2 .. 1/64
@@ -189,6 +191,7 @@ class SamplerPage : public juce::Component, private juce::Timer {
   void applyRetrigToSelection();
   juce::Rectangle<int> resamplerTransportArea() const;  // under the Resample button
   void togglePlay();  // space bar
+  bool runCommand(const juce::String& id);  // a key command ("sampler.*", "transport.*"); false = not here
 
  private:
   void timerCallback() override;

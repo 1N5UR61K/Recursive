@@ -2,6 +2,7 @@
 #include "SamplerPage.h"
 #include "ModPanel.h"
 #include "Theme.h"
+#include "KeyCommandsWindow.h"
 #if JucePlugin_Build_Standalone
 #include <juce_audio_devices/juce_audio_devices.h>
 #include <juce_audio_utils/juce_audio_utils.h>
@@ -781,8 +782,9 @@ GrimoireView::GrimoireView(GrimoireProcessor& p) : proc(p) {
 
   // Settings (footer, far right): window size, start-up state, standalone audio settings.
   settingsBtn.setTooltip(p.wrapperType == juce::AudioProcessor::wrapperType_Standalone
-                             ? "Settings: window size, load the last state at start-up, audio / MIDI settings, save or load the state, reset."
-                             : "Settings: window size.");
+                             ? "Settings: window size, My commands (key commands), load the last state at start-up, "
+                               "audio / MIDI settings, save or load the state, reset."
+                             : "Settings: window size, My commands (key commands).");
   settingsBtn.setTriggeredOnMouseDown(true);
   settingsBtn.onClick = [this] { showSettingsMenu(); };
   addAndMakeVisible(settingsBtn);
@@ -869,6 +871,8 @@ void GrimoireView::showSettingsMenu() {
     size.addItem(juce::String(pct) + "%", true, chosenSize == pct, [this, pct] { if (onSizeChoice) onSizeChoice(pct); });
   m.addSectionHeader("Window size (now " + juce::String(actualSize) + "%)");
   m.addSubMenu("Window size", size);
+  m.addSeparator();
+  m.addItem("My commands...  (key commands)", [this] { openKeyCommands(); });
 #if JucePlugin_Build_Standalone
   if (standalone) {
     m.addSeparator();
@@ -930,7 +934,10 @@ void GrimoireView::updateModRings() {
   walk(&outGain);
 }
 
-GrimoireView::~GrimoireView() { setLookAndFeel(nullptr); }
+GrimoireView::~GrimoireView() {
+  keyWindow.reset();
+  setLookAndFeel(nullptr);
+}
 
 void GrimoireView::afterUndo() {
   layoutCards();
@@ -942,8 +949,12 @@ void GrimoireView::updateUndoButtons() {
   auto& um = proc.undoManager;
   undoBtn.setEnabled(um.canUndo());
   redoBtn.setEnabled(um.canRedo());
-  undoBtn.setTooltip(um.canUndo() ? "Undo: " + um.getUndoDescription() + "   (Ctrl+Z)" : "Nothing to undo");
-  redoBtn.setTooltip(um.canRedo() ? "Redo: " + um.getRedoDescription() + "   (Ctrl+Y / Ctrl+Shift+Z)" : "Nothing to redo");
+  auto keys = [](const char* id) {
+    const auto k = keycmd::prettyKeys(keycmd::userMap().keysFor(id));
+    return k.isEmpty() ? juce::String() : "   (" + k + ")";
+  };
+  undoBtn.setTooltip(um.canUndo() ? "Undo: " + um.getUndoDescription() + keys("edit.undo") : "Nothing to undo");
+  redoBtn.setTooltip(um.canRedo() ? "Redo: " + um.getRedoDescription() + keys("edit.redo") : "Nothing to redo");
 }
 
 void GrimoireView::setupStandaloneWindow() {
@@ -980,18 +991,77 @@ void GrimoireView::mouseDrag(const juce::MouseEvent& e) {
 }
 
 bool GrimoireView::keyPressed(const juce::KeyPress& k) {
-  // Space = play / stop the sampler (when the DAW isn't running it; then the DAW gets the key).
-  if (k == juce::KeyPress::spaceKey) {
-    if (edition::kCore || proc.samplerSynced.load()) return false;
-    proc.setFreePlaying(!proc.isFreePlaying());
+  // Every key goes through the user's key commands (Settings > My commands).
+  const auto id = keycmd::userMap().commandFor(k, [this](const keycmd::Command& c) { return keycmd::availableHere(c, standalone); });
+  return id.isNotEmpty() && runCommand(id);
+}
+
+KeyCommandsWindow* GrimoireView::keyCommandsWindow() { return dynamic_cast<KeyCommandsWindow*>(keyWindow.get()); }
+
+void GrimoireView::openKeyCommands() {
+  if (keyWindow) { keyWindow->toFront(true); return; }
+  juce::Component::SafePointer<GrimoireView> safe(this);
+  keyWindow = std::make_unique<KeyCommandsWindow>(standalone, [safe] { if (safe != nullptr) safe->keyWindow.reset(); });
+}
+
+bool GrimoireView::runCommand(const juce::String& id) {
+  const auto* cmd = keycmd::find(id);
+  if (cmd == nullptr || !keycmd::availableHere(*cmd, standalone)) return false;
+
+  // Module on / off: one undo step, like a click on the card's switch.
+  auto togglePower = [this](int m) {
+    if (auto* prm = proc.apvts.getParameter(juce::String(params::slotPrefix(m)) + "_on")) {
+      prm->beginChangeGesture();
+      prm->setValueNotifyingHost(prm->getValue() > 0.5f ? 0.0f : 1.0f);
+      prm->endChangeGesture();
+      return true;
+    }
+    return false;
+  };
+  static const char* modules[] = { "erosion", "magma", "morphic", "plangent", "sediment" };
+  for (int m = 0; m < 5; ++m) {
+    if (id == juce::String("view.") + modules[m]) { select(m); return true; }
+    if (id == juce::String("module.") + modules[m] + ".power") return togglePower(m);
+  }
+
+  if (id == "edit.undo") { proc.undo(); afterUndo(); return true; }
+  if (id == "edit.redo") { proc.redo(); afterUndo(); return true; }
+  if (id == "view.modulation") { setModPanelOpen(!sideOpen); return true; }
+  if (id == "view.settings") { showSettingsMenu(); return true; }
+  if (id == "view.myCommands") { openKeyCommands(); return true; }
+  if (id == "view.sampler") { select(kSamplerPage); return true; }
+  if (id == "module.defaultOrder") { resetOrder.onClick(); return true; }
+
+  // Transport: the sampler's own clock (the DAW keeps the keys while it runs the sampler).
+  if (id == "transport.play" || id == "transport.stop") {
+    if (proc.samplerSynced.load()) return false;
+    proc.setFreePlaying(id == "transport.play" ? !proc.isFreePlaying() : false);
     return true;
   }
-  const bool cmd = k.getModifiers().isCommandDown() || k.getModifiers().isCtrlDown();
-  if (!cmd) return false;
-  const int c = k.getKeyCode();
-  if ((c == 'Z' || c == 'z') && k.getModifiers().isShiftDown()) { proc.redo(); afterUndo(); return true; }
-  if (c == 'Z' || c == 'z') { proc.undo(); afterUndo(); return true; }
-  if (c == 'Y' || c == 'y') { proc.redo(); afterUndo(); return true; }
+  if (id == "transport.record") { proc.toggleSamplerRecord(); return true; }
+
+#if JucePlugin_Build_Standalone
+  if (id.startsWith("app.")) {
+    auto* holder = juce::StandalonePluginHolder::getInstance();
+    if (holder == nullptr) return false;
+    if (id == "app.audioSettings") holder->showAudioSettingsDialog();
+    else if (id == "app.saveState") holder->askUserToSaveState();
+    else if (id == "app.loadState") holder->askUserToLoadState();
+    else if (id == "app.resetState") {
+      juce::Component::SafePointer<juce::DocumentWindow> w(findParentComponentOfClass<juce::DocumentWindow>());
+      juce::MessageManager::callAsync([w] {
+        if (auto* sw = dynamic_cast<juce::StandaloneFilterWindow*>(w.getComponent())) sw->resetToDefaultState();
+      });
+    }
+    return true;
+  }
+#endif
+
+  // The rest belongs to the sampler page: show it, then run the tool there.
+  if (id.startsWith("sampler.") || id.startsWith("transport.")) {
+    if (selected != kSamplerPage) select(kSamplerPage);
+    if (auto* sp = dynamic_cast<SamplerPage*>(page.get())) return sp->runCommand(id);
+  }
   return false;
 }
 

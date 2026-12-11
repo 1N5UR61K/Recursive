@@ -57,7 +57,9 @@ foreach(product Recursive RecursiveCore)
     PluginEditor.cpp
     Visualizers.cpp
     SamplerPage.cpp
-    ModPanel.cpp)
+    ModPanel.cpp
+    KeyCommands.cpp
+    KeyCommandsWindow.cpp)
 
   target_compile_definitions(${product} PUBLIC
     JUCE_WEB_BROWSER=0

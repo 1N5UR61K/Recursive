@@ -108,6 +108,7 @@ class ModulePage : public juce::Component, private juce::Timer {
 
 // The whole interface, laid out at a fixed design size (kWidth x kHeight).
 class ModPanel;
+class KeyCommandsWindow;
 
 class GrimoireView : public juce::Component,
                    public juce::DragAndDropContainer,
@@ -146,8 +147,14 @@ class GrimoireView : public juce::Component,
   void textDragExit(const juce::String&) override { dropHover = false; repaint(); }
   static juce::File audioFileFromText(const juce::String& text);
   void loadSampleFile(const juce::File& f);  // also used by the test app
-  bool keyPressed(const juce::KeyPress&) override;  // Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z, space = play / stop
+  // Keys go through the user's key commands (KeyCommands.h, Settings > My commands).
+  bool keyPressed(const juce::KeyPress&) override;
+  // Run a key command by id; false = it does nothing here (then the key goes on to the DAW).
+  bool runCommand(const juce::String& id);
+  void openKeyCommands();
+  KeyCommandsWindow* keyCommandsWindow();  // (test app) the open window, or nullptr
   juce::Component* getPage() { return page.get(); }
+  int selectedPage() const { return selected; }
   GrimoireProcessor& processor() { return proc; }
   // A message in the footer (instead of the hovered control's tip) for a moment.
   void showHint(const juce::String& text);
@@ -163,6 +170,7 @@ class GrimoireView : public juce::Component,
   juce::TextButton settingsBtn { "Settings" }, winMinBtn { "-" }, winCloseBtn { juce::CharPointer_UTF8("\xc3\x97") };
   juce::TextButton modBtn { "Modulation" };
   std::unique_ptr<ModPanel> modPanel;
+  std::unique_ptr<juce::DocumentWindow> keyWindow;  // Settings > My commands
   bool sideOpen = false;
   int chosenSize = 0, actualSize = 100;  // for the Settings menu ticks
   juce::ComponentDragger windowDragger;

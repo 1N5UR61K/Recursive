@@ -21,6 +21,11 @@ a scope and spectrum (Morphic, Plangent), and for Sediment the phrase/cut displa
 - **MIDI** (optional): route a MIDI track to the plugin. Morphic and Plangent follow the notes (toggle **MIDI Pitch**). Sediment follows your DAW's tempo and bar position (in standalone it uses its Free BPM knob) (**MIDI = Seed**).
 - **Sidechain** (optional): set Morphic's Carrier to *Sidechain* and route another track into the plugin's sidechain input.
 - The plugin reports its latency (about 6 ms) to your DAW, which compensates for it automatically.
+- **Key commands:** *Settings > My commands...* lists every command with its keys. Search by name, category or key;
+  click a command, then **Assign** and press the keys you want (if they're taken you can swap or cancel). Your keys are
+  saved for you in every project. **Export...** writes them to an `.xml` file (keep it for a new computer), **Import...**
+  reads it back (the same file format as Sourceweaver). Defaults: Space play/stop, Ctrl+Z / Ctrl+Y undo/redo,
+  1-5 show a module, Shift+1-5 switch it on/off, S sampler, M modulation, H / G slice, = - 0 zoom, T tap tempo, Ctrl+K My commands.
 
 ## Building (no programming needed)
 See **GITHUB_DESKTOP_GUIDE.md** for step-by-step instructions with GitHub Desktop. In short:

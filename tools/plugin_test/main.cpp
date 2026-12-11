@@ -6,6 +6,7 @@
 #include "../../plugin/PluginProcessor.h"
 #include "../../plugin/PluginEditor.h"
 #include "../../plugin/SamplerPage.h"
+#include "../../plugin/KeyCommandsWindow.h"
 #include "sampler/tempo.h"
 #include "modules/mi_modules.h"
 
@@ -244,8 +245,181 @@ static void snapAmountBand(juce::Component& editor, juce::Component& root, const
   printf("amount band snapshot: %s\n", file.toRawUTF8());
 }
 
+// Key commands (Settings > My commands): table, key presses, reassigning, conflicts, XML, search.
+static void checkKeyCommands(GrimoireView& v, GrimoireProcessor& p, juce::Component* snapRoot) {
+  auto ok = [](bool b) { return b ? "ok" : "FAILED"; };
+  auto& map = keycmd::userMap();
+  map.resetToDefaults();
+  const bool sa = false;  // the test app is not the standalone
+  // 1. Every default key parses, survives the text round trip, and no key is used twice.
+  {
+    int bad = 0, dup = 0, n = 0;
+    std::vector<std::pair<juce::KeyPress, juce::String>> seen;
+    for (auto& c : keycmd::commands()) {
+      const auto keys = keycmd::keysFromText(c.defaultKeys);
+      if (juce::String(c.defaultKeys).isNotEmpty() &&
+          keys.size() != juce::StringArray::fromTokens(c.defaultKeys, ";", "").size()) ++bad;
+      if (!(keycmd::keysFromText(keycmd::keysToText(keys)) == keys)) ++bad;
+      for (auto& k : keys) {
+        ++n;
+        for (auto& s : seen) if (s.first == k) { ++dup; printf("  key %s used by %s and %s\n", k.getTextDescription().toRawUTF8(), s.second.toRawUTF8(), c.id); }
+        seen.push_back({ k, c.id });
+      }
+    }
+    printf("key commands: %d commands, %d default keys, %d unreadable, %d used twice  %s\n", int(keycmd::commands().size()), n, bad,
+           dup, ok(bad == 0 && dup == 0));
+  }
+  // 2. A key press runs its command.
+  auto on = [&](int m) { return p.apvts.getRawParameterValue(juce::String(params::slotPrefix(m)) + "_on")->load() > 0.5f; };
+  const bool e0 = on(0);
+  const bool ran = v.keyPressed(juce::KeyPress('1', juce::ModifierKeys::shiftModifier, '!'));
+  printf("key Shift+1 -> Erosion on/off: %s  %s\n", on(0) != e0 ? "switched" : "no change", ok(ran && on(0) != e0));
+  v.keyPressed(juce::KeyPress('2', {}, '2'));
+  printf("key 2 -> shows Magma: page %d  %s\n", v.selectedPage(), ok(v.selectedPage() == 1));
+  {
+    const bool undone = v.keyPressed(juce::KeyPress('z', juce::ModifierKeys::commandModifier, 0));
+    printf("key Ctrl+Z -> undo: Erosion back %s  %s\n", on(0) == e0 ? "yes" : "no", ok(undone && on(0) == e0));
+  }
+  v.keyPressed(juce::KeyPress('0', {}, '0'));
+  if (auto* sp = dynamic_cast<SamplerPage*>(v.getPage())) {
+    v.keyPressed(juce::KeyPress('=', {}, '='));
+    v.keyPressed(juce::KeyPress('=', {}, '='));
+    const double z = sp->sliceView().getZoom();
+    v.keyPressed(juce::KeyPress(juce::KeyPress::numberPadSubtract));
+    printf("keys = = then Num - -> sampler zoom %.0fx then %.0fx (expect 4, 2)  %s\n", z, sp->sliceView().getZoom(),
+           ok(std::abs(z - 4.0) < 1e-6 && std::abs(sp->sliceView().getZoom() - 2.0) < 1e-6));
+    v.keyPressed(juce::KeyPress('0', {}, '0'));
+  } else {
+    printf("key 0 -> zoom: sampler page not shown  FAILED\n");
+  }
+  printf("unassigned key (F12) is passed on: %s\n", ok(!v.keyPressed(juce::KeyPress(juce::KeyPress::F12Key))));
+
+  // 3. The window: reassign through Assign, then the new key works and the old one doesn't.
+  v.openKeyCommands();
+  auto* w = v.keyCommandsWindow();
+  if (w == nullptr) { printf("My commands window: didn't open  FAILED\n"); return; }
+  auto& panel = w->panel();
+  juce::MessageManager::getInstance()->runDispatchLoopUntil(100);
+  if (auto* peer = w->getPeer())
+    printf("My commands window renderer: %s\n", peer->getAvailableRenderingEngines()[peer->getCurrentRenderingEngine()].toRawUTF8());
+  panel.selectCommand("module.erosion.power");
+  panel.startAssign(false);
+  panel.keyCaptured(juce::KeyPress('j', {}, 'j'));
+  const bool e1 = on(0);
+  const bool newRan = v.keyPressed(juce::KeyPress('j', {}, 'j'));
+  const bool e2 = on(0);
+  const bool oldRan = v.keyPressed(juce::KeyPress('1', juce::ModifierKeys::shiftModifier, '!'));
+  printf("reassigned Erosion on/off to J: J %s, Shift+1 %s  %s\n", e2 != e1 ? "switches" : "does nothing",
+         (oldRan || on(0) != e2) ? "still switches" : "does nothing", ok(newRan && e2 != e1 && !oldRan && on(0) == e2));
+  // Conflict: give Magma's switch the same key; swap.
+  panel.selectCommand("module.magma.power");
+  panel.startAssign(false);
+  panel.keyCaptured(juce::KeyPress('j', {}, 'j'));
+  printf("conflict found: %s (\"%s\")  %s\n", panel.hasConflict() ? "yes" : "no", panel.message().toRawUTF8(),
+         ok(panel.hasConflict() && panel.message().contains("Erosion on / off")));
+  panel.resolveConflict(true);
+  printf("swapped: Magma = %s, Erosion = %s  %s\n", keycmd::prettyKeys(map.keysFor("module.magma.power")).toRawUTF8(),
+         keycmd::prettyKeys(map.keysFor("module.erosion.power")).toRawUTF8(),
+         ok(keycmd::keysToText(map.keysFor("module.magma.power")).equalsIgnoreCase("J") &&
+            keycmd::keysToText(map.keysFor("module.erosion.power")).equalsIgnoreCase("shift + 2")));
+  // Conflict, then cancel: nothing changes.
+  {
+    const auto before = map;
+    panel.selectCommand("view.sampler");
+    panel.startAssign(false);
+    panel.keyCaptured(juce::KeyPress('j', {}, 'j'));
+    panel.resolveConflict(false);
+    printf("conflict cancelled: keys unchanged  %s\n", ok(map == before && !panel.hasConflict()));
+  }
+  panel.selectCommand("sampler.tap");
+  panel.removeKeys();
+  printf("removed Tap tempo's key: %s  %s\n", map.keysFor("sampler.tap").isEmpty() ? "none" : "still has one",
+         ok(map.keysFor("sampler.tap").isEmpty() && !v.keyPressed(juce::KeyPress('t', {}, 't'))));
+  panel.selectCommand("edit.undo");
+  panel.startAssign(true);  // add a key
+  panel.keyCaptured(juce::KeyPress(juce::KeyPress::F5Key));
+  printf("added F5 to Undo: %s  %s\n", keycmd::prettyKeys(map.keysFor("edit.undo")).toRawUTF8(), ok(map.keysFor("edit.undo").size() == 2));
+
+  // 4. Export, reset, import = the same keys.
+  {
+    const auto mine = map;
+    juce::File f = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("recursive_keys_test.xml");
+    f.deleteFile();
+    const bool exported = map.exportTo(f);
+    panel.resetToDefaults();
+    const bool isDefault = map == keycmd::KeyMap() && !(map == mine);
+    juce::String err;
+    const bool imported = map.importFrom(f, err);
+    printf("export -> reset -> import: exported %s, reset to defaults %s, same keys back %s  %s\n", exported ? "yes" : "no",
+           isDefault ? "yes" : "no", map == mine ? "yes" : "no", ok(exported && isDefault && imported && map == mine));
+    auto xml = juce::XmlDocument::parse(f);
+    const auto* play = xml ? xml->getChildByAttribute("id", "transport.play") : nullptr;
+    printf("xml: <%s app=\"%s\" version=\"%s\">, transport.play keys=\"%s\", sampler.tap keys=\"%s\"  %s\n",
+           xml ? xml->getTagName().toRawUTF8() : "?", xml ? xml->getStringAttribute("app").toRawUTF8() : "?",
+           xml ? xml->getStringAttribute("version").toRawUTF8() : "?",
+           play ? play->getStringAttribute("keys").toRawUTF8() : "?",
+           xml && xml->getChildByAttribute("id", "sampler.tap") ? xml->getChildByAttribute("id", "sampler.tap")->getStringAttribute("keys").toRawUTF8() : "?",
+           ok(xml && xml->hasTagName("KeyCommands") && xml->getStringAttribute("app") == "Recursive" &&
+              xml->getStringAttribute("version") == "1" && play && play->getStringAttribute("keys") == "spacebar"));
+    f.deleteFile();
+    // Import rules: unknown ids are ignored, missing ones keep their defaults; another app only if its ids match.
+    auto parse = [](const char* text, keycmd::KeyMap& m, juce::String& e) { auto x = juce::parseXML(text); return x && m.fromXml(*x, e); };
+    keycmd::KeyMap m;
+    juce::String e;
+    const bool a = parse("<KeyCommands app=\"Recursive\" version=\"1\"><Command id=\"edit.undo\" keys=\"F1\"/><Command id=\"grid.nope\" keys=\"F2\"/></KeyCommands>", m, e);
+    const bool aOk = a && keycmd::keysToText(m.keysFor("edit.undo")) == "F1" && m.keysFor("transport.play") == keycmd::KeyMap().keysFor("transport.play");
+    keycmd::KeyMap m2;
+    const bool b = parse("<KeyCommands app=\"Sourceweaver\" version=\"1\"><Command id=\"edit.undo\" keys=\"F1\"/><Command id=\"grid.clear\" keys=\"F2\"/></KeyCommands>", m2, e);
+    keycmd::KeyMap m3;
+    const bool c = parse("<KeyCommands app=\"Sourceweaver\" version=\"1\"><Command id=\"edit.undo\" keys=\"\"/></KeyCommands>", m3, e);
+    printf("import rules: unknown id ignored %s, other app with other ids refused %s, other app with matching ids taken %s  %s\n",
+           aOk ? "yes" : "no", !b ? "yes" : "no", (c && m3.keysFor("edit.undo").isEmpty()) ? "yes" : "no", ok(aOk && !b && c && m3.keysFor("edit.undo").isEmpty()));
+  }
+
+  // 5. Search.
+  {
+    int all = 0;
+    for (auto& c : keycmd::commands()) all += keycmd::availableHere(c, sa) ? 1 : 0;
+    panel.setSearch("");
+    const int n0 = panel.visibleCount();
+    panel.setSearch("slice");
+    bool allSlice = panel.visibleCount() > 0;
+    for (int i = 0; i < panel.visibleCount(); ++i) {
+      auto* c = keycmd::find(panel.visibleId(i));
+      allSlice = allSlice && (juce::String(c->name) + c->id).containsIgnoreCase("slice");
+    }
+    const int nSlice = panel.visibleCount();
+    panel.setSearch("ctrl z");
+    const bool undoFound = panel.visibleCount() >= 1 && panel.visibleId(0) == "edit.undo";
+    panel.setSearch("modules");
+    const int nMod = panel.visibleCount();
+    panel.setSearch("xyzzy");
+    const int none = panel.visibleCount();
+    printf("search: all %d (expect %d), \"slice\" %d, \"ctrl z\" finds Undo %s, \"modules\" %d (expect 6), \"xyzzy\" %d  %s\n", n0, all, nSlice,
+           undoFound ? "yes" : "no", nMod, none, ok(n0 == all && allSlice && nSlice >= 4 && undoFound && nMod == 6 && none == 0));
+    panel.setSearch("");
+  }
+  // A picture of the window.
+  panel.selectCommand("module.magma.power");
+  panel.setSearch("");
+  {
+    auto img = panel.createComponentSnapshot(panel.getLocalBounds(), true, 1.0f);
+    juce::File f(juce::File::getCurrentWorkingDirectory().getChildFile("ui_keycommands.png"));
+    f.deleteFile();
+    juce::FileOutputStream os(f);
+    juce::PNGImageFormat().writeImageToStream(img, os);
+    printf("snapshot: ui_keycommands.png\n");
+  }
+  juce::ignoreUnused(snapRoot);
+  panel.resetToDefaults();
+  w->closeButtonPressed();
+  juce::MessageManager::getInstance()->runDispatchLoopUntil(50);
+  printf("My commands window closes: %s\n", ok(v.keyCommandsWindow() == nullptr));
+}
+
 int main() {
   juce::ScopedJuceInitialiser_GUI gui;
+  keycmd::setPersistence(false);  // never touch the owner's saved keys
   printf("edition: %s\n", edition::productName());
   commonChecks();
   if (edition::kCore) return coreTest();
@@ -761,6 +935,7 @@ int main() {
     printf("window renderer: %s\n", peer->getAvailableRenderingEngines()[peer->getCurrentRenderingEngine()].toRawUTF8());
   ed->removeFromDesktop();
   printf("text drop parse: %s\n", GrimoireView::audioFileFromText("file:///" + wav.getFullPathName().replaceCharacter('\\', '/')).existsAsFile() ? "ok" : "FAILED");
+  checkKeyCommands(*se, proc, ed.get());
   ed.reset();
   proc.setPlayHead(nullptr);
   return 0;
@@ -822,6 +997,16 @@ static int coreTest() {
   se->select(4);
   feed(5, true);
   snapAmountBand(*ed, *se, "sed_repeats", "core_ui_band.png");
+  // Key commands: no sampler commands in the effect, module keys still work.
+  {
+    keycmd::userMap().resetToDefaults();
+    const bool slice = se->keyPressed(juce::KeyPress('h', {}, 'h'));
+    const bool e0 = proc.apvts.getRawParameterValue("drv_on")->load() > 0.5f;
+    se->keyPressed(juce::KeyPress('1', juce::ModifierKeys::shiftModifier, '!'));
+    const bool e1 = proc.apvts.getRawParameterValue("drv_on")->load() > 0.5f;
+    printf("core keys: H (slice) ignored %s, Shift+1 switches Erosion %s  %s\n", slice ? "no" : "yes", e1 != e0 ? "yes" : "no",
+           (!slice && e1 != e0) ? "ok" : "FAILED");
+  }
   ed.reset();
   printf("snapshots written\n");
   return 0;

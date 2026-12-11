@@ -1509,6 +1509,47 @@ void SamplerPage::materializeGrid() {
 
 void SamplerPage::togglePlay() { proc.setFreePlaying(!proc.isFreePlaying()); timerCallback(); }
 
+bool SamplerPage::runCommand(const juce::String& id) {
+  // Buttons: run exactly what a click runs.
+  const std::pair<const char*, juce::Button*> clicks[] = {
+    { "sampler.load", &loadBtn },           { "sampler.remove", &removeBtn },
+    { "sampler.sliceHits", &sliceHitsBtn }, { "sampler.sliceGrid", &sliceQuantBtn },
+    { "sampler.clearSlices", &clearSlicesBtn }, { "sampler.removeSilences", &silenceBtn },
+    { "sampler.selectAll", &allBtn },       { "sampler.selectNone", &noneBtn },
+    { "sampler.shuffle", &shuffleBtn },     { "sampler.resetOrder", &resetOrderBtn },
+    { "sampler.reverse", &reverseBtn },     { "sampler.clearEdits", &clearBtn },
+    { "sampler.randomPitch", &randomBtn },  { "sampler.tap", &tapBtn },
+    { "transport.resamplePause", &rsPauseBtn },
+  };
+  for (auto& [cid, b] : clicks)
+    if (id == cid) {
+      if (!b->isEnabled() || !b->onClick) return true;  // greyed out: the key does nothing (and isn't passed on)
+      b->onClick();
+      return true;
+    }
+  // On / off switches: one undo step each.
+  auto flip = [this](const char* param) {
+    if (auto* prm = proc.apvts.getParameter(param)) {
+      prm->beginChangeGesture();
+      prm->setValueNotifyingHost(prm->getValue() > 0.5f ? 0.0f : 1.0f);
+      prm->endChangeGesture();
+    }
+    return true;
+  };
+  if (id == "sampler.normalize") return flip("smp_norm");
+  if (id == "sampler.evolve") return flip("smp_evolve");
+  if (id == "sampler.retrigger") {
+    retrigBtn.setToggleState(!retrigBtn.getToggleState(), juce::dontSendNotification);
+    retrigBtn.onClick();
+    return true;
+  }
+  if (id == "transport.resample") { resampler.toggleRecord(); timerCallback(); return true; }
+  if (id == "sampler.zoomIn") { view.zoomBy(2.0); return true; }
+  if (id == "sampler.zoomOut") { view.zoomBy(0.5); return true; }
+  if (id == "sampler.zoomAll") { view.setZoom(1.0, 0.5); return true; }
+  return false;
+}
+
 void SamplerPage::applyRetrigToSelection() {
   if (!gridSel.empty() && !sliced()) materializeGrid();
   std::vector<int> t(selection.begin(), selection.end());

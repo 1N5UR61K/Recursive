@@ -28,8 +28,10 @@ juce::String groupOf(const juce::String& id) {
 }  // namespace
 
 juce::Colour ModPanel::slotColour(int s) {
-  static const juce::uint32 c[] = { 0xff7fe3a0, 0xff5fd3e8, 0xffb59aff, 0xffffa64d };
-  return juce::Colour(c[juce::jlimit(0, 3, s)]);
+  // The first four, then four more around the colour wheel (same as Recursive Mod).
+  static const juce::uint32 c[] = { 0xff7fe3a0, 0xff5fd3e8, 0xffb59aff, 0xffffa64d,
+                                    0xffff6b6b, 0xffe8d75a, 0xffff7fc8, 0xff6f9bff };
+  return juce::Colour(c[juce::jlimit(0, 7, s)]);
 }
 
 // ---- Scope ------------------------------------------------------------------------
@@ -624,7 +626,8 @@ ModPanel::ModPanel(GrimoireProcessor& p) : proc(p) {
   for (int r = 0; r < GrimoireProcessor::kRows; ++r) {
     auto row = std::make_unique<Row>();
     const juce::String src = params::rowId(r, "src"), dst = params::rowId(r, "dst"), amt = params::rowId(r, "amt");
-    row->src.addItemList({ "-", "Mod 1", "Mod 2", "Mod 3", "Mod 4" }, 1);
+    row->src.addItem("-", 1);
+    for (int m = 0; m < GrimoireProcessor::kMods; ++m) row->src.addItem("Mod " + juce::String(m + 1), m + 2);
     // Targets, grouped by module in sub-menus (same order as the parameter's list).
     auto* root = row->dst.getRootMenu();
     root->addItem(1, "None");
@@ -688,8 +691,11 @@ void ModPanel::selectSlot(int s) {
 }
 
 juce::Rectangle<int> ModPanel::tabArea(int s) const {
-  const int w = (tabsArea.getWidth() - 3 * 6) / 4;
-  return { tabsArea.getX() + s * (w + 6), tabsArea.getY(), w, tabsArea.getHeight() };
+  // Two rows of four (Mod 1-4 on top, 5-8 below).
+  constexpr int perRow = 4, gap = 6, vgap = 5;
+  const int w = (tabsArea.getWidth() - (perRow - 1) * gap) / perRow;
+  const int h = (tabsArea.getHeight() - vgap) / 2;
+  return { tabsArea.getX() + (s % perRow) * (w + gap), tabsArea.getY() + (s / perRow) * (h + vgap), w, h };
 }
 
 void ModPanel::mouseDown(const juce::MouseEvent& e) {
@@ -739,11 +745,13 @@ void ModPanel::paint(juce::Graphics& g) {
     g.drawRoundedRectangle(a.reduced(0.5f), 5.0f, sel ? 1.6f : 1.0f);
     g.setColour(type == Modulator::OFF ? theme::dim : col);
     g.setFont(juce::FontOptions(13.0f, juce::Font::bold));
-    g.drawText("MOD " + juce::String(s + 1), a.reduced(6.0f, 4.0f).removeFromTop(16.0f), juce::Justification::left);
+    // One line: "MOD 1" on the left, the type on the right (two rows of tabs since v1.0.7).
+    auto line = a.reduced(6.0f, 4.0f).removeFromTop(16.0f);
+    g.drawText("MOD " + juce::String(s + 1), line, juce::Justification::left);
     g.setColour(type == Modulator::OFF ? theme::dim.withAlpha(0.6f) : theme::text);
-    g.setFont(juce::FontOptions(10.5f));
-    const juce::String tn = type == Modulator::ENV ? "Env Follower" : juce::String(Modulator::typeName(type));
-    g.drawText(tn, a.reduced(6.0f, 4.0f).withTrimmedTop(16.0f).removeFromTop(14.0f), juce::Justification::left);
+    g.setFont(juce::FontOptions(10.0f));
+    const juce::String tn = type == Modulator::ENV ? "Env" : type == Modulator::OFF ? "off" : juce::String(Modulator::typeName(type));
+    g.drawFittedText(tn, line.withTrimmedLeft(40.0f).toNearestInt(), juce::Justification::right, 1, 0.8f);
     auto bar = juce::Rectangle<float>(a.getX() + 6.0f, a.getBottom() - 7.0f, a.getWidth() - 12.0f, 3.0f);
     g.setColour(theme::screen.brighter(0.1f));
     g.fillRoundedRectangle(bar, 1.5f);
@@ -772,7 +780,7 @@ void ModPanel::MatrixList::paint(juce::Graphics& g) {
 void ModPanel::resized() {
   auto r = getLocalBounds().reduced(14, 10);
   r.removeFromTop(32);
-  tabsArea = r.removeFromTop(50);
+  tabsArea = r.removeFromTop(2 * 30 + 5);  // two rows of four tabs
   r.removeFromTop(10);
   const int rowH = matrixList.rowH, gap = matrixList.gap, shown = 8;  // 8 rows visible, the rest scroll
   matrixArea = r.removeFromBottom(18 + 6 + shown * (rowH + gap));
@@ -821,7 +829,7 @@ void ModSlider::showRange(GrimoireProcessor& p, int row, float amount) {
   props.set("modRange", amount);
   props.set("modRangeBi", src >= 1 && p.apvts.getRawParameterValue(params::modId(src - 1, "bip"))->load() > 0.5f);
   juce::ignoreUnused(type);
-  props.set("modRangeCol", int(ModPanel::slotColour(juce::jlimit(0, 3, src - 1)).getARGB()));
+  props.set("modRangeCol", int(ModPanel::slotColour(juce::jlimit(0, GrimoireProcessor::kMods - 1, src - 1)).getARGB()));
   repaint();
 }
 

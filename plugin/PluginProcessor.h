@@ -153,12 +153,12 @@ class GrimoireProcessor : public juce::AudioProcessor, private juce::AudioProces
   juce::String wavetableName() const { return wtName_; }
   const mmfx::Wavetable* getWavetable() const { return wtOwned_.get(); }
 
-  // ---- Modulation: 4 modulators + a 32-row matrix (all parameters "mod<i>_*" / "mm<r>_*").
-  static constexpr int kMods = 4, kRows = 32;
+  // ---- Modulation: 8 modulators + a 32-row matrix (all parameters "mod<i>_*" / "mm<r>_*").
+  static constexpr int kMods = 8, kRows = 32;  // v1.0.7: 8 modulators (was 4), like Recursive Mod
   int freeModRow() const;  // first unused matrix row, -1 = full
   float polarised(int mod) const;  // output after the Unipolar / Bipolar switch
   std::array<std::atomic<float>*, kMods> modBipRaw_ {};
-  // Sets a matrix row (source 0..4, target = modDestinations index + 1) as one undo step.
+  // Sets a matrix row (source 0..kMods, target = modDestinations index + 1) as one undo step.
   void setModRow(int row, int src, int dst, float amount, const juce::String& undoName);
   mmfx::Modulator& modulator(int i) { return mods_[size_t(i)]; }
   // Shape nodes / steps (message thread). Edits are undoable and saved with the project.

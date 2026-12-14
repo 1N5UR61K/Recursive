@@ -16,7 +16,7 @@ IS_SYNTH, input bus optional; called "Recursive Sampler" up to v1.0.4; **no subt
 ("Sourcery Audio" was dropped: clashes with an existing audio brand; vendor shown in DAWs = "Recursive"; the hidden
 manufacturer code `Srcy` and bundle id stay so sessions still load). It will later become the FX
 section of **Sourcerer** (possible new name: "Sourceweaver"), the owner's 64×64 grid sample sequencer (a separate
-project). Version 1.0.6 (`project(MMFX VERSION ...)` in the top CMakeLists; if the exe still shows the old version,
+project). Version 1.0.7 (`project(MMFX VERSION ...)` in the top CMakeLists; if the exe still shows the old version,
 delete `build/plugin/Recursive_artefacts/JuceLibraryCode/Recursive_resources.rc` and rebuild). The plugin code `Grmr` and bundle id were kept, so old DAW sessions still find it.
 Internal C++ class names still say `Grimoire*` (not visible to users; fine to leave).
 
@@ -97,7 +97,7 @@ knob `*_nvar` shapes the last five). Planned: an instrument version.
 ### v0.9 additions
 - **Modulation** (`core/mod/modulators.*`, JUCE-free; UI `plugin/ModPanel.*`): header button "Modulation" opens a
   sidebar (`GrimoireView::kSide` = 410 px) that widens the window; the editor now scales by **height**
-  (`GrimoireEditor::viewWidthChanged`). 4 slots (`mod1_..mod4_*`: type Off/LFO/Env Follower/Random/AD/Shape/Step
+  (`GrimoireEditor::viewWidthChanged`). 8 slots since v1.0.7 (`mod1_..mod8_*`: type Off/LFO/Env Follower/Random/AD/Shape/Step
   Mod/Macro, sync, rate, note, wave, shape, phase, ...) + 8 matrix rows (`mm1_..mm8_src/dst/amt`). Targets =
   `params::modDestinations()` (**append-only**). Modulation runs every 64 samples when any slot is on, writes
   overrides read by `pullParameters` via `modded()`; DAW automation still sees the plain knob. Knobs with a
@@ -149,7 +149,7 @@ Based on the owner's mood board (dark concrete, brass, phosphor CRT, occult geom
 - Defaults: every module off. Modulation holds still while a transport exists and is stopped (Env follower and Macro
   keep running); no transport at all (live standalone) = runs. It restarts from its Phase on play.
 - Morphic: Algorithm knob becomes Pulse Width (Square) / WT Position (Wavetable) in Synth mode (one shared place).
-- Right-click any modulatable knob (`ModSlider`, componentID = param id): menu of Mod 1-4 (tick = assigned, shows %),
+- Right-click any modulatable knob (`ModSlider`, componentID = param id): menu of Mod 1-8 (tick = assigned, shows %),
   right-drag = amount of that row (Shift = fine). `GrimoireProcessor::setModRow/freeModRow`. Matrix = 32 rows
   (`mm1..mm32`), scrollable, numbered. `GrimoireView::showHint` shows a message in the footer.
 - Sample browser remembers the last 5 folders (`appSettings` "recentSampleDirs", shown first in the browser).
@@ -191,6 +191,7 @@ Based on the owner's mood board (dark concrete, brass, phosphor CRT, occult geom
   "keyCommands". XML shared with Sourceweaver: `<KeyCommands app="Recursive" version="1"><Command id=".." keys="ctrl + Z;F5"/>`
   (keys = `KeyPress::getTextDescription` joined by ';'; import ignores unknown ids, missing ids keep defaults, another
   app's file only if all its ids are ours). The test app calls `keycmd::setPersistence(false)`.
+- v1.0.7: **8 modulators** (`GrimoireProcessor::kMods = 8`, like Recursive Mod): `mod5_..mod8_*` added (old sessions load them Off), matrix Source list built from kMods (None, Mod 1..8; append-only), mod5-8 rate/shape/phase/speed/slamt/macro appended at the END of `modDestinations()`. Tabs = two rows of four (name + type on one line), colours = Recursive Mod's 8. `RecursiveTest` keeps its processors on the heap (two on main()'s stack overflowed it). Sourceweaver got the same change (`params::kMods`) plus vox2midi's metronome click. Recursive itself has no metronome.
 
 ## Rules that must not be broken
 - **Never show Mutable Instruments product names** (Warps, Rings, Beads…) in the UI or parameter names. Keep the

@@ -280,6 +280,9 @@ inline const std::vector<juce::String>& modDestinations() {
     v.push_back("wrp_shape");  // v1.0.4
     v.push_back("rng_morph");  // v1.0.5
     v.push_back("rng_partials");
+    for (int i = 5; i <= 8; ++i)  // v1.0.7: modulators 5-8
+      for (const char* s : { "_rate", "_shape", "_phase", "_speed", "_slamt", "_macro" })
+        v.push_back("mod" + juce::String(i) + s);
     return v;
   }();
   return d;

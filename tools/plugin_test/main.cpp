@@ -418,6 +418,7 @@ static void checkKeyCommands(GrimoireView& v, GrimoireProcessor& p, juce::Compon
 }
 
 int main() {
+  setvbuf(stdout, nullptr, _IONBF, 0);  // every line reaches the log even if the test crashes
   juce::ScopedJuceInitialiser_GUI gui;
   keycmd::setPersistence(false);  // never touch the owner's saved keys
   printf("edition: %s\n", edition::productName());
@@ -425,7 +426,9 @@ int main() {
   if (edition::kCore) return coreTest();
   checkMorphicWaves();
   checkModalBank();
-  GrimoireProcessor proc;
+  // On the heap, like a DAW does: two processors on main()'s stack overflowed it once there were 8 modulators.
+  auto procOwner = std::make_unique<GrimoireProcessor>();
+  auto& proc = *procOwner;
   proc.enableAllBuses();
   proc.setPlayConfigDetails(4, 2, 44100.0, 512);
   proc.prepareToPlay(44100.0, 512);
@@ -453,7 +456,9 @@ int main() {
   printf("processed: peak %.3f %s\n", peak, nan ? "NaN!" : "ok");
 
   juce::MemoryBlock state; proc.getStateInformation(state);
-  GrimoireProcessor proc2; proc2.setStateInformation(state.getData(), int(state.getSize()));
+  auto proc2Owner = std::make_unique<GrimoireProcessor>();
+  auto& proc2 = *proc2Owner;
+  proc2.setStateInformation(state.getData(), int(state.getSize()));
   auto o = proc2.getOrder();
   printf("restored order: %d %d %d %d %d\n", o[0], o[1], o[2], o[3], o[4]);
 
@@ -882,11 +887,33 @@ int main() {
     checkMatrixMenu(proc, *se);
     setP("mm1_dst", float(cut + 1));
     snapAmountBand(*ed, *se, "flt_cutoff", "ui_mod_band.png");
-    for (int s = 1; s < 4; ++s) {
+    // v1.0.7: 8 modulators. Mod 7 as a free LFO through matrix row 2 must move its target.
+    {
+      const int res = int(std::find(dests.begin(), dests.end(), juce::String("flt_res")) - dests.begin());
+      const int m8rate = int(std::find(dests.begin(), dests.end(), juce::String("mod8_rate")) - dests.begin());
+      auto* srcChoice = dynamic_cast<juce::AudioParameterChoice*>(proc.apvts.getParameter("mm2_src"));
+      setP("mod7_type", 1.0f);
+      setP("mod7_sync", 0.0f);
+      setP("mod7_rate", 3.0f);
+      setP("mm2_src", 7.0f);
+      setP("mm2_dst", float(res + 1));
+      setP("mm2_amt", 0.5f);
+      float lo = 2.0f, hi = -2.0f;
+      for (int k = 0; k < 40; ++k) { feed(4); const float v = proc.rowShown[1].load(); lo = std::min(lo, v); hi = std::max(hi, v); }
+      const bool ok = proc.kMods == 8 && srcChoice != nullptr && srcChoice->choices.size() == 9 &&
+                      srcChoice->choices[8] == "Mod 8" && m8rate < int(dests.size()) && hi - lo > 0.05f;
+      printf("8 modulators: Mod 7 drives matrix row 2 (live %.3f..%.3f), sources %d, mod8_rate is a target  %s\n", lo, hi,
+             srcChoice ? srcChoice->choices.size() : 0, ok ? "ok" : "FAILED");
+      setP("mm2_src", 0.0f);
+      setP("mod7_type", 0.0f);
+    }
+    for (int s = 1; s < GrimoireProcessor::kMods; ++s) {
+      if (s == 6) setP("mod7_type", 4.0f);  // AD, so a second-row tab shows a type in the screenshot
       se->showModSlot(s);
       feed(40);
       snap("ui_mod_" + juce::String(s + 1) + ".png");
     }
+    setP("mod7_type", 0.0f);
     // Morphic with the Square and Wavetable waves.
     se->select(2);
     setP("wrp_carrier", 5.0f);

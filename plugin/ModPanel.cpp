@@ -411,13 +411,13 @@ ModChoice* ModSlotEditor::choice(const char* what, const char* name) {
 ModSlotEditor::ModSlotEditor(GrimoireProcessor& p, int s) : proc(p), slot(s), scope(p, s), shape(p, s), step(p, s) {
   choice("type", "Type");
   choice("sync", "Timing");
-  choice("note", "Note");
   choice("wave", "Waveform");
   choice("model", "Model");
   choice("oneshot", "Mode");
   choice("grid", "Grid");
   choice("slope", "Slope");
   knob("rate", "Rate");
+  knob("note", "Rate");  // synced Rate: the same knob, stepping through note values
   knob("shape", "Shape");
   knob("phase", "Phase");
   knob("atk", "Attack");
@@ -526,15 +526,14 @@ void ModSlotEditor::layoutForType() {
   const int type = shownType < 0 ? typeOf(proc, slot) : shownType;
   const bool sync = juce::roundToInt(valOf(proc, slot, "sync")) == 1;
   auto r = getLocalBounds();
-  // Type | Timing
+  // Type | Timing. When synced, the Rate knob steps through note values instead (same place).
+  const char* rateKnob = sync ? "note" : "rate";
   {
     auto row = r.removeFromTop(40);
     const bool timed = type == Modulator::LFO || type == Modulator::AD || type == Modulator::SHAPE || type == Modulator::STEP;
     showChoice("type", row.removeFromLeft(196));
     row.removeFromLeft(10);
     if (timed) showChoice("sync", row.removeFromLeft(90));
-    row.removeFromLeft(10);
-    if (timed && sync) showChoice("note", row);
   }
   r.removeFromTop(6);
   // The picture: a drawn curve / steps (with the output under it), or the output.
@@ -562,8 +561,7 @@ void ModSlotEditor::layoutForType() {
       auto row = r.removeFromTop(40);
       showChoice("wave", row.removeFromLeft(150));
       r.removeFromTop(6);
-      if (sync) knobRow({ "shape", "phase" }, r.removeFromTop(kh));
-      else knobRow({ "rate", "shape", "phase" }, r.removeFromTop(kh));
+      knobRow({ rateKnob, "shape", "phase" }, r.removeFromTop(kh));
       break;
     }
     case Modulator::ENV: knobRow({ "atk", "rel", "thresh", "gain" }, r.removeFromTop(kh)); break;
@@ -575,8 +573,7 @@ void ModSlotEditor::layoutForType() {
       break;
     }
     case Modulator::AD:
-      if (sync) knobRow({ "curve", "skew", "phase" }, r.removeFromTop(kh));
-      else knobRow({ "rate", "curve", "skew", "phase" }, r.removeFromTop(kh));
+      knobRow({ rateKnob, "curve", "skew", "phase" }, r.removeFromTop(kh));
       break;
     case Modulator::SHAPE: {
       auto row = r.removeFromTop(40);
@@ -591,8 +588,7 @@ void ModSlotEditor::layoutForType() {
       t.removeFromLeft(8);
       show(rndph, t.removeFromLeft(150));
       r.removeFromTop(4);
-      if (sync) knobRow({ "phase" }, r.removeFromTop(kh));
-      else knobRow({ "rate", "phase" }, r.removeFromTop(kh));
+      knobRow({ rateKnob, "phase" }, r.removeFromTop(kh));
       break;
     }
     case Modulator::STEP: {
@@ -606,8 +602,7 @@ void ModSlotEditor::layoutForType() {
       show(rightBtn, t.removeFromLeft(bw)); t.removeFromLeft(6);
       show(snap, t);
       r.removeFromTop(4);
-      if (sync) knobRow({ "steps", "slamt" }, r.removeFromTop(kh));
-      else knobRow({ "steps", "rate", "slamt" }, r.removeFromTop(kh));
+      knobRow({ "steps", rateKnob, "slamt" }, r.removeFromTop(kh));
       break;
     }
     case Modulator::MACRO: {

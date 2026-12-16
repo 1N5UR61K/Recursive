@@ -909,10 +909,12 @@ int main() {
     }
     for (int s = 1; s < GrimoireProcessor::kMods; ++s) {
       if (s == 6) setP("mod7_type", 4.0f);  // AD, so a second-row tab shows a type in the screenshot
+      if (s == 1) { setP("mod2_type", 1.0f); setP("mod2_sync", 1.0f); }  // synced LFO: Rate knob steps through note values
       se->showModSlot(s);
       feed(40);
       snap("ui_mod_" + juce::String(s + 1) + ".png");
     }
+    setP("mod2_type", 0.0f); setP("mod2_sync", 0.0f);
     setP("mod7_type", 0.0f);
     // Morphic with the Square and Wavetable waves.
     se->select(2);

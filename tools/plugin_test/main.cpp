@@ -435,6 +435,12 @@ int main() {
   printf("latency %d samples\n", proc.getLatencySamples());
 
   for (int m = 0; m < 5; ++m) proc.apvts.getParameter(juce::String(params::slotPrefix(m)) + "_on")->setValueNotifyingHost(1.0f);
+  {  // v1.0.8 default order: Morphic, Plangent, Erosion, Magma, Sediment
+    const auto d = proc.getOrder();
+    const bool ok = d == std::array<int, mmfx::Chain::kSlots> { mmfx::MODULE_WARPS, mmfx::MODULE_RINGS, mmfx::MODULE_DRIVE,
+                                                                mmfx::MODULE_FILTER, mmfx::MODULE_GLITCH };
+    printf("default order: %d %d %d %d %d (expect 2 3 0 1 4)  %s\n", d[0], d[1], d[2], d[3], d[4], ok ? "ok" : "FAILED");
+  }
   proc.setOrder({4, 3, 2, 1, 0});
 
   juce::AudioBuffer<float> buf(4, 512);

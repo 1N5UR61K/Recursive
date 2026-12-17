@@ -56,6 +56,7 @@ class SaturatingAmplifier {
   ~SaturatingAmplifier() { }
   void Init() {
     drive_ = 0.0f;
+    level_ = post_gain_ = pre_gain_ = unclipped_gain_ = 0.0f;  // Recursive fix: was never set (zeroed RAM on hardware; random on a PC -> rare crash)
   }
   
   void Process(

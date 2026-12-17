@@ -318,8 +318,7 @@ GrimoireProcessor::GrimoireProcessor()
                          .withInput("Sidechain", juce::AudioChannelSet::stereo(), false)),
       apvts(*this, nullptr, "STATE", params::createLayout()) {
   auto def = Chain::defaultOrder();
-  for (int i = 0; i < Chain::kSlots; ++i) order_[i].store(def[i]);
-  apvts.state.setProperty("order", "0,1,2,3,4", nullptr);
+  setOrder(def);  // also writes the "order" property
   for (auto* prm : getParameters()) prm->addListener(this);
   for (int m = 0; m < Chain::kSlots; ++m) {
     const juce::String pre = params::slotPrefix(m);

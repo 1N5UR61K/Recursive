@@ -31,8 +31,8 @@ class Chain {
   void setOrder(const std::array<int, kSlots>& order);
   const std::array<int, kSlots>& order() const { return order_; }
   static std::array<int, kSlots> defaultOrder() {
-    // Owner's choice (v1.0.8): Morphic, Plangent, Erosion, Magma, Sediment. Saved sessions keep their own order.
-    return { MODULE_WARPS, MODULE_RINGS, MODULE_DRIVE, MODULE_FILTER, MODULE_GLITCH };
+    // Erosion, Magma, Morphic, Plangent, Sediment (owner tried Morphic first in v1.0.8 and preferred this one).
+    return { MODULE_DRIVE, MODULE_FILTER, MODULE_WARPS, MODULE_RINGS, MODULE_GLITCH };
   }
   static const char* moduleName(int id);
 

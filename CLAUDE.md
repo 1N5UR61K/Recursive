@@ -30,8 +30,8 @@ Five modules in a reorderable chain (drag the cards or use `<` `>`), each with o
 | Sediment | Tempo-synced glitch slicer: Stutter / Warp / Pusher styles | `core/modules/glitch.*` (`sed_*`) |
 
 (v0.6 renamed: Magma↔Erosion swapped, Metamorph→Morphic, Crystal→Plangent. Parameter IDs unchanged.)
-Default order (v1.0.8, owner's choice): Morphic → Plangent → Erosion → Magma → Sediment (`Chain::defaultOrder`;
-saved sessions keep their own order).
+Default order: Erosion → Magma → Morphic → Plangent → Sediment (`Chain::defaultOrder`). The owner tried
+Morphic → Plangent first and went back: he prefers this one ("more surprising"; you can reorder anyway).
 
 Hybrid FX/synth: `core/common/trigger.h` has `OnsetTrigger` (hit detector: 5 ms power vs 60 ms average, tuned with
 `mmfx_render diag`), `Scales` (38 scales, **append-only** list) and `ScaleWalker` (10 note modes, append-only:

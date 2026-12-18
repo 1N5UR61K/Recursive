@@ -27,37 +27,56 @@ const char* Chain::moduleName(int id) {
   }
 }
 
-Module* Chain::module(int id) {
-  switch (id) {
-    case MODULE_DRIVE: return &drive;
-    case MODULE_FILTER: return &filter;
-    case MODULE_WARPS: return &warps;
-    case MODULE_RINGS: return &rings;
-    case MODULE_GLITCH: return &glitch;
+Module* Chain::module(int s, int t) {
+  if (s < 0 || s >= kSlots) return nullptr;
+  switch (t) {
+    case MODULE_DRIVE: return &driveAt[s];
+    case MODULE_FILTER: return &filterAt[s];
+    case MODULE_WARPS: return &warpsAt[s];
+    case MODULE_RINGS: return &ringsAt[s];
+    case MODULE_GLITCH: return &glitchAt[s];
     default: return nullptr;
   }
+}
+
+void Chain::setType(int s, int t) {
+  if (s < 0 || s >= kSlots || t < 0 || t >= MODULE_COUNT) return;
+  pendingType_[size_t(s)] = t;
 }
 
 void Chain::prepare(double sr, int maxBlock) {
   sr_ = sr;
   dl_.assign(maxBlock, 0.0f);
   dr_.assign(maxBlock, 0.0f);
-  latency_ = 0;
-  for (int id = 0; id < kSlots; ++id) {
-    Module* m = module(id);
-    m->prepare(sr, maxBlock);
-    state_[id].dry.prepare(m->latency() + 8);
-    state_[id].dry.setDelay(m->latency());
-    state_[id].fade = slot[id].enabled ? 1.0f : 0.0f;
-    state_[id].mixS = slot[id].mix;
-    latency_ += m->latency();
+  slotLatency_ = 0;
+  for (int s = 0; s < kSlots; ++s)
+    for (int t = 0; t < MODULE_COUNT; ++t) {
+      Module* m = module(s, t);
+      m->prepare(sr, maxBlock);
+      slotLatency_ = std::max(slotLatency_, m->latency());
+    }
+  for (int s = 0; s < kSlots; ++s) {
+    type_[size_t(s)] = pendingType_[size_t(s)];
+    SlotState& S = state_[s];
+    S.dry.prepare(slotLatency_ + 8);
+    S.dry.setDelay(slotLatency_);
+    S.pad.prepare(slotLatency_ + 8);
+    S.pad.setDelay(slotLatency_ - module(s, type_[size_t(s)])->latency());
+    S.fade = slot[s].enabled ? 1.0f : 0.0f;
+    S.mixS = slot[s].mix;
+    S.typeFade = 1.0f;
   }
+  latency_ = slotLatency_ * kSlots;
   inS_ = dbToGain(inputGainDb);
   outS_ = dbToGain(outputGainDb);
 }
 
 void Chain::reset() {
-  for (int id = 0; id < kSlots; ++id) { module(id)->reset(); state_[id].dry.reset(); }
+  for (int s = 0; s < kSlots; ++s) {
+    for (int t = 0; t < MODULE_COUNT; ++t) module(s, t)->reset();
+    state_[s].dry.reset();
+    state_[s].pad.reset();
+  }
 }
 
 void Chain::setOrder(const std::array<int, kSlots>& order) {
@@ -83,6 +102,17 @@ void Chain::process(float* l, float* r, int n, const ProcessContext& ctx) {
   for (int pos = 0; pos < kSlots; ++pos) {
     const int id = order_[pos];
     SlotState& S = state_[id];
+    // Type change: while bypassed, swap at once; else fade the wet signal out first.
+    const bool swapping = pendingType_[size_t(id)] != type_[size_t(id)];
+    if (swapping && (S.fade <= 0.0f || S.typeFade <= 0.0f)) {
+      type_[size_t(id)] = pendingType_[size_t(id)];
+      Module* nm = module(id, type_[size_t(id)]);
+      nm->reset();
+      S.pad.reset();
+      S.pad.setDelay(slotLatency_ - nm->latency());
+    }
+    const bool stillSwapping = pendingType_[size_t(id)] != type_[size_t(id)];
+    Module* mod = module(id, type_[size_t(id)]);
     const bool on = slot[id].enabled;
     const bool needWet = on || S.fade > 0.0f;
 
@@ -95,11 +125,13 @@ void Chain::process(float* l, float* r, int n, const ProcessContext& ctx) {
       // it, so shift the musical position to match (keeps slicing on the beat).
       ProcessContext slotCtx = ctx;
       slotCtx.ppq = ctx.ppq - double(upstream) / sr_ * ctx.bpm / 60.0;
-      module(id)->process(l, r, n, slotCtx);
+      mod->process(l, r, n, slotCtx);
+      for (int i = 0; i < n; ++i) S.pad.process(l[i], r[i]);
       for (int i = 0; i < n; ++i) {
         S.fade = on ? std::min(1.0f, S.fade + step) : std::max(0.0f, S.fade - step);
+        S.typeFade = stillSwapping ? std::max(0.0f, S.typeFade - step) : std::min(1.0f, S.typeFade + step);
         S.mixS += gs * (slot[id].mix - S.mixS);
-        float w = S.mixS * S.fade;
+        float w = S.mixS * S.fade * S.typeFade;
         l[i] = dl_[i] + w * (l[i] - dl_[i]);
         r[i] = dr_[i] + w * (r[i] - dr_[i]);
       }
@@ -107,7 +139,7 @@ void Chain::process(float* l, float* r, int n, const ProcessContext& ctx) {
       for (int i = 0; i < n; ++i) { l[i] = dl_[i]; r[i] = dr_[i]; }
     }
     tapOut[id].push(l, r, n);
-    upstream += module(id)->latency();
+    upstream += slotLatency_;
   }
 
   for (int i = 0; i < n; ++i) {

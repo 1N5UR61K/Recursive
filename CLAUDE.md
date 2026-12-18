@@ -16,7 +16,7 @@ IS_SYNTH, input bus optional; called "Recursive Sampler" up to v1.0.4; **no subt
 ("Sourcery Audio" was dropped: clashes with an existing audio brand; vendor shown in DAWs = "Recursive"; the hidden
 manufacturer code `Srcy` and bundle id stay so sessions still load). It will later become the FX
 section of **Sourcerer** (possible new name: "Sourceweaver"), the owner's 64×64 grid sample sequencer (a separate
-project). Version 1.0.8 (`project(MMFX VERSION ...)` in the top CMakeLists; if the exe still shows the old version,
+project). Version 1.1.0 (`project(MMFX VERSION ...)` in the top CMakeLists; if the exe still shows the old version,
 delete `build/plugin/Recursive_artefacts/JuceLibraryCode/Recursive_resources.rc` and rebuild). The plugin code `Grmr` and bundle id were kept, so old DAW sessions still find it.
 Internal C++ class names still say `Grimoire*` (not visible to users; fine to leave).
 
@@ -201,6 +201,18 @@ Based on the owner's mood board (dark concrete, brass, phosphor CRT, occult geom
   needs audio. Plangent with Exciter = Audio Input: a MIDI strike adds a 6 ms noise pluck (`RingsEngine::pluck`) / a
   Modal Bank strike when the input is quiet (`inLevel_`: full below -50 dB, none above -30 dB, so playing audio sounds
   as before).
+
+- v1.1: **Any slot can hold any module type** (e.g. 5 Morphics). Click the name on a card -> menu "Module in this slot"
+  (`SlotCard::showTypeMenu`, undoable `GrimoireProcessor::changeType`, state property `types`; missing = 0 1 2 3 4).
+  A "slot" is still 0..4 (order, `_on`/`_mix` stay per slot); its type = `slotType(slot)`. Each slot owns one engine of
+  every type (`Chain::driveAt/filterAt/warpsAt/ringsAt/glitchAt[slot]`; `drive`/`filter`/... are references to the home
+  slot's), `Chain::setType` swaps behind a 10 ms fade. Every slot is padded to the slowest type (`slotLatency_`), so
+  latency is constant whatever the types (560 at 48k). **Knob ids**: slot k holding its own type uses the plain id
+  (`flt_cutoff`); any other slot/type pair uses a clone `s<k+1>_<id>` (`params::slotParamId`, `baseParamId`,
+  `typeOfParam`); `sed_bpm`/`sed_sync` are shared. Clone mod targets are appended at the END of `modDestinations()`;
+  the matrix menu (`ModPanel::buildTargetMenu`) groups targets by chain position and the type each slot holds now.
+  Wavetables are per slot (`wavetablePath` for slot 3, `wavetablePath_s<N>` otherwise). Key commands view.X /
+  module.X.power act on the first slot holding type X. `RecursiveTest`: `checkSlotTypes` + `ui_0_as_morphic.png`.
 
 ## Rules that must not be broken
 - **Never show Mutable Instruments product names** (Warps, Rings, Beads…) in the UI or parameter names. Keep the

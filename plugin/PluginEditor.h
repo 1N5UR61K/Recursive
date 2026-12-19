@@ -88,6 +88,7 @@ class ModulePage : public juce::Component, private juce::Timer {
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> aS;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> aC;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> aB;
+    std::unique_ptr<juce::ParameterAttachment> aP;  // a menu linked by item id (Morphic's wave list)
   };
   GrimoireProcessor& proc;
   int slot;      // which of the 5 chain slots

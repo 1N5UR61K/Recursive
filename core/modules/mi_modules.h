@@ -72,7 +72,7 @@ class WarpsModule : public Module {
   ScaleWalker walker_;
   float heldNote_ = -1.0f;
   OscVoice voice_, xVoice_;  // synth voice / own cross-mod carrier
-  Smoother pw_, wtPos_, shape_, timbre_;
+  Smoother pw_, wtPos_, shape_, timbre_, alt_;
   float level_ = 0.0f;   // fast input level follower
   float gain_ = 0.0f;    // voice volume (attack / release)
   Smoother wX_, wS_;     // cross-mod / synth crossfade weights

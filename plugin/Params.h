@@ -2,6 +2,7 @@
 #pragma once
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <map>
+#include <vector>
 #include "common/osc_shapes.h"
 
 namespace params {
@@ -354,7 +355,7 @@ inline bool crystalKnobActive(const juce::String& id, int trig, int notes, int m
 // Morphic: which controls matter in the current mode.
 inline bool metamorphActive(const juce::String& id, int mode, int notes, int carrier) {
   const bool synth = mode != 0, xmod = mode != 1;
-  if (id == "wrp_algo") return xmod || mmfx::oscIsFm(carrier);  // (mode 1 only reaches the FM case)  // v1.3: in Synth it picks the FM type
+  if (id == "wrp_algo") return xmod || mmfx::oscIsFm(carrier) || mmfx::oscHasAltKnob(carrier);  // Synth: FM type / wave job  // v1.3: in Synth it picks the FM type
   if (id == "wrp_level") return xmod;
   if (id == "wrp_sclevel") return xmod && carrier >= 3;
   if (id == "wrp_shape") return carrier >= 6;
@@ -365,6 +366,11 @@ inline bool metamorphActive(const juce::String& id, int mode, int notes, int car
   if (id == "wrp_scale" || id == "wrp_range") return synth && notes != 0;
   if (id == "wrp_nvar") return synth && notes >= 5;
   return true;
+}
+// v1.4: Morphic's wave menu order (values stay append-only): the FM family right below FM.
+inline const std::vector<int>& carrierMenuOrder() {
+  static const std::vector<int> o { 0, 1, 2, 3, 4, 5, 6, 7, 15, 16, 17, 8, 9, 10, 11, 12, 13, 14 };
+  return o;
 }
 // v1.3: Morphic's Wave Shape, Timbre and Algorithm tips depend on the mode (0 cross-mod, 1 synth, 2 both) and the wave.
 inline juce::String morphicTip(const juce::String& id, int mode, int carrier) {
@@ -398,10 +404,17 @@ inline juce::String morphicTip(const juce::String& id, int mode, int carrier) {
   }
   if (id == "wrp_algo") {
     if (synth && mmfx::oscIsFm(carrier))
-      return "FM type (Synth, FM waves): how the modulator bends the pitch. Left third = Exponential FM (in octaves, like a modular's "
-             "pitch input: growly, drifts in pitch). Middle = Linear FM (in Hz: stays in tune, stalls at zero). Right third = "
-             "Through-zero FM (goes past zero into reverse: the classic clean, bright FM).";
-    if (synth) return "Algorithm: used in Cross-mod mode, or to pick the FM type with an FM wave in Synth mode.";
+      return "FM Type: Exponential FM (in octaves) - Linear FM (in Hz) - Thru-Zero FM (past zero, into reverse).";
+    if (synth) switch (carrier) {
+      case 4: return "Sub: adds a square one octave down, from none to full.";
+      case 6: return "Mix: level of the six detuned saws against the centre one. Left = one clean saw, right = the full stack.";
+      case 9: return "Symmetry: shifts the wave before folding. Centre = symmetric (odd harmonics); either side adds even harmonics, more hollow and nasal.";
+      case 10: return "Width: how long each formant grain lasts. Right = the whole cycle (smooth), left = short bursts (buzzy, vocal).";
+      case 11: return "Odd / Even: left = odd harmonics only (hollow, square-like), centre = all, right = even harmonics only (bright, organ-like).";
+      case 12: return "Voicing: Close - 1st inversion - 2nd inversion - Open (spread over two octaves).";
+      case 14: return "PD Type: Saw - Pulse - Resonance (phase distortion shapes, like the classic Casio CZ).";
+      default: return "Algorithm: used in Cross-mod mode, and in Synth mode by the FM waves, Square, Supersaw, Fold, Formant, Harmonics, Chord and Phase Dist.";
+    }
   }
   return {};
 }

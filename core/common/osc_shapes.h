@@ -24,6 +24,12 @@ inline bool oscHasShapeKnob(int s) { return s >= OSC_SUPERSAW && s < OSC_COUNT; 
 inline bool oscIsFm(int s) { return s == OSC_FM || s == OSC_FM_STACK || s == OSC_FM_BELL || s == OSC_FM_DUO; }
 enum FmLaw { FM_LEGACY = -1, FM_EXPO = 0, FM_LINEAR, FM_THROUGH_ZERO };
 // Algorithm knob (0..1) -> FM law: thirds.
+// v1.4: waves whose Algorithm knob does something in Synth mode, and what it is called there.
+inline bool oscHasAltKnob(int s) {
+  return s == OSC_SQUARE || s == OSC_SUPERSAW || s == OSC_FOLD || s == OSC_FORMANT || s == OSC_HARMONICS ||
+         s == OSC_CHORD || s == OSC_PHASEDIST;
+}
+inline int pdTypeFromKnob(float a) { return a < 1.0f / 3.0f ? 0 : a < 2.0f / 3.0f ? 1 : 2; }
 inline int fmLawFromKnob(float a) { return a < 1.0f / 3.0f ? FM_EXPO : a < 2.0f / 3.0f ? FM_LINEAR : FM_THROUGH_ZERO; }
 
 struct OscVoice {
@@ -34,6 +40,11 @@ struct OscVoice {
   float fmFb = 0.0f;       // FM feedback memory
   // v1.3 FM: how the modulators bend the carrier's pitch. FM_LEGACY = the old phase modulation (cross-mod carrier).
   int fmLaw = FM_LEGACY;
+  // v1.4: the Algorithm knob's job on other waves in Synth mode (0..1); below 0 = not used (the old sound).
+  //   Square = Sub (a square an octave down), Supersaw = Mix (centre saw vs the detuned ones), Fold = Symmetry,
+  //   Formant = Width (grain length), Harmonics = Odd / Even, Chord = Voicing, Phase Dist = type (Saw / Pulse / Reso).
+  float alt = -1.0f;
+  double subPh = 0.0;
   double op[2] = { 0.0, 0.0 }, fmC[2] = { 0.0, 0.0 };  // modulator and carrier phases
   uint32_t rng = 0x9e3779b9u;
   float ic1 = 0.0f, ic2 = 0.0f;  // noise filter state
@@ -41,7 +52,7 @@ struct OscVoice {
 
   void reset() {
     phase = slave = 0.0; fmFb = 0.0f; ic1 = ic2 = 0.0f;
-    op[0] = op[1] = fmC[0] = fmC[1] = 0.0;
+    op[0] = op[1] = fmC[0] = fmC[1] = 0.0; subPh = 0.0;
     const double init[7] = { 0.0, 0.13, 0.31, 0.47, 0.61, 0.79, 0.93 };
     for (int i = 0; i < 7; ++i) sub[i] = init[i];
   }
@@ -71,6 +82,14 @@ struct OscVoice {
         float y = p < pw ? 1.0f : -1.0f;
         y += blep(p, inc);
         y -= blep(wrap(p - pw), inc);
+        if (alt > 0.0f) {  // Sub: a 50% square one octave down
+          const double si = inc * 0.5;
+          subPh += si; if (subPh >= 1.0) subPh -= std::floor(subPh);
+          float sq = subPh < 0.5 ? 1.0f : -1.0f;
+          sq += blep(subPh, si);
+          sq -= blep(wrap(subPh - 0.5), si);
+          y = (y + alt * sq) / (1.0f + 0.6f * alt);
+        }
         return y;
       }
       case OSC_WAVETABLE:
@@ -82,9 +101,10 @@ struct OscVoice {
         for (int i = 0; i < 7; ++i) {
           const double di = inc * (1.0 + 0.06 * amt * amt * off[i]);
           sub[i] += di; if (sub[i] >= 1.0) sub[i] -= std::floor(sub[i]);
-          y += (float(2.0 * sub[i] - 1.0) - blep(sub[i], di)) * (i == 0 ? 1.0f : 0.25f + 0.75f * amt);
+          const float side = alt >= 0.0f ? alt : 0.25f + 0.75f * amt;  // Mix: the detuned saws' level
+          y += (float(2.0 * sub[i] - 1.0) - blep(sub[i], di)) * (i == 0 ? 1.0f : side);
         }
-        return y * (0.5f / (1.0f + 1.5f * amt));
+        return y * (alt >= 0.0f ? 1.0f / (1.0f + 3.0f * alt) : 0.5f / (1.0f + 1.5f * amt));
       }
       case OSC_FM:
         if (fmLaw == FM_LEGACY) {  // 2 operators at 1:1 with feedback, Shape = brightness (index)
@@ -117,13 +137,20 @@ struct OscVoice {
         return y * 0.8f;
       }
       case OSC_FOLD: {  // sine through a smooth wavefolder, Shape = fold depth
-        const double x = std::sin(kTwoPi * p) * (1.0 + 7.0 * amt);
-        return float(std::sin(1.5707963 * x));
+        // Symmetry (Algorithm): offsets the sine before folding (centre = symmetric = the old sound): even harmonics.
+        const double bias = alt >= 0.0f ? (double(alt) - 0.5) * 1.2 : 0.0;
+        const double x = (std::sin(kTwoPi * p) + bias) * (1.0 + 7.0 * amt);
+        const double dc = alt >= 0.0f ? std::sin(1.5707963 * bias * (1.0 + 7.0 * amt)) * 0.5 : 0.0;
+        return float(std::sin(1.5707963 * x) - dc);
       }
       case OSC_FORMANT: {  // a windowed sine grain per cycle, Shape = formant (1x .. 12x)
         const double r = 1.0 + 11.0 * amt;
-        const double w = 0.5 - 0.5 * std::cos(kTwoPi * p);
-        return float(std::sin(kTwoPi * p * r) * w * 1.4);
+        // Width (Algorithm): how much of each cycle the grain lasts (full = the old sound; short = buzzy, vocal).
+        const double d = alt >= 0.0f ? 0.15 + 0.85 * double(alt) : 1.0;
+        if (p >= d) return 0.0f;
+        const double q = p / d;
+        const double w = 0.5 - 0.5 * std::cos(kTwoPi * q);
+        return float(std::sin(kTwoPi * q * r) * w * 1.4);
       }
       case OSC_HARMONICS: {  // 24 partials, Shape = from dark (fundamental) to bright
         const double s1 = std::sin(kTwoPi * p), c2 = 2.0 * std::cos(kTwoPi * p);
@@ -131,7 +158,11 @@ struct OscVoice {
         double sPrev = 0.0, s = s1, y = 0.0, norm = 0.0;
         for (int k = 1; k <= 24; ++k) {
           if (k * inc > 0.45) break;
-          const double a = std::pow(double(k), -tilt);
+          double a = std::pow(double(k), -tilt);
+          if (alt >= 0.0f && k > 1) {  // Odd / Even (Algorithm): left = odd only (hollow), centre = all, right = even only
+            if (k % 2 == 0) a *= std::min(1.0, 2.0 * double(alt));
+            else a *= std::min(1.0, 2.0 - 2.0 * double(alt));
+          }
           y += a * s; norm += a;
           const double sn = c2 * s - sPrev; sPrev = s; s = sn;
         }
@@ -148,9 +179,16 @@ struct OscVoice {
           { 0, 3, 7, 14 },    // minor add 9
         };
         const int c = std::min(6, int(amt * 7.0f));
+        // Voicing (Algorithm): close (the old sound), 1st inversion, 2nd inversion, open (wide).
+        const int voicing = alt >= 0.0f ? std::min(3, int(alt * 4.0f)) : 0;
         float y = 0.0f;
         for (int i = 0; i < 4; ++i) {
-          const double di = inc * std::pow(2.0, chords[c][i] / 12.0);
+          float semis = chords[c][i];
+          if (voicing == 1 && i == 1) semis -= 12.0f;
+          if (voicing == 2 && (i == 1 || i == 2)) semis -= 12.0f;
+          if (voicing == 3 && i == 1) semis += 12.0f;
+          if (voicing == 3 && i == 3) semis += 12.0f;
+          const double di = inc * std::pow(2.0, semis / 12.0);
           if (di >= 0.45) continue;
           sub[i] += di; if (sub[i] >= 1.0) sub[i] -= std::floor(sub[i]);
           y += float(2.0 * sub[i] - 1.0) - blep(sub[i], di);
@@ -170,6 +208,18 @@ struct OscVoice {
         return std::max(-1.5f, std::min(1.5f, k * v1 * gain));
       }
       case OSC_PHASEDIST: {  // cosine with a bent phase, Shape = from soft to saw-like
+        const int type = alt >= 0.0f ? pdTypeFromKnob(alt) : 0;
+        if (type == 1) {  // Pulse: the phase races through two half-cycles, Shape = from soft to square-like
+          const double d = 0.25 - 0.235 * amt;
+          double q;
+          if (p < 0.5) q = p < d ? 0.5 * p / d : 0.5;                         // up, then hold
+          else q = (p - 0.5) < d ? 0.5 + 0.5 * (p - 0.5) / d : 1.0;            // down, then hold
+          return float(-std::cos(kTwoPi * q));
+        }
+        if (type == 2) {  // Resonance: a faster sine under a falling window, Shape = how high it rings
+          const double r = 1.0 + 15.0 * amt;
+          return float(std::sin(kTwoPi * p * r) * (1.0 - p) * 1.4 - 0.0);
+        }
         const double d = 0.5 - 0.47 * amt;
         const double q = p < d ? 0.5 * p / d : 0.5 + 0.5 * (p - d) / (1.0 - d);
         return float(-std::cos(kTwoPi * q));
@@ -230,9 +280,11 @@ struct OscVoice {
   }
 
   // One cycle for the display (n points), drawn with a fresh voice.
-  static void cycle(int shape, float amt, float pw, float pos, const Wavetable* wt, float* out, int n, int law = FM_LEGACY) {
+  static void cycle(int shape, float amt, float pw, float pos, const Wavetable* wt, float* out, int n, int law = FM_LEGACY,
+                    float alt = -1.0f) {
     OscVoice v;
     v.fmLaw = law;
+    v.alt = alt;
     v.phase = -1.0 / n;
     for (int i = 0; i < n; ++i) out[i] = v.next(shape, 1.0 / n, amt, pw, pos, wt);
   }

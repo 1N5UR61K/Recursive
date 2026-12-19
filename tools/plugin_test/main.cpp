@@ -222,6 +222,62 @@ static void checkMorphicWaves() {
     if (diff < 1.0) { fmOk = false; printf("morphic fm wave %d: expo and thru-zero sound the same  FAILED\n", car); }
   }
   printf("morphic fm types: %s\n", fmOk ? "ok" : "FAILED");
+
+  // v1.4: Synth Sine at Timbre 0% is a pure sine (the fold used to flatten its tops).
+  {
+    mmfx::WarpsModule w;
+    w.params.mode = 1; w.params.carrier = 0; w.params.timbre = 0.0f; w.params.followMidi = false; w.params.pitch = 45.0f;
+    w.prepare(48000.0, 480);
+    std::vector<float> l(480), r(480), out;
+    mmfx::ProcessContext ctx{};
+    for (int b = 0; b < 200; ++b) {
+      for (int i = 0; i < 480; ++i) l[size_t(i)] = r[size_t(i)] = 0.5f * std::sin(6.2831853f * 220.0f * float(b * 480 + i) / 48000.0f);
+      w.process(l.data(), r.data(), 480, ctx);
+      if (b >= 150) out.insert(out.end(), l.begin(), l.end());
+    }
+    // Fit a sine at the note's pitch (110 Hz) and measure what is left over.
+    const double f = 440.0 * std::pow(2.0, (45.0 - 69.0) / 12.0);
+    double sc = 0, cc = 0, en = 0;
+    for (size_t i = 0; i < out.size(); ++i) {
+      const double ph = 6.283185307 * f * double(i) / 48000.0;
+      sc += out[i] * std::sin(ph); cc += out[i] * std::cos(ph); en += out[i] * out[i];
+    }
+    const double fund = 2.0 * (sc * sc + cc * cc) / double(out.size());
+    const double thd = std::sqrt(std::max(0.0, en - fund) / std::max(1e-12, fund));
+    printf("synth sine at timbre 0: distortion %.2f%% (expect < 1%%)  %s\n", thd * 100.0, thd < 0.01 ? "ok" : "FAILED");
+  }
+  // v1.4: the Algorithm knob's job on the other waves (Synth): sound, no NaN, and it changes the sound.
+  bool altOk = true;
+  for (int car : { mmfx::OSC_SQUARE, mmfx::OSC_SUPERSAW, mmfx::OSC_FOLD, mmfx::OSC_FORMANT, mmfx::OSC_HARMONICS,
+                   mmfx::OSC_CHORD, mmfx::OSC_PHASEDIST }) {
+    std::vector<float> res[3];
+    for (int k = 0; k < 3; ++k) {
+      mmfx::WarpsModule w;
+      w.params.mode = 1; w.params.carrier = car; w.params.shape = 0.6f; w.params.followMidi = false;
+      w.params.algorithm = k == 0 ? 0.05f : k == 1 ? 0.5f : 0.95f;
+      w.prepare(44100.0, 512);
+      std::vector<float> l(512), r(512);
+      double sum = 0, peak = 0; long cnt = 0; bool nan = false;
+      mmfx::ProcessContext ctx{};
+      for (int b = 0; b < 50; ++b) {
+        for (int i = 0; i < 512; ++i) l[size_t(i)] = r[size_t(i)] = 0.4f * std::sin(6.2831853f * 110.0f * float(b * 512 + i) / 44100.0f);
+        w.process(l.data(), r.data(), 512, ctx);
+        for (int i = 0; i < 512; ++i) {
+          if (!std::isfinite(l[size_t(i)])) nan = true;
+          if (b > 20) { peak = std::max(peak, double(std::fabs(l[size_t(i)]))); sum += l[size_t(i)] * l[size_t(i)]; ++cnt; }
+        }
+        if (b == 40) res[k] = l;
+      }
+      const double rms = std::sqrt(sum / std::max(1L, cnt));
+      const bool ok = !nan && peak < 1.6 && rms > 0.01;
+      altOk = altOk && ok;
+      printf("morphic wave %2d algorithm %.2f: peak %.2f rms %.3f %s\n", car, w.params.algorithm, peak, rms, ok ? "ok" : "FAILED");
+    }
+    double diff = 0;
+    for (size_t i = 0; i < 512; ++i) diff += std::fabs(res[0][i] - res[2][i]);
+    if (diff < 1.0) { altOk = false; printf("morphic wave %d: Algorithm changes nothing  FAILED\n", car); }
+  }
+  printf("morphic algorithm on other waves: %s\n", altOk ? "ok" : "FAILED");
 }
 
 // v1.3: synced modulators follow the sampler's tempo in the standalone (no DAW), whatever the input source,
@@ -1192,6 +1248,30 @@ int main() {
     setP("wrp_algo", 0.9f);
     feed(30);
     snap("ui_2_fm_bell.png");
+    {  // v1.4: the wave menu lists the FM family together, and picking an item sets the right value.
+      juce::ComboBox* cb = nullptr;
+      std::function<void(juce::Component&)> findC = [&](juce::Component& c) {
+        if (auto* b = dynamic_cast<juce::ComboBox*>(&c); b != nullptr && b->isVisible() && b->getNumItems() == mmfx::OSC_COUNT) cb = b;
+        for (auto* ch : c.getChildren()) findC(*ch);
+      };
+      findC(*ed);
+      juce::String order;
+      if (cb) for (int i = 7; i < 12; ++i) order << cb->getItemText(i) << (i < 11 ? ", " : "");
+      bool picks = cb != nullptr;
+      if (cb) {
+        cb->setSelectedId(mmfx::OSC_FM_DUO + 1, juce::sendNotificationSync);
+        picks = juce::roundToInt(proc.apvts.getRawParameterValue("wrp_carrier")->load()) == mmfx::OSC_FM_DUO;
+        cb->setSelectedId(mmfx::OSC_FM_BELL + 1, juce::sendNotificationSync);
+      }
+      const bool ok = order == "FM, FM Stack, FM Bell, FM Duo, Sync" && picks;
+      printf("wave menu order: %s; picking FM Duo sets it: %s  %s\n", order.toRawUTF8(), picks ? "yes" : "no", ok ? "ok" : "FAILED");
+    }
+    setP("wrp_carrier", float(mmfx::OSC_CHORD));
+    setP("wrp_algo", 0.9f);
+    feed(20);
+    snap("ui_2_chord_open.png");
+    setP("wrp_carrier", float(mmfx::OSC_FM_BELL));
+    feed(20);
     {
       bool labelOk = false;
       std::function<void(juce::Component&)> findL = [&](juce::Component& c) {

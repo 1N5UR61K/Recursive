@@ -318,7 +318,7 @@ void OscView::draw(juce::Graphics& g, juce::Rectangle<float> a) {
 
   // One cycle of the wave.
   const int n = 256;
-  mmfx::OscVoice::cycle(car, shape ? shape() : 0.5f, pw ? pw() : 0.5f, pos, wt, buf.data(), n, fmLaw ? fmLaw() : mmfx::FM_LEGACY);
+  mmfx::OscVoice::cycle(car, shape ? shape() : 0.5f, pw ? pw() : 0.5f, pos, wt, buf.data(), n, fmLaw ? fmLaw() : mmfx::FM_LEGACY, alt ? alt() : -1.0f);
   float peak = 0.2f;
   for (int i = 0; i < n; ++i) peak = std::max(peak, std::fabs(buf[size_t(i)]));
   const auto body = a.withTrimmedTop(14.0f).reduced(4.0f, 6.0f);

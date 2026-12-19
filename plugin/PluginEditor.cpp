@@ -519,10 +519,23 @@ ModulePage::ModulePage(GrimoireProcessor& p, int slotIndex)
       addAndMakeVisible(*c->label);
       c->id = item.id;
       c->combo = std::make_unique<juce::ComboBox>();
-      if (auto* prm = dynamic_cast<juce::AudioParameterChoice*>(p.apvts.getParameter(P(item.id))))
-        c->combo->addItemList(prm->choices, 1);
+      auto* prm = dynamic_cast<juce::AudioParameterChoice*>(p.apvts.getParameter(P(item.id)));
       addAndMakeVisible(*c->combo);
-      c->aC = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment>(p.apvts, P(item.id), *c->combo);
+      if (item.id == "wrp_carrier" && prm != nullptr) {
+        // v1.4: the menu shows the waves in a musical order (the FM family together) while the saved values keep
+        // their append-only order: items are linked by id (= value + 1), never by position.
+        for (int v : params::carrierMenuOrder())
+          if (v < prm->choices.size()) c->combo->addItem(prm->choices[v], v + 1);
+        auto* box = c->combo.get();
+        c->aP = std::make_unique<juce::ParameterAttachment>(
+            *prm, [box](float v) { box->setSelectedId(juce::roundToInt(v) + 1, juce::dontSendNotification); }, nullptr);
+        auto* att = c->aP.get();
+        box->onChange = [box, att] { if (box->getSelectedId() > 0) att->setValueAsCompleteGesture(float(box->getSelectedId() - 1)); };
+        att->sendInitialUpdate();
+      } else {
+        if (prm != nullptr) c->combo->addItemList(prm->choices, 1);
+        c->aC = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment>(p.apvts, P(item.id), *c->combo);
+      }
     } else {
       c->toggle = std::make_unique<juce::ToggleButton>(item.label);
       c->toggle->setColour(juce::ToggleButton::tickColourId, col);
@@ -581,6 +594,10 @@ ModulePage::ModulePage(GrimoireProcessor& p, int slotIndex)
           return [this, &apv, &v, id] { return apv.getRawParameterValue(onId())->load() > 0.5f ? v.load() : apv.getRawParameterValue(P(id))->load(); };
         };
         ov->carrier = [this, &apv] { return juce::roundToInt(apv.getRawParameterValue(P("wrp_carrier"))->load()); };
+        ov->alt = [this, &apv] {
+          if (juce::roundToInt(apv.getRawParameterValue(P("wrp_mode"))->load()) != 1) return -1.0f;
+          return apv.getRawParameterValue(P("wrp_algo"))->load();
+        };
         ov->fmLaw = [this, &apv] {
           if (juce::roundToInt(apv.getRawParameterValue(P("wrp_mode"))->load()) != 1) return int(mmfx::FM_LEGACY);
           return mmfx::fmLawFromKnob(apv.getRawParameterValue(P("wrp_algo"))->load());
@@ -711,9 +728,23 @@ void ModulePage::timerCallback() {
     dim([&](const juce::String& id) { return params::metamorphActive(id, mode, notes, carrier); });
     {  // v1.3: in Synth with an FM wave the Algorithm knob picks the FM type: its label says which.
       juce::String algoLabel = "Algorithm";
+      const float algo = apv.getRawParameterValue(P("wrp_algo"))->load();
       if (mode == 1 && mmfx::oscIsFm(carrier)) {
         static const char* laws[] = { "Expo FM", "Linear FM", "Thru-Zero FM" };
-        algoLabel = laws[mmfx::fmLawFromKnob(apv.getRawParameterValue(P("wrp_algo"))->load())];
+        algoLabel = laws[mmfx::fmLawFromKnob(algo)];
+      } else if (mode == 1 && mmfx::oscHasAltKnob(carrier)) {  // v1.4: the knob's job on this wave
+        static const char* pd[] = { "PD Saw", "PD Pulse", "PD Reso" };
+        static const char* voicing[] = { "Close", "1st Inversion", "2nd Inversion", "Open" };
+        switch (carrier) {
+          case mmfx::OSC_SQUARE: algoLabel = "Sub"; break;
+          case mmfx::OSC_SUPERSAW: algoLabel = "Mix"; break;
+          case mmfx::OSC_FOLD: algoLabel = "Symmetry"; break;
+          case mmfx::OSC_FORMANT: algoLabel = "Width"; break;
+          case mmfx::OSC_HARMONICS: algoLabel = "Odd / Even"; break;
+          case mmfx::OSC_CHORD: algoLabel = voicing[std::min(3, int(algo * 4.0f))]; break;
+          case mmfx::OSC_PHASEDIST: algoLabel = pd[mmfx::pdTypeFromKnob(algo)]; break;
+          default: break;
+        }
       }
       for (auto& c : controls)
         if (c->id == "wrp_algo" && c->label->getText() != algoLabel) c->label->setText(algoLabel, juce::dontSendNotification);
@@ -1664,7 +1695,12 @@ void TempoBox::mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelD
   if (d == 0.0f) return;
   const double stepSize = e.mods.isShiftDown() ? 0.1 : 1.0;
   begin();
-  setTempo(std::round((current() + (d > 0 ? stepSize : -stepSize) * (w.isReversed ? -1 : 1)) / stepSize) * stepSize);
+  const bool up = (d > 0) != w.isReversed;
+  const double now = current();
+  // Whole BPM per notch (Shift = 0.1); from an in-between tempo it goes to the next whole value.
+  const double next = up ? std::floor(now / stepSize + 1e-6) * stepSize + stepSize
+                         : std::ceil(now / stepSize - 1e-6) * stepSize - stepSize;
+  setTempo(std::round(next / stepSize) * stepSize);
   startTimer(600);  // one undo step per burst of scrolling
 }
 
@@ -1678,8 +1714,10 @@ void TempoBox::mouseDown(const juce::MouseEvent& e) {
 void TempoBox::mouseDrag(const juce::MouseEvent& e) {
   if (!editable() || isBeingEdited() || std::abs(e.getDistanceFromDragStartY()) < 3) return;
   begin();
-  const double per = e.mods.isShiftDown() ? 0.02 : 0.25;  // BPM per pixel
-  setTempo(std::round((dragStart - e.getDistanceFromDragStartY() * per) * 10.0) / 10.0);
+  const bool fine = e.mods.isShiftDown();  // whole BPM steps; Shift = 0.1 steps
+  const double per = fine ? 0.02 : 0.25;  // BPM per pixel
+  const double q = fine ? 10.0 : 1.0;
+  setTempo(std::round((dragStart - e.getDistanceFromDragStartY() * per) * q) / q);
 }
 
 void TempoBox::mouseUp(const juce::MouseEvent& e) {

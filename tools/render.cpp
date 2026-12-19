@@ -700,6 +700,48 @@ int main(int argc, char** argv) {
            Modulator::noteName(6), sync14, 20.0 / beats14,
            (std::abs(free2 - 20) <= 1 && std::abs(sync14 - 20.0 / beats14) <= 1) ? "ok" : "FAILED");
   }
+  // v1.5 Magma: self-oscillation only at the very top of the Resonance knob, and the ADSR.
+  {
+    auto tailDb = [&](int model, int mode, float fc, float res) {
+      FilterModule f; f.params.model = model; f.params.mode = mode; f.params.cutoffHz = fc; f.params.resonance = res;
+      f.params.drive = 0.0f; f.prepare(sr, block);
+      std::mt19937 rng(1); std::uniform_real_distribution<float> u(-1.0f, 1.0f);
+      std::vector<float> L(static_cast<size_t>(block)), R(static_cast<size_t>(block)); ProcessContext ctx;
+      const int N = int(sr * 2.0); double acc = 0; int cnt = 0;
+      for (int o = 0; o < N; o += block) {
+        for (int i = 0; i < block; ++i) { float x = (o + i < 240) ? 0.01f * u(rng) : 0.0f; L[size_t(i)] = R[size_t(i)] = x; }
+        f.process(L.data(), R.data(), block, ctx);
+        if (o > N - int(sr * 0.3)) for (int i = 0; i < block; ++i) { acc += double(L[size_t(i)]) * L[size_t(i)]; ++cnt; }
+      }
+      return 10.0 * std::log10(acc / std::max(1, cnt) + 1e-30);
+    };
+    const char* names[] = { "MS-20", "Polivoks", "Ladder", "Diode" };
+    for (int model = 0; model < 4; ++model)
+      for (float fc : { 1500.0f, 6000.0f }) {
+        const double at99 = tailDb(model, 0, fc, 0.99f), at100 = tailDb(model, 0, fc, 1.0f);
+        printf("magma %s LP %.0f Hz: no input, 99%% res %.0f dB, 100%% res %.0f dB  %s\n", names[model], fc, at99, at100,
+               at99 < -80.0 && at100 > -40.0 ? "ok" : "FAILED");
+      }
+    // ADSR: a note opens the cutoff (200 Hz + 5 octaves), Sustain 0 brings it back down, then a note-off.
+    FilterModule f; f.params.cutoffHz = 200.0f; f.params.adsrAmount = 1.0f; f.params.adsrAttackMs = 2.0f;
+    f.params.adsrDecayMs = 100.0f; f.params.adsrSustain = 0.0f; f.prepare(sr, 16);
+    std::vector<float> L(16, 0.0f), R(16, 0.0f);
+    float peak = 0.0f, after = 0.0f;
+    for (int b = 0; b * 16 < sr; ++b) {  // small blocks: the display value is read once per block
+      ProcessContext ctx; ctx.midiActive = true; ctx.gate = b * 16 < sr / 2; ctx.noteOn = b == 0;
+      f.process(L.data(), R.data(), 16, ctx);
+      peak = std::max(peak, f.displayCutoff.load());
+      if ((b + 1) * 16 >= sr / 2 && after == 0.0f) after = f.displayCutoff.load();
+    }
+    printf("magma ADSR: peak cutoff %.0f Hz (expect ~6400), after decay %.0f Hz, at rest %.0f Hz  %s\n", peak, after,
+           f.displayCutoff.load(), peak > 5000.0f && after < 300.0f && f.displayCutoff.load() < 210.0f ? "ok" : "FAILED");
+    // With no MIDI, audio hits play it.
+    FilterModule h; h.params.cutoffHz = 200.0f; h.params.adsrAmount = 1.0f; h.params.adsrDecayMs = 80.0f; h.prepare(sr, block);
+    std::vector<float> il, ir; makeInput(il, ir, sr, 2.0);
+    float hpeak = 0.0f; ProcessContext none;
+    for (int o = 0; o + block <= int(il.size()); o += block) { h.process(&il[size_t(o)], &ir[size_t(o)], block, none); hpeak = std::max(hpeak, h.displayCutoff.load()); }
+    printf("magma ADSR from audio hits: peak cutoff %.0f Hz  %s\n", hpeak, hpeak > 2000.0f ? "ok" : "FAILED");
+  }
   // Switching mode while playing must not click: the largest jump between
   // neighbouring samples should stay in the same range as without switching.
   {

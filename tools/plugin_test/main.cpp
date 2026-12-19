@@ -331,6 +331,48 @@ static void checkModFollowsSamplerTempo(const juce::File& wav) {
   printf("modulators follow the sampler tempo: %s\n", allOk ? "ok" : "FAILED");
 }
 
+// v1.5: Note retrig (mod<i>_retrig). Off: notes leave the cycle alone (free or synced). On: each note restarts it.
+static void checkNoteRetrigger(const juce::File& wav) {
+  bool allOk = true;
+  for (int sync : { 0, 1 })
+    for (int retrig : { 0, 1 }) {
+      auto pp = std::make_unique<GrimoireProcessor>();
+      auto& p = *pp;
+      p.setPlayConfigDetails(2, 2, 48000.0, 480);
+      p.prepareToPlay(48000.0, 480);
+      auto setP = [&p](const juce::String& id, float v) { auto* q = p.apvts.getParameter(id); q->setValueNotifyingHost(q->convertTo0to1(v)); };
+      juce::String err;
+      p.loadSample(wav, err, false);
+      setP("in_src", 1.0f);
+      setP("smp_sync", 1.0f);
+      setP("smp_bpm", 120.0f);
+      setP("mod1_type", 1.0f);  // LFO
+      setP("mod1_sync", float(sync));
+      setP("mod1_rate", 0.1f);  // Free: 10 s per cycle
+      auto* note = dynamic_cast<juce::AudioParameterChoice*>(p.apvts.getParameter("mod1_note"));
+      note->setValueNotifyingHost(note->convertTo0to1(0.0f));  // 4/1: the slowest synced note value (8 s at 120)
+      setP("mod1_retrig", float(retrig));
+      p.setFreePlaying(true);
+      juce::AudioBuffer<float> buf(2, 480);
+      float lowest = 1.0f, last = 0.0f;
+      for (int b = 0; b < 300; ++b) {  // 3 s, a short note every 100 ms
+        juce::MidiBuffer midi;
+        if (b % 10 == 0) midi.addEvent(juce::MidiMessage::noteOn(1, 48, 0.8f), 0);
+        if (b % 10 == 2) midi.addEvent(juce::MidiMessage::noteOff(1, 48), 0);
+        buf.clear();
+        p.processBlock(buf, midi);
+        last = p.modulator(0).shownPhase.load();
+        if (b > 150 && b % 10 == 1) lowest = std::min(lowest, last);
+      }
+      // Off: the slow cycle has moved on (~0.3 of a cycle in 3 s free, or along the slow synced note).
+      // On: right after each note it is back at the start.
+      const bool ok = retrig ? lowest < 0.02f : lowest > 0.05f;
+      allOk = allOk && ok;
+      printf("note retrig %s, %s: phase just after a note %.3f  %s\n", retrig ? "on " : "off", sync ? "synced" : "free  ", lowest, ok ? "ok" : "FAILED");
+    }
+  printf("note retrigger switch: %s\n", allOk ? "ok" : "FAILED");
+}
+
 // v1.2: user scales. Their notes come from usr1_notes / usr2_notes (12-bit masks) and follow edits at once.
 static void checkUserScales() {
   using mmfx::Scales;
@@ -741,6 +783,7 @@ int main() {
     w->writeFromAudioSampleBuffer(sb, 0, sb.getNumSamples());
   }
   checkModFollowsSamplerTempo(wav);
+  checkNoteRetrigger(wav);
   {
     auto spp = std::make_unique<GrimoireProcessor>();
     auto& sp = *spp;

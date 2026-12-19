@@ -153,7 +153,7 @@ float FilterModule::responseDb(int model, int mode, float fc, float res, float h
   const float w = hz / std::max(fc, 1.0f);
   if (model == COMB) {
     // |1 / (1 -+ fb e^{-jwD})| or |1 +- g e^{-jwD}|, D = 1/fc
-    const float fb = std::min(0.98f, res * 0.98f);
+    const float fb = std::min(0.98f, res * 0.98f);  // (Comb: the knob as it is)
     const float ph = 2.0f * float(M_PI) * w;
     float re, im;
     switch (mode) {
@@ -163,6 +163,7 @@ float FilterModule::responseDb(int model, int mode, float fc, float res, float h
       default: re = 1.0f - fb * std::cos(ph); im = fb * std::sin(ph); return -20.0f * std::log10(std::sqrt(re * re + im * im)) + 20.0f * std::log10(1.0f - 0.85f * fb);
     }
   }
+  res = resonanceCurve(model, res);
   const float q = 0.5f + 14.0f * res * res * res;
   const float re2 = 1.0f - w * w, im2 = w / q;
   const float den2 = std::sqrt(re2 * re2 + im2 * im2);
@@ -183,6 +184,25 @@ float FilterModule::responseDb(int model, int mode, float fc, float res, float h
   return 20.0f * std::log10(std::max(mag, 1e-4f));
 }
 
+// ---- Resonance knob ----------------------------------------------------------
+
+float FilterModule::resonanceCurve(int model, float knob) {
+  knob = std::max(0.0f, std::min(1.0f, knob));
+  // Where each model starts to whistle on its own (old 0..1 scale, measured with mmfx_render magma):
+  // MS-20 / Polivoks 0.962, Ladder 0.931, Diode 0.78 (high cutoffs). Comb never does.
+  float onset;
+  switch (model) {
+    case MS20: case POLIVOKS: onset = 0.96f; break;
+    case LADDER: onset = 0.93f; break;
+    case DIODE: onset = 0.775f; break;
+    default: return knob;
+  }
+  const float edge = 0.995f;              // up to here: rings, but dies away with no input
+  const float top = onset - 0.01f;        // just below the onset
+  if (knob <= edge) return top * std::pow(knob / edge, 0.85f);  // a little more room at the top
+  return top + (knob - edge) / (1.0f - edge) * (1.0f - top);     // the last half percent: oscillates
+}
+
 // ---- Module ----------------------------------------------------------------
 
 void FilterModule::prepare(double sr, int) {
@@ -191,6 +211,8 @@ void FilterModule::prepare(double sr, int) {
   res_.init(sr, 15.0f, params.resonance);
   drive_.init(sr, 15.0f, params.drive);
   env_.init(sr, 15.0f, params.envAmount);
+  adsrAmt_.init(sr, 15.0f, params.adsrAmount);
+  hits_.prepare(sr);
   for (auto& c : ch_) c.cb.buf.assign(size_t(sr * 2.0 / 15.0) + 16, 0.0f);  // down to 15 Hz at 2x
   reset();
 }
@@ -198,9 +220,11 @@ void FilterModule::prepare(double sr, int) {
 void FilterModule::reset() {
   for (auto& c : ch_) { c.os.reset(); c.ms.reset(); c.ms2.reset(); c.pv.reset(); c.ld.reset(); c.cb.reset(); }
   envLevel_ = 0.0f;
+  stage_ = IDLE; adsr_ = 0.0f; gate_ = false; hitLevel_ = fastLevel_ = 0.0f;
+  hits_.reset();
 }
 
-void FilterModule::process(float* l, float* r, int n, const ProcessContext&) {
+void FilterModule::process(float* l, float* r, int n, const ProcessContext& ctx) {
   const int model = std::max(0, std::min(int(MODEL_COUNT) - 1, params.model));
   const int mode = std::max(0, std::min(int(MODE_COUNT) - 1, params.mode));
   if (lastModel_ < 0) { lastModel_ = model; lastMode_ = mode; }
@@ -210,6 +234,20 @@ void FilterModule::process(float* l, float* r, int n, const ProcessContext&) {
   const float atk = float(1.0 - std::exp(-1.0 / (0.0005 * sr_)));
   const float rel = float(1.0 - std::exp(-1.0 / (std::max(5.0f, params.envReleaseMs) * 0.001 * sr_)));
   const float thr = params.envThresholdDb;
+  // ADSR: analog-style curves (attack aims past the top, decay / release fall exponentially).
+  auto co = [this](float ms) { return float(1.0 - std::exp(-1.0 / (std::max(0.1f, ms) * 0.001 * sr_))); };
+  const float aC = co(params.adsrAttackMs * 0.6f), dC = co(params.adsrDecayMs * 0.25f), rC = co(params.adsrReleaseMs * 0.25f);
+  const float sus = std::max(0.0f, std::min(1.0f, params.adsrSustain));
+  // Who plays it: MIDI notes (block accurate), or audio hits while no MIDI has come in.
+  int hitAt = -1;
+  if (ctx.midiActive) {
+    if (ctx.noteOn) stage_ = ATTACK;
+    gate_ = ctx.gate || ctx.noteOn;  // a note shorter than the block still opens it for this block
+  } else {
+    float vel = 0.0f;
+    hitAt = hits_.process(l, r, n, -45.0f, 0.5f, 40.0f, vel);
+  }
+  const float fastC = co(10.0f);
 
   for (int i = 0; i < n; ++i) {
     if (model != lastModel_ || mode != lastMode_) {
@@ -224,17 +262,41 @@ void FilterModule::process(float* l, float* r, int n, const ProcessContext&) {
 
     float level = std::max(std::fabs(l[i]), std::fabs(r[i]));
     envLevel_ += (level > envLevel_ ? atk : rel) * (level - envLevel_);
+    if (!ctx.midiActive) {  // an audio hit holds the gate until the sound falls 12 dB below the hit
+      fastLevel_ += (level > fastLevel_ ? atk : fastC) * (level - fastLevel_);
+      if (i == hitAt) { stage_ = ATTACK; gate_ = true; hitLevel_ = std::max(level, 1e-4f); sinceHit_ = 0; }
+      if (sinceHit_ < 1 << 30) ++sinceHit_;
+      if (gate_ && sinceHit_ > 64 && fastLevel_ < hitLevel_ * 0.25f) gate_ = false;
+      if (gate_ && fastLevel_ > hitLevel_) hitLevel_ = fastLevel_;
+    }
+    switch (stage_) {
+      case ATTACK:
+        adsr_ += aC * (1.3f - adsr_);
+        if (adsr_ >= 1.0f) { adsr_ = 1.0f; stage_ = DECAY; }
+        else if (!gate_) stage_ = RELEASE;  // let go early: release from where it got to
+        break;
+      case DECAY:
+        adsr_ += dC * (sus - adsr_);
+        break;
+      case RELEASE:
+        adsr_ += rC * (0.0f - adsr_);
+        if (adsr_ < 1e-5f) { adsr_ = 0.0f; stage_ = IDLE; }
+        break;
+      default: break;
+    }
+    if (!gate_ && stage_ == DECAY) stage_ = RELEASE;
+    const float adsrOct = adsrAmt_.next(params.adsrAmount) * 5.0f * adsr_;
     // 0 at the threshold, 1 at 24 dB above it.
     float db = 20.0f * std::log10(envLevel_ + 1e-6f);
     float env = std::max(0.0f, std::min(1.0f, (db - thr) / 24.0f));
     float envOct = env_.next(params.envAmount) * 5.0f * env;
 
-    float oct = cutoff_.next(std::log2(std::max(20.0f, std::min(20000.0f, params.cutoffHz)))) + envOct;
+    float oct = cutoff_.next(std::log2(std::max(20.0f, std::min(20000.0f, params.cutoffHz)))) + envOct + adsrOct;
     float fc = std::pow(2.0f, oct);
     fc = std::max(15.0f, std::min(fc, float(osRate * 0.45)));
     float g = float(std::tan(M_PI * fc / osRate));
-    if (i == n - 1) { displayCutoff.store(fc, std::memory_order_relaxed); displayEnv.store(env, std::memory_order_relaxed); }
-    float res = res_.next(params.resonance);
+    if (i == n - 1) { displayCutoff.store(fc, std::memory_order_relaxed); displayEnv.store(env, std::memory_order_relaxed); displayAdsr.store(adsr_, std::memory_order_relaxed); }
+    float res = resonanceCurve(lastModel_, res_.next(params.resonance));
     float drv = drive_.next(params.drive);
     float inGain = 1.0f + drv * drv * 15.0f;   // up to ~ +24 dB into the filter
     float outGain = 1.0f / (1.0f + drv * 3.0f);

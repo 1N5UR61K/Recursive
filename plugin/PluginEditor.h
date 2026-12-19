@@ -78,6 +78,7 @@ class ModulePage : public juce::Component, private juce::Timer {
 
  private:
   void timerCallback() override;  // relabels filter modes, dims unused knobs
+  std::vector<std::pair<juce::Rectangle<int>, juce::String>> groupBoxes;  // knob group headings (Magma)
   struct Control {
     params::Ctl kind;
     juce::String id;  // the plain id ("wrp_algo"); the parameter itself is P(id)

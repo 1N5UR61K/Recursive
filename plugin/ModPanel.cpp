@@ -435,13 +435,15 @@ ModSlotEditor::ModSlotEditor(GrimoireProcessor& p, int s) : proc(p), slot(s), sc
   addChildComponent(scope);
   addChildComponent(shape);
   addChildComponent(step);
-  for (auto* t : { &rndph, &snap }) {
+  for (auto* t : { &rndph, &snap, &retrig }) {
     t->setColour(juce::ToggleButton::tickColourId, ModPanel::slotColour(slot));
     addChildComponent(*t);
   }
   aRnd = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(proc.apvts, params::modId(slot, "rndph"), rndph);
   aSnap = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(proc.apvts, params::modId(slot, "snap"), snap);
   rndph.setTooltip(params::tooltip("mod_rndph"));
+  aRetrig = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(proc.apvts, params::modId(slot, "retrig"), retrig);
+  retrig.setTooltip(params::tooltip("mod_retrig"));
   polBtn.setClickingTogglesState(true);
   polBtn.setTooltip(params::tooltip("mod_bip"));
   polBtn.setColour(juce::TextButton::buttonColourId, theme::screen);
@@ -567,9 +569,10 @@ void ModSlotEditor::layoutForType() {
   {
     auto row = r.removeFromTop(40);
     const bool timed = type == Modulator::LFO || type == Modulator::AD || type == Modulator::SHAPE || type == Modulator::STEP;
-    showChoice("type", row.removeFromLeft(196));
+    showChoice("type", row.removeFromLeft(timed ? 158 : 196));
     row.removeFromLeft(10);
     if (timed) showChoice("sync", row.removeFromLeft(90));
+    if (timed) { row.removeFromLeft(8); show(retrig, row.withTrimmedTop(14).withHeight(24)); }
   }
   r.removeFromTop(6);
   // The picture: a drawn curve / steps (with the output under it), or the output.

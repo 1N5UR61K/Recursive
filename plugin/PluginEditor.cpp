@@ -24,7 +24,7 @@ juce::Colour accent(int moduleId) { return theme::accent(moduleId); }
 const char* blurb(int moduleId) {
   switch (moduleId) {
     case 0: return "DRIVE  -  Saturation and destruction. Tube and Tape are smooth and warm, the digital types are not. Env Amount pushes the drive harder (or softer, below 0) when the input rises above the threshold.";
-    case 1: return "FILTER  -  MS-20 (screams), Polivoks (gritty), Ladder (creamy 24 dB), Diode (rubbery, 303-ish) or Comb (pitched). Env Amount opens the filter when the input rises above the threshold.";
+    case 1: return "FILTER  -  MS-20 (screams), Polivoks (gritty), Ladder (creamy 24 dB), Diode (rubbery, 303-ish) or Comb (pitched). The Envelope opens it on every note (or audio hit with no MIDI); the follower opens it as the input gets louder.";
     case 2: return "CROSS-MODULATION / SYNTH  -  Cross-mod combines your sound with an oscillator or the sidechain (crossfade > fold > ring mod > XOR > compare > spectral > vocoder). Synth mode turns the oscillator into a voice played by your audio's loudness.";
     case 3: return "MODAL RESONATOR  -  Whatever comes in rings through up to 64 tuned modes: 29 materials from wood, glass and bells to chords, vowels and noise, morphing A > B. Exciter = Internal makes it a synth voice: play it with MIDI, or set Played By = Audio and your beat plays it.";
     case 4: return "GLITCH SLICER  -  Chops the input into tempo-synced cuts: Stutter (repeats and end-of-phrase bursts), Warp (speeding/slowing rolls) or Pusher (drum'n'bass fills). Tempo: DAW follows your project, Free uses the Free BPM knob, Own follows the sampler's clock.";
@@ -855,6 +855,18 @@ void ModulePage::paint(juce::Graphics& g) {
   g.setColour(kDim);
   g.setFont(juce::FontOptions(12.5f));
   g.drawFittedText(blurb, 22, 38, getWidth() - 44, 32, juce::Justification::topLeft, 2);
+  // Knob group headings (Magma): small caps name with a hairline either side.
+  for (const auto& gb : groupBoxes) {
+    auto b = gb.first.toFloat();
+    g.setFont(juce::FontOptions(11.5f, juce::Font::bold));
+    const float tw = juce::GlyphArrangement::getStringWidth(g.getCurrentFont(), gb.second) + 16.0f;
+    const float y = b.getCentreY();
+    g.setColour(accent(moduleId).withAlpha(0.45f));
+    g.drawHorizontalLine(int(y), b.getX(), b.getCentreX() - tw * 0.5f);
+    g.drawHorizontalLine(int(y), b.getCentreX() + tw * 0.5f, b.getRight());
+    g.setColour(accent(moduleId).interpolatedWith(kText, 0.35f));
+    g.drawText(gb.second, b, juce::Justification::centred);
+  }
 }
 
 void ModulePage::resized() {
@@ -913,6 +925,32 @@ void ModulePage::resized() {
     wtName.setBounds(bottom);
   }
   area.removeFromBottom(8);
+
+  // v1.5 Magma: two rows in groups. Cutoff Resonance Drive | ENVELOPE FOLLOWER Amount Threshold Release,
+  // then ENVELOPE Attack Decay Sustain Release Env Amount.
+  groupBoxes.clear();
+  if (moduleId == mmfx::MODULE_FILTER) {
+    const int cw = area.getWidth() / 6;
+    const int head = 18;
+    const int ch = std::min((area.getHeight() - 2 * head) / 2, 124);
+    auto rowArea = [&](int r) { return juce::Rectangle<int>(area.getX(), area.getY() + r * (ch + head) + head, area.getWidth(), ch); };
+    auto place = [&](const char* id, int r, int col) {
+      for (auto& c : controls)
+        if (c->id == id) {
+          auto row = rowArea(r);
+          auto cell = juce::Rectangle<int>(row.getX() + col * cw, row.getY(), cw, ch).reduced(6, 2);
+          c->label->setBounds(cell.removeFromTop(18));
+          c->slider->setBounds(cell);
+        }
+    };
+    place("flt_cutoff", 0, 0); place("flt_res", 0, 1); place("flt_drive", 0, 2);
+    place("flt_env", 0, 3); place("flt_thresh", 0, 4); place("flt_release", 0, 5);
+    place("flt_eatk", 1, 0); place("flt_edec", 1, 1); place("flt_esus", 1, 2); place("flt_erel", 1, 3); place("flt_eamt", 1, 4);
+    groupBoxes.push_back({ juce::Rectangle<int>(area.getX() + 3 * cw + 6, rowArea(0).getY() - head, 3 * cw - 12, head), "ENVELOPE FOLLOWER" });
+    groupBoxes.push_back({ juce::Rectangle<int>(area.getX() + 6, rowArea(1).getY() - head, 5 * cw - 12, head), "ENVELOPE" });
+    repaint();
+    return;
+  }
 
   // Knob grid (Pulse Width and WT Position sit in Wave Shape's place).
   auto shared = [this](const Control& c) { return moduleId == mmfx::MODULE_WARPS && (c.id == "wrp_wtpos" || c.id == "wrp_pw"); };

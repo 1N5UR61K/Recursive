@@ -22,6 +22,9 @@ a scope and spectrum (Morphic, Plangent), and for Sediment the phrase/cut displa
 - **Morphic FM waves:** FM, FM Stack, FM Bell and FM Duo. In Synth mode the Algorithm knob picks the FM type: left = exponential, middle = linear, right = through-zero.
 - **Morphic Algorithm knob in Synth mode:** besides the FM types it does a job on other waves too: Sub (Square), Mix (Supersaw), Symmetry (Fold), Width (Formant), Odd / Even (Harmonics), Voicing (Chord) and PD Saw / Pulse / Reso (Phase Dist). The knob's label shows what it does.
 - **Step Mod Random:** the Random button next to Slope amt fills the steps (Free, Walk, Gates or Melodic).
+- **Magma Envelope (ADSR):** Attack, Decay, Sustain, Release and Env Amount move the cutoff on every MIDI note (with no MIDI, on every audio hit). Quick acid: low cutoff, high resonance, Sustain 0, short Decay, Env Amount up. The envelope follower's three knobs sit under their own heading.
+- **Magma Resonance:** the filters only whistle on their own (self-oscillate) at 100%; everything below rings but stays silent with no input.
+- **Note retrig (modulators):** off (the default) = MIDI notes leave the LFO / AD / Shape / Step running, free or in tempo. On = every note restarts the cycle (in tempo when synced). A one-shot Shape is always played by notes.
 - **LED** on each card switches the module on/off. The bar under it is that module's **dry/wet mix**.
 - Click a card to see its controls. Double-click a knob to reset it.
 - **MIDI** (optional): route a MIDI track to the plugin. Morphic and Plangent follow the notes (toggle **MIDI Pitch**). Sediment follows your DAW's tempo and bar position (in standalone it uses its Free BPM knob) (**MIDI = Seed**).

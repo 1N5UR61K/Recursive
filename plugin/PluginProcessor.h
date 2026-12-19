@@ -171,6 +171,7 @@ class GrimoireProcessor : public juce::AudioProcessor, private juce::AudioProces
   int freeModRow() const;  // first unused matrix row, -1 = full
   float polarised(int mod) const;  // output after the Unipolar / Bipolar switch
   std::array<std::atomic<float>*, kMods> modBipRaw_ {};
+  std::array<std::atomic<float>*, kMods> modRetrigRaw_ {};
   // Sets a matrix row (source 0..kMods, target = modDestinations index + 1) as one undo step.
   void setModRow(int row, int src, int dst, float amount, const juce::String& undoName);
   mmfx::Modulator& modulator(int i) { return mods_[size_t(i)]; }
@@ -190,7 +191,7 @@ class GrimoireProcessor : public juce::AudioProcessor, private juce::AudioProces
   void writeModDataToState(int i);
   void loadWavetableFromState();
   void installWavetable(std::unique_ptr<mmfx::Wavetable> w, const juce::String& path, const juce::String& name, int slot);
-  void runModulation(int len, const mmfx::ModClock& clock, bool retrigger, bool paused);
+  void runModulation(int len, const mmfx::ModClock& clock, bool noteOn, bool restart, bool paused);
   bool modWasPaused_ = false;
   float modded(const std::atomic<float>* raw, float plain) const;
   std::array<mmfx::Modulator, kMods> mods_;

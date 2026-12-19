@@ -114,13 +114,24 @@ juce::AudioProcessorValueTreeState::ParameterLayout params::createLayout() {
         }
         pct(I("flt_res"), N("Magma Resonance"), 0.2f);
         pct(I("flt_drive"), N("Magma Drive"), 0.2f);
-        pct(I("flt_env"), N("Magma Env Amount"), 0.0f, -1.0f, 1.0f);
-        dbp(I("flt_thresh"), N("Magma Env Threshold"), -60.0f, 0.0f, -40.0f);
+        pct(I("flt_env"), N("Magma Follower Amount"), 0.0f, -1.0f, 1.0f);
+        dbp(I("flt_thresh"), N("Magma Follower Threshold"), -60.0f, 0.0f, -40.0f);
         {
           Range r(5.0f, 1000.0f, 0.1f);
           r.setSkewForCentre(120.0f);
-          p.push_back(std::make_unique<APF>(juce::ParameterID { I("flt_release"), 1 }, N("Magma Env Release"), r, 120.0f,
+          p.push_back(std::make_unique<APF>(juce::ParameterID { I("flt_release"), 1 }, N("Magma Follower Release"), r, 120.0f,
               attr([](float v) { return juce::String(juce::roundToInt(v)) + " ms"; })));
+        }
+        {  // v1.5: ADSR on the cutoff (MIDI notes, or audio hits when no MIDI has come in)
+          auto ms = attr([](float v) { return v < 10.0f ? juce::String(v, 1) + " ms" : v < 1000.0f ? juce::String(juce::roundToInt(v)) + " ms"
+                                                                                       : juce::String(v / 1000.0f, 2) + " s"; });
+          Range a(0.5f, 5000.0f, 0.01f); a.setSkewForCentre(40.0f);
+          p.push_back(std::make_unique<APF>(juce::ParameterID { I("flt_eatk"), 1 }, N("Magma ADSR Attack"), a, 3.0f, ms));
+          Range d(2.0f, 5000.0f, 0.1f); d.setSkewForCentre(300.0f);
+          p.push_back(std::make_unique<APF>(juce::ParameterID { I("flt_edec"), 1 }, N("Magma ADSR Decay"), d, 250.0f, ms));
+          pct(I("flt_esus"), N("Magma ADSR Sustain"), 0.0f);
+          p.push_back(std::make_unique<APF>(juce::ParameterID { I("flt_erel"), 1 }, N("Magma ADSR Release"), d, 150.0f, ms));
+          pct(I("flt_eamt"), N("Magma ADSR Amount"), 0.0f, -1.0f, 1.0f);
         }
         break;
       }
@@ -279,6 +290,8 @@ juce::AudioProcessorValueTreeState::ParameterLayout params::createLayout() {
       p.push_back(std::make_unique<APF>(juce::ParameterID { id("phase"), 1 }, nmf("Phase"), Range(0.0f, 1.0f, 0.0001f), 0.0f,
                                         attr([](float v) { return juce::String(juce::roundToInt(v * 360.0f)) + juce::String(juce::CharPointer_UTF8("\xc2\xb0")); })));
       p.push_back(std::make_unique<APB>(juce::ParameterID { id("rndph"), 1 }, nmf("Random Phase"), false));
+      // v1.5: MIDI notes restart the cycle only when this is on (off = runs on, free or in tempo).
+      p.push_back(std::make_unique<APB>(juce::ParameterID { id("retrig"), 1 }, nmf("Note Retrigger"), false));
       // v1.0.2: Unipolar (off: pushes the knob one way) / Bipolar (on: swings both ways around it).
       p.push_back(std::make_unique<APB>(juce::ParameterID { id("bip"), 1 }, nmf("Bipolar"), false));
       {
@@ -379,6 +392,7 @@ GrimoireProcessor::GrimoireProcessor()
                            raw("rndph"), raw("atk"), raw("rel"), raw("thresh"), raw("gain"), raw("model"), raw("speed"),
                            raw("curve"), raw("skew"), raw("oneshot"), raw("steps"), raw("slope"), raw("slamt"), raw("macro") };
     modBipRaw_[size_t(m)] = raw("bip");
+    modRetrigRaw_[size_t(m)] = raw("retrig");
     modBox_[size_t(m)] = std::make_unique<mmfx::LatestBox<mmfx::ModData>>();
     modBox_[size_t(m)]->publish(modData_[size_t(m)]);
   }
@@ -486,6 +500,11 @@ void GrimoireProcessor::pullParameters() {
         f.envAmount = F("flt_env");
         f.envThresholdDb = F("flt_thresh");
         f.envReleaseMs = F("flt_release");
+        f.adsrAttackMs = F("flt_eatk");
+        f.adsrDecayMs = F("flt_edec");
+        f.adsrSustain = F("flt_esus");
+        f.adsrReleaseMs = F("flt_erel");
+        f.adsrAmount = F("flt_eamt");
         break;
         }
       case mmfx::MODULE_WARPS: {
@@ -827,7 +846,7 @@ void GrimoireProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
       const bool paused = transportExists && !haveClock;
       const bool restart = !paused && modWasPaused_;
       modWasPaused_ = paused;
-      runModulation(len, mc, (ctx.noteOn && off == 0) || restart, paused);
+      runModulation(len, mc, ctx.noteOn && off == 0, restart, paused);
       pullParameters();
     }
     recWrite(L, R, len);                  // sampler recording: the live input
@@ -1628,7 +1647,7 @@ void GrimoireProcessor::setStateInformation(const void* data, int size) {
 
 // ---- Modulation -------------------------------------------------------------------
 
-void GrimoireProcessor::runModulation(int len, const mmfx::ModClock& clock, bool retrigger, bool paused) {
+void GrimoireProcessor::runModulation(int len, const mmfx::ModClock& clock, bool noteOn, bool restart, bool paused) {
   // 1. The modulators (their own knobs can be modulated too: last step's values).
   for (int m = 0; m < kMods; ++m) {
     auto& mod = mods_[size_t(m)];
@@ -1638,6 +1657,7 @@ void GrimoireProcessor::runModulation(int len, const mmfx::ModClock& clock, bool
     auto& p = mod.params;
     p.type = I(R.type);
     if (p.type == mmfx::Modulator::OFF) { mod.tick(len, clock, false); continue; }
+    // A note restarts the cycle only with Note Retrigger on (a one-shot Shape always: it is played by notes).
     p.sync = I(R.sync) == 1;
     p.rateHz = F(R.rate);
     p.note = I(R.note);
@@ -1661,7 +1681,8 @@ void GrimoireProcessor::runModulation(int len, const mmfx::ModClock& clock, bool
     if (modBox_[size_t(m)]->fetch(modScratch_)) mod.setData(modScratch_);
     // Stopped: hold still (the envelope follower still listens, the Macro still turns).
     if (paused && p.type != mmfx::Modulator::ENV && p.type != mmfx::Modulator::MACRO) continue;
-    mod.tick(len, clock, retrigger);
+    const bool byNote = noteOn && (modRetrigRaw_[size_t(m)]->load() > 0.5f || (p.type == mmfx::Modulator::SHAPE && p.oneShot));
+    mod.tick(len, clock, restart || byNote, byNote && !restart);
   }
   // 2. The matrix: add every row's amount x modulator onto its target (normalised range).
   struct Acc { std::atomic<float>* raw; juce::RangedAudioParameter* prm; float norm; };

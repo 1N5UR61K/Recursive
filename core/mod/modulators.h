@@ -92,8 +92,9 @@ class Modulator {
   const ModData& data() const { return data_; }
   // Feed the audio the envelope follower listens to (the chain input).
   void listen(const float* l, const float* r, int n);
-  // Advance by n samples. retrigger = a MIDI note (restarts LFO / AD / Shape / Step to Phase).
-  void tick(int n, const ModClock& clock, bool retrigger);
+  // Advance by n samples. retrigger restarts LFO / AD / Shape / Step at Phase. fromNote = it came
+  // from a MIDI note (synced and running: the cycle then counts from that note, still in tempo).
+  void tick(int n, const ModClock& clock, bool retrigger, bool fromNote = false);
   float value() const { return out_; }  // -1..1 (LFO, Random) or 0..1
 
   // Display: one value every 4 ms in a ring (UI reads it).
@@ -124,6 +125,7 @@ class Modulator {
   float rA_ = 0.0f, rB_ = 0.0f, rOut_ = 0.0f;
   uint32_t seed_ = 0x12345678u;
   bool wasRunning_ = false;
+  double syncAnchor_ = 0.0;  // ppq of the note that restarted a synced cycle (0 = song grid)
   double histAcc_ = 0.0;
   int lastType_ = -1;
 };

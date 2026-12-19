@@ -16,7 +16,7 @@ IS_SYNTH, input bus optional; called "Recursive Sampler" up to v1.0.4; **no subt
 ("Sourcery Audio" was dropped: clashes with an existing audio brand; vendor shown in DAWs = "Recursive"; the hidden
 manufacturer code `Srcy` and bundle id stay so sessions still load). It will later become the FX
 section of **Sourcerer** (possible new name: "Sourceweaver"), the owner's 64×64 grid sample sequencer (a separate
-project). Version 1.4.0 (`project(MMFX VERSION ...)` in the top CMakeLists; if the exe still shows the old version,
+project). Version 1.5.0 (`project(MMFX VERSION ...)` in the top CMakeLists; if the exe still shows the old version,
 delete `build/plugin/Recursive_artefacts/JuceLibraryCode/Recursive_resources.rc` and rebuild). The plugin code `Grmr` and bundle id were kept, so old DAW sessions still find it.
 Internal C++ class names still say `Grimoire*` (not visible to users; fine to leave).
 
@@ -243,6 +243,19 @@ Based on the owner's mood board (dark concrete, brass, phosphor CRT, occult geom
   **Wave menu order** `params::carrierMenuOrder()` (FM family under FM), linked by item id via `ParameterAttachment`
   (`Control::aP`); values stay append-only. FM tip shortened. Play button: lit body, triangle/PLAY in near-white green.
   Footer tempo: scroll and drag move in whole BPM (Shift = 0.1); from an in-between tempo a notch lands on the next whole.
+
+- v1.5: **Magma Resonance** knob -> `FilterModule::resonanceCurve(model, knob)`: each model's own onset (measured: MS-20 /
+  Polivoks 0.962, Ladder 0.931, Diode ~0.78 at high cutoffs, old scale) is reached only above 99.5% (shows "100%"); below
+  that it rings and dies away (`mmfx_render` "magma ... 99% res -300 dB"). Comb unchanged. The response drawing uses it too.
+  **Magma ADSR** `flt_eatk/edec/esus/erel/eamt` (+-5 oct; analog-style curves; attack aims at 1.3): MIDI notes (ctx noteOn /
+  gate, block accurate) or, while no MIDI has come in (`ctx.midiActive` false), audio hits (`OnsetTrigger`, gate held until
+  the level falls 12 dB under the hit). Targets appended at the END of `modDestinations()` with their slot clones after them.
+  Page: Magma lays out its knobs in two groups (`ModulePage::groupBoxes`, headings "ENVELOPE FOLLOWER" / "ENVELOPE"); the
+  follower knobs are labelled Amount / Threshold / Release (param names "Magma Follower ..."; ids unchanged). Magma accent =
+  orange-red 0xffff7326. **Note retrig** per modulator `mod<i>_retrig` (default off, also for old sessions): notes restart
+  LFO/AD/Shape/Step only when on (one-shot Shape always). Synced + running + a note: `Modulator::syncAnchor_` = that ppq, so
+  the cycle restarts at the note but stays in tempo; transport start clears it (song grid). Mod Type tip shortened.
+  Tests: `checkNoteRetrigger` (free/synced x on/off), `mmfx_render` magma lines.
 
 ## Rules that must not be broken
 - **Never show Mutable Instruments product names** (Warps, Rings, Beads…) in the UI or parameter names. Keep the

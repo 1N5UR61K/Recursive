@@ -104,7 +104,7 @@ void Modulator::reset() {
   phase_ = 0.0; out_ = 0.0f; env_ = 0.0f; oneShotDone_ = true;
   shPrev_ = shNext_ = 0.0f; shCount_ = 0; stepIdx_ = -1; stepPrev_ = 0.0f;
   rx_ = 0.1; ry_ = 0.0; rz_ = 0.0; rT_ = 0.0; rA_ = rB_ = rOut_ = 0.0f;
-  histAcc_ = 0.0; wasRunning_ = false;
+  histAcc_ = 0.0; wasRunning_ = false; syncAnchor_ = 0.0;
 }
 
 float Modulator::uni() {
@@ -217,7 +217,7 @@ float Modulator::randomModel(double dt) {
   }
 }
 
-void Modulator::tick(int n, const ModClock& clock, bool retrigger) {
+void Modulator::tick(int n, const ModClock& clock, bool retrigger, bool fromNote) {
   const double dt = double(n) / sr_;
   const int type = params.type;
   if (type != lastType_) { lastType_ = type; reset(); lastType_ = type; }
@@ -239,12 +239,16 @@ void Modulator::tick(int n, const ModClock& clock, bool retrigger) {
     bool wrapped = false;
     const bool startRun = clock.running && !wasRunning_;
     wasRunning_ = clock.running;
+    if (startRun) syncAnchor_ = 0.0;
     if (retrigger || (startRun && !params.sync)) {
       double start = params.phase;
       if (type == SHAPE && params.randomPhase) start = uni();
       phase_ = params.sync ? 0.0 : start;
       oneShotDone_ = false;
       wrapped = true;
+      // Synced + a note: the cycle restarts at the note but keeps the tempo. Otherwise (transport
+      // start) it lines up with the song position again.
+      syncAnchor_ = (fromNote && params.sync && clock.running) ? clock.ppq : 0.0;
     }
     if (oneShot) {
       if (!oneShotDone_) {
@@ -255,7 +259,7 @@ void Modulator::tick(int n, const ModClock& clock, bool retrigger) {
     } else if (params.sync && clock.running) {
       // Locked to the song position (plus the Phase offset).
       const double end = clock.ppq + dt * clock.bpm / 60.0;
-      phase_ = frac(end / cycleBeats() + params.phase);
+      phase_ = frac((end - syncAnchor_) / cycleBeats() + params.phase);
       if (phase_ < prev) wrapped = true;
     } else {
       const double cyclesPerSec = params.sync ? clock.bpm / 60.0 / cycleBeats() : double(params.rateHz);

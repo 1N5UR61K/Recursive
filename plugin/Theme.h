@@ -30,7 +30,7 @@ inline juce::Colour accent(int moduleId) {
   // Saturated and spread around the colour wheel so no two modules look alike.
   static const juce::Colour c[] = {
     juce::Colour(0xffff4a32),  // Erosion (drive): lava red (swapped with Magma in v0.8)
-    juce::Colour(0xffd8875a),  // Magma (filter): copper / bronze
+    juce::Colour(0xffff7326),  // Magma (filter): orange-red, between Erosion's red and Sediment's orange (v1.5)
     juce::Colour(0xffa771ff),  // Morphic: violet
     juce::Colour(0xff2fd8ea),  // Plangent: resonant cyan
     juce::Colour(0xfff0a030),  // Sediment: its original orange

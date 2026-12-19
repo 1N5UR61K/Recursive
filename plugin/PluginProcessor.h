@@ -3,6 +3,8 @@
 #include <atomic>
 #include <memory>
 #include <set>
+#include <string>
+#include <unordered_map>
 #include <juce_audio_processors/juce_audio_processors.h>
 #include "chain.h"
 #include "sampler/sample_player.h"
@@ -43,6 +45,15 @@ class GrimoireProcessor : public juce::AudioProcessor, private juce::AudioProces
   std::array<int, mmfx::Chain::kSlots> getOrder() const;
   void setOrder(const std::array<int, mmfx::Chain::kSlots>& order);
   void changeOrder(const std::array<int, mmfx::Chain::kSlots>& order);  // from the UI: undoable
+  // v1.1: module type of each slot (slot k starts as type k). Safe to call from the UI.
+  int slotType(int slot) const { return types_[size_t(slot)].load(); }
+  std::array<int, mmfx::Chain::kSlots> getTypes() const;
+  void setTypes(const std::array<int, mmfx::Chain::kSlots>& types);
+  void changeType(int slot, int type);  // from the UI: undoable
+  // The parameter id of a module knob in a slot: plain id for the slot's own type, else "s<k>_" + id.
+  juce::String slotParam(int slot, const juce::String& base) const { return params::slotParamId(slot, slotType(slot), base); }
+  // Bumped on every type change (the UI rebuilds what depends on it).
+  std::atomic<int> typesVersion { 0 };
 
   // Undo / redo: knob, menu and button gestures, module order and slice edits.
   juce::UndoManager undoManager { 100000, 30 };  // a sample load counts 20000 units: only a few are kept
@@ -146,12 +157,12 @@ class GrimoireProcessor : public juce::AudioProcessor, private juce::AudioProces
   static bool loadLastStateOnStart();
   static void setLoadLastStateOnStart(bool on);
 
-  // Morphic wavetable (message thread).
-  bool loadWavetable(const juce::File& f, juce::String& error);
-  bool wavetableFromSample(juce::String& error);
-  bool stepWavetable(int dir, juce::String& error);  // -1 / +1: neighbour file in the same folder
-  juce::String wavetableName() const { return wtName_; }
-  const mmfx::Wavetable* getWavetable() const { return wtOwned_.get(); }
+  // Morphic wavetable (message thread), one per slot (any slot can be a Morphic since v1.1).
+  bool loadWavetable(const juce::File& f, juce::String& error, int slot = mmfx::MODULE_WARPS);
+  bool wavetableFromSample(juce::String& error, int slot = mmfx::MODULE_WARPS);
+  bool stepWavetable(int dir, juce::String& error, int slot = mmfx::MODULE_WARPS);  // -1 / +1: neighbour file in the same folder
+  juce::String wavetableName(int slot = mmfx::MODULE_WARPS) const { return wtName_[size_t(slot)]; }
+  const mmfx::Wavetable* getWavetable(int slot = mmfx::MODULE_WARPS) const { return wtOwned_[size_t(slot)].get(); }
 
   // ---- Modulation: 8 modulators + a 32-row matrix (all parameters "mod<i>_*" / "mm<r>_*").
   static constexpr int kMods = 8, kRows = 32;  // v1.0.7: 8 modulators (was 4), like Recursive Mod
@@ -176,7 +187,7 @@ class GrimoireProcessor : public juce::AudioProcessor, private juce::AudioProces
   void modStateLoaded();
   void writeModDataToState(int i);
   void loadWavetableFromState();
-  void installWavetable(std::unique_ptr<mmfx::Wavetable> w, const juce::String& path, const juce::String& name);
+  void installWavetable(std::unique_ptr<mmfx::Wavetable> w, const juce::String& path, const juce::String& name, int slot);
   void runModulation(int len, const mmfx::ModClock& clock, bool retrigger, bool paused);
   bool modWasPaused_ = false;
   float modded(const std::atomic<float>* raw, float plain) const;
@@ -205,8 +216,11 @@ class GrimoireProcessor : public juce::AudioProcessor, private juce::AudioProces
   std::array<std::atomic<float>*, mmfx::Chain::kSlots> slotOnRaw_ {}, slotMixRaw_ {};
 
   // Wavetable
-  std::unique_ptr<mmfx::Wavetable> wtOwned_;
-  juce::String wtName_, wtPath_;
+  std::array<std::unique_ptr<mmfx::Wavetable>, mmfx::Chain::kSlots> wtOwned_;
+  std::array<juce::String, mmfx::Chain::kSlots> wtName_, wtPath_;
+  static juce::String wavetableKey(int slot) {  // state property (slot 3 = Morphic's own slot keeps the old name)
+    return slot == mmfx::MODULE_WARPS ? juce::String("wavetablePath") : "wavetablePath_s" + juce::String(slot + 1);
+  }
 
   // Sampler recording
   std::atomic<int> recState_ { REC_IDLE };
@@ -222,6 +236,9 @@ class GrimoireProcessor : public juce::AudioProcessor, private juce::AudioProces
   double recGridBeats_ = 1.0;
   void pullParameters();
   void loadOrderFromState();
+  void loadTypesFromState();
+  // Knob values for every slot's module, from that slot's parameter ids (cached pointers).
+  std::unordered_map<std::string, std::atomic<float>*> slotRaw_[mmfx::Chain::kSlots][mmfx::MODULE_COUNT];
   void writeSlicesToState();
   void writeTempoToState();
   bool readSlicesFromState(const juce::ValueTree& tree);
@@ -264,6 +281,7 @@ class GrimoireProcessor : public juce::AudioProcessor, private juce::AudioProces
 
   mmfx::Chain chain;
   std::array<std::atomic<int>, mmfx::Chain::kSlots> order_;
+  std::array<std::atomic<int>, mmfx::Chain::kSlots> types_ {};
   std::vector<float> scL, scR;
   int maxBlock_ = 512;
   double freeBpm_ = 120.0;

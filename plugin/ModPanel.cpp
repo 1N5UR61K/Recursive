@@ -4,6 +4,7 @@
 
 using mmfx::ModData;
 using mmfx::Modulator;
+using mmfx::Chain;
 
 namespace {
 int typeOf(GrimoireProcessor& p, int slot) {
@@ -411,13 +412,13 @@ ModChoice* ModSlotEditor::choice(const char* what, const char* name) {
 ModSlotEditor::ModSlotEditor(GrimoireProcessor& p, int s) : proc(p), slot(s), scope(p, s), shape(p, s), step(p, s) {
   choice("type", "Type");
   choice("sync", "Timing");
-  choice("note", "Note");
   choice("wave", "Waveform");
   choice("model", "Model");
   choice("oneshot", "Mode");
   choice("grid", "Grid");
   choice("slope", "Slope");
   knob("rate", "Rate");
+  knob("note", "Rate");  // synced Rate: the same knob, stepping through note values
   knob("shape", "Shape");
   knob("phase", "Phase");
   knob("atk", "Attack");
@@ -526,15 +527,14 @@ void ModSlotEditor::layoutForType() {
   const int type = shownType < 0 ? typeOf(proc, slot) : shownType;
   const bool sync = juce::roundToInt(valOf(proc, slot, "sync")) == 1;
   auto r = getLocalBounds();
-  // Type | Timing
+  // Type | Timing. When synced, the Rate knob steps through note values instead (same place).
+  const char* rateKnob = sync ? "note" : "rate";
   {
     auto row = r.removeFromTop(40);
     const bool timed = type == Modulator::LFO || type == Modulator::AD || type == Modulator::SHAPE || type == Modulator::STEP;
     showChoice("type", row.removeFromLeft(196));
     row.removeFromLeft(10);
     if (timed) showChoice("sync", row.removeFromLeft(90));
-    row.removeFromLeft(10);
-    if (timed && sync) showChoice("note", row);
   }
   r.removeFromTop(6);
   // The picture: a drawn curve / steps (with the output under it), or the output.
@@ -562,8 +562,7 @@ void ModSlotEditor::layoutForType() {
       auto row = r.removeFromTop(40);
       showChoice("wave", row.removeFromLeft(150));
       r.removeFromTop(6);
-      if (sync) knobRow({ "shape", "phase" }, r.removeFromTop(kh));
-      else knobRow({ "rate", "shape", "phase" }, r.removeFromTop(kh));
+      knobRow({ rateKnob, "shape", "phase" }, r.removeFromTop(kh));
       break;
     }
     case Modulator::ENV: knobRow({ "atk", "rel", "thresh", "gain" }, r.removeFromTop(kh)); break;
@@ -575,8 +574,7 @@ void ModSlotEditor::layoutForType() {
       break;
     }
     case Modulator::AD:
-      if (sync) knobRow({ "curve", "skew", "phase" }, r.removeFromTop(kh));
-      else knobRow({ "rate", "curve", "skew", "phase" }, r.removeFromTop(kh));
+      knobRow({ rateKnob, "curve", "skew", "phase" }, r.removeFromTop(kh));
       break;
     case Modulator::SHAPE: {
       auto row = r.removeFromTop(40);
@@ -591,8 +589,7 @@ void ModSlotEditor::layoutForType() {
       t.removeFromLeft(8);
       show(rndph, t.removeFromLeft(150));
       r.removeFromTop(4);
-      if (sync) knobRow({ "phase" }, r.removeFromTop(kh));
-      else knobRow({ "rate", "phase" }, r.removeFromTop(kh));
+      knobRow({ rateKnob, "phase" }, r.removeFromTop(kh));
       break;
     }
     case Modulator::STEP: {
@@ -606,8 +603,7 @@ void ModSlotEditor::layoutForType() {
       show(rightBtn, t.removeFromLeft(bw)); t.removeFromLeft(6);
       show(snap, t);
       r.removeFromTop(4);
-      if (sync) knobRow({ "steps", "slamt" }, r.removeFromTop(kh));
-      else knobRow({ "steps", "rate", "slamt" }, r.removeFromTop(kh));
+      knobRow({ "steps", rateKnob, "slamt" }, r.removeFromTop(kh));
       break;
     }
     case Modulator::MACRO: {
@@ -621,29 +617,79 @@ void ModSlotEditor::layoutForType() {
 
 // ---- Panel ----------------------------------------------------------------------------------
 
-ModPanel::ModPanel(GrimoireProcessor& p) : proc(p) {
+// Targets in sub-menus: Main, Module mix, then one per slot in chain order ("2  Morphic"), then the
+// sampler and the modulators. A slot shows the knobs of the module it holds now (its own copy).
+void ModPanel::buildTargetMenu(juce::ComboBox& box, int row, int selectedId) {
   const auto& dests = params::modDestinations();
+  // The caller may pass the id (a parameter listener can run before the raw value is updated).
+  if (selectedId < 0) selectedId = juce::roundToInt(proc.apvts.getRawParameterValue(params::rowId(row, "dst"))->load()) + 1;
+  auto* root = box.getRootMenu();
+  root->clear();
+  root->addItem(1, "None");
+  const auto order = proc.getOrder();
+  auto posOf = [&order](int slot) { return int(std::find(order.begin(), order.end(), slot) - order.begin()); };
+  juce::StringArray groups;
+  std::vector<juce::PopupMenu> subs;
+  auto add = [&](const juce::String& g, int itemId, const juce::String& text) {
+    if (!groups.contains(g)) { groups.add(g); subs.emplace_back(); }
+    subs[size_t(groups.indexOf(g))].addItem(itemId, text, true, itemId == selectedId);
+  };
+  // Fixed group order: Main, Module mix, the 5 slots by position, then the rest as they come.
+  groups.add("Main"); subs.emplace_back();
+  groups.add("Module mix"); subs.emplace_back();
+  for (int pos = 0; pos < Chain::kSlots; ++pos) {
+    groups.add(juce::String(pos + 1) + "  " + Chain::moduleName(proc.slotType(order[size_t(pos)])));
+    subs.emplace_back();
+  }
+  for (size_t i = 0; i < dests.size(); ++i) {
+    const juce::String& d = dests[i];
+    const int itemId = int(i) + 2;
+    const juce::String base = params::baseParamId(d);
+    const int type = params::typeOfParam(base);
+    if (d.endsWith("_mix") && type >= 0) {  // a slot's dry/wet (slot = the prefix's own slot)
+      const int slot = type, pos = posOf(slot);
+      add("Module mix", itemId, juce::String(pos + 1) + "  " + Chain::moduleName(proc.slotType(slot)) + " mix");
+      continue;
+    }
+    if (type >= 0) {
+      // Which slot owns this id, and is that slot holding this type now?
+      int owner = -1;
+      for (int sl = 0; sl < Chain::kSlots; ++sl)
+        if (params::slotParamId(sl, type, base) == d && proc.slotType(sl) == type) { owner = sl; break; }
+      if (owner < 0) {
+        if (itemId == selectedId) {  // keep showing an old choice
+          auto* prm = proc.apvts.getParameter(d);
+          add("Not in the chain", itemId, prm ? prm->getName(64) : d);
+        }
+        continue;
+      }
+      auto* prm = proc.apvts.getParameter(d);
+      juce::String text = prm ? prm->getName(64) : d;
+      if (text.startsWith("Slot ")) text = text.fromFirstOccurrenceOf(" ", false, false).fromFirstOccurrenceOf(" ", false, false);
+      const juce::String typeName = Chain::moduleName(type);
+      if (text.startsWith(typeName + " ")) text = text.substring(typeName.length() + 1);
+      add(juce::String(posOf(owner) + 1) + "  " + typeName, itemId, text);
+      continue;
+    }
+    const juce::String g = groupOf(d);
+    if (edition::kCore && g == "Sampler") continue;  // Recursive Core has no sampler
+    auto* prm = proc.apvts.getParameter(d);
+    add(g, itemId, prm ? prm->getName(64) : d);
+  }
+  for (int gi = 0; gi < groups.size(); ++gi)
+    if (subs[size_t(gi)].getNumItems() > 0) root->addSubMenu(groups[gi], subs[size_t(gi)]);
+  box.setSelectedId(selectedId, juce::dontSendNotification);
+}
+
+ModPanel::ModPanel(GrimoireProcessor& p) : proc(p) {
+  menuTypesVersion = p.typesVersion.load();
+  menuOrder = p.getOrder();
   for (int r = 0; r < GrimoireProcessor::kRows; ++r) {
     auto row = std::make_unique<Row>();
     const juce::String src = params::rowId(r, "src"), dst = params::rowId(r, "dst"), amt = params::rowId(r, "amt");
     row->src.addItem("-", 1);
     for (int m = 0; m < GrimoireProcessor::kMods; ++m) row->src.addItem("Mod " + juce::String(m + 1), m + 2);
-    // Targets, grouped by module in sub-menus (same order as the parameter's list).
-    auto* root = row->dst.getRootMenu();
-    root->addItem(1, "None");
-    // One sub-menu per group, in order of first appearance (later additions to the list,
-    // e.g. Morphic Wave Shape, join their module's menu instead of making a second one).
-    juce::StringArray groups;
-    std::vector<juce::PopupMenu> subs;
-    for (size_t i = 0; i < dests.size(); ++i) {
-      const auto g = groupOf(dests[i]);
-      if (edition::kCore && g == "Sampler") continue;  // Recursive Core has no sampler
-      if (!groups.contains(g)) { groups.add(g); subs.emplace_back(); }
-      auto* prm = proc.apvts.getParameter(dests[i]);
-      subs[size_t(groups.indexOf(g))].addItem(int(i) + 2, prm ? prm->getName(64) : dests[i]);
-    }
-    for (int gi = 0; gi < groups.size(); ++gi)
-      if (subs[size_t(gi)].getNumItems() > 0) root->addSubMenu(groups[gi], subs[size_t(gi)]);
+    buildTargetMenu(row->dst, r);
     row->dst.setTextWhenNothingSelected("None");
     row->amt.setSliderStyle(juce::Slider::LinearBar);
     row->amt.setColour(juce::Slider::textBoxTextColourId, theme::text);
@@ -656,7 +702,11 @@ ModPanel::ModPanel(GrimoireProcessor& p) : proc(p) {
       auto* box = &row->dst;
       row->aDst = std::make_unique<juce::ParameterAttachment>(
           *proc.apvts.getParameter(dst),
-          [box](float v) { box->setSelectedId(juce::roundToInt(v) + 1, juce::dontSendNotification); }, nullptr);
+          [this, box, r](float v) {
+            const int id = juce::roundToInt(v) + 1;
+            if (box->indexOfItemId(id) < 0) buildTargetMenu(*box, r, id);  // e.g. a target in a slot that changed type
+            else box->setSelectedId(id, juce::dontSendNotification);
+          }, nullptr);
       auto* att = row->aDst.get();
       box->onChange = [box, att] {
         if (box->getSelectedId() > 0) att->setValueAsCompleteGesture(float(box->getSelectedId() - 1));
@@ -704,6 +754,11 @@ void ModPanel::mouseDown(const juce::MouseEvent& e) {
 }
 
 void ModPanel::timerCallback() {
+  if (proc.typesVersion.load() != menuTypesVersion || proc.getOrder() != menuOrder) {
+    menuTypesVersion = proc.typesVersion.load();
+    menuOrder = proc.getOrder();
+    for (int r = 0; r < GrimoireProcessor::kRows; ++r) buildTargetMenu(rows[size_t(r)]->dst, r);
+  }
   for (int s = 0; s < GrimoireProcessor::kMods; ++s) {
     float v = proc.modulator(s).value();
     if (Modulator::bipolar(typeOf(proc, s))) v = 0.5f + 0.5f * v;

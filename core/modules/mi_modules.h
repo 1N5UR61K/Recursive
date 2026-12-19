@@ -62,7 +62,10 @@ class WarpsModule : public Module {
  private:
   std::unique_ptr<Impl> impl_;
   int latency_ = 0;
-  void renderSynth(const float* inL, const float* inR, float* outL, float* outR, int n, float root);
+  // midiGate: MIDI Pitch is on and a note is held (plays the voice with no audio in);
+  // midiOn: a note started this block (steps the note pattern).
+  void renderSynth(const float* inL, const float* inR, float* outL, float* outR, int n, float root,
+                   bool midiGate, bool midiOn);
 
   // Synth voice state.
   double sr_ = 48000.0;
@@ -126,6 +129,8 @@ class RingsModule : public Module {
   int latency_ = 0;
   ScaleWalker walker_;
   float heldNote_ = -1.0f;  // note chosen by the last audio hit (-1 = none yet)
+  double sr_ = 48000.0;
+  float inLevel_ = 0.0f;    // input level follower: MIDI strikes pluck by themselves when the input is quiet
   Smoother wR_, wB_;        // original engine / Modal Bank crossfade
   StereoDelay bankDelay_;   // keeps the bank aligned with the original engine's latency
   float lastRoot_ = -1.0f;

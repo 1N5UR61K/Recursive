@@ -253,6 +253,8 @@ inline const char* tooltip(const juce::String& id) {
     { "sed_bpm", "Tempo used when Tempo is Free, or when there's no DAW (standalone)." },
   };
   juce::String key = id;
+  // "s3_wrp_algo" -> "wrp_algo" (v1.1 slot copies share the plain id's help)
+  if (id.length() > 3 && id[0] == 's' && id[1] >= '1' && id[1] <= '5' && id[2] == '_') key = id.substring(3);
   // "mod3_rate" -> "mod_rate", "mm5_amt" -> "mm_amt"
   if ((id.startsWith("mod") || id.startsWith("mm")) && id.containsChar('_'))
     key = id.upToFirstOccurrenceOf("_", false, false).retainCharacters("mod") + "_" + id.fromFirstOccurrenceOf("_", false, false);
@@ -262,6 +264,25 @@ inline const char* tooltip(const juce::String& id) {
 
 // ---- Modulation --------------------------------------------------------------------
 // What the mod matrix can move. APPEND-ONLY: a matrix row stores the index (+1) in this list.
+// v1.1: any slot can hold any module type. Slot k's own type (k) keeps the plain ids
+// ("wrp_algo"); slot k holding another type uses "s<k+1>_" + the plain id ("s1_wrp_algo").
+// "sed_bpm" / "sed_sync" (one Free BPM and Tempo mode for the plugin) and the slot's "_on" / "_mix" are never copied.
+inline juce::String slotParamId(int slot, int type, const juce::String& base) {
+  if (slot == type || base == "sed_bpm" || base == "sed_sync") return base;
+  return "s" + juce::String(slot + 1) + "_" + base;
+}
+// The plain id of a (possibly copied) module parameter: "s3_wrp_algo" -> "wrp_algo".
+inline juce::String baseParamId(const juce::String& id) {
+  if (id.length() > 3 && id[0] == 's' && id[1] >= '1' && id[1] <= '5' && id[2] == '_') return id.substring(3);
+  return id;
+}
+// Module type of a plain module parameter id (by its prefix), or -1.
+inline int typeOfParam(const juce::String& base) {
+  static const char* p[] = { "drv_", "flt_", "wrp_", "rng_", "sed_" };
+  for (int t = 0; t < 5; ++t) if (base.startsWith(p[t])) return t;
+  return -1;
+}
+
 inline const std::vector<juce::String>& modDestinations() {
   static const std::vector<juce::String> d = [] {
     std::vector<juce::String> v = {
@@ -283,6 +304,16 @@ inline const std::vector<juce::String>& modDestinations() {
     for (int i = 5; i <= 8; ++i)  // v1.0.7: modulators 5-8
       for (const char* s : { "_rate", "_shape", "_phase", "_speed", "_slamt", "_macro" })
         v.push_back("mod" + juce::String(i) + s);
+    // v1.1: the copies of every module knob for slots holding another type (slot by slot).
+    std::vector<juce::String> home;
+    for (const auto& d : v)
+      if (typeOfParam(d) >= 0 && !d.endsWith("_mix")) home.push_back(d);
+    for (int sl = 0; sl < 5; ++sl)
+      for (int t = 0; t < 5; ++t) {
+        if (t == sl) continue;
+        for (const auto& d : home)
+          if (typeOfParam(d) == t) v.push_back(slotParamId(sl, t, d));
+      }
     return v;
   }();
   return d;

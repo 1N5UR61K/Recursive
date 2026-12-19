@@ -126,6 +126,11 @@ class ModPanel : public juce::Component, private juce::Timer {
  private:
   void timerCallback() override;
   juce::Rectangle<int> tabArea(int s) const;
+  // The target menus list the modules in the chain now (v1.1: any slot can be any module),
+  // by position: rebuilt when a slot changes type or the order changes.
+  void buildTargetMenu(juce::ComboBox& box, int row, int selectedId = -1);
+  int menuTypesVersion = -1;
+  std::array<int, 5> menuOrder {};
   GrimoireProcessor& proc;
   int current = 0;
   std::unique_ptr<ModSlotEditor> editor;

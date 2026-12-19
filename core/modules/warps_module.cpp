@@ -87,7 +87,8 @@ void WarpsModule::reset() {
 
 // The synth voice: an oscillator whose volume follows the input, and whose note
 // can step through a scale on every detected hit. Runs at the host rate.
-void WarpsModule::renderSynth(const float* inL, const float* inR, float* outL, float* outR, int n, float root) {
+void WarpsModule::renderSynth(const float* inL, const float* inR, float* outL, float* outR, int n, float root,
+                              bool midiGate, bool midiOn) {
   const float atk = float(1.0 - std::exp(-1.0 / (0.001 * std::max(0.5f, params.attackMs) * sr_)));
   const float rel = float(1.0 - std::exp(-1.0 / (0.001 * std::max(5.0f, params.releaseMs) * sr_)));
   const float fAtk = float(1.0 - std::exp(-1.0 / (0.001 * 1.0 * sr_)));
@@ -97,6 +98,8 @@ void WarpsModule::renderSynth(const float* inL, const float* inR, float* outL, f
   const int shape = params.carrier == CARRIER_SIDECHAIN ? CARRIER_SINE : params.carrier;
   const Wavetable* wt = wavetable.load();
   constexpr int kChunk = 32;
+  // A MIDI note also steps the note pattern (the hit detector still does too).
+  if (midiOn) heldNote_ = walker_.next(params.noteMode, params.scale, root, params.octaves, params.variation);
   for (int off = 0; off < n; off += kChunk) {
     const int len = std::min(kChunk, n - off);
     float vel = 0.0f;
@@ -109,7 +112,8 @@ void WarpsModule::renderSynth(const float* inL, const float* inR, float* outL, f
       const float x = std::max(std::fabs(inL[i]), std::fabs(inR[i]));
       level_ += (x > level_ ? fAtk : fRel) * (x - level_);
       const float db = 20.0f * std::log10(level_ + 1e-9f);
-      const float target = std::max(0.0f, std::min(1.0f, (db - thr) / 24.0f));
+      // A held MIDI note (MIDI Pitch on) opens the voice fully, with or without audio coming in.
+      const float target = midiGate ? 1.0f : std::max(0.0f, std::min(1.0f, (db - thr) / 24.0f));
       gain_ += (target > gain_ ? atk : rel) * (target - gain_);
 
       pw_.next(std::max(0.05f, std::min(0.95f, params.pulseWidth)));
@@ -139,7 +143,8 @@ void WarpsModule::process(float* l, float* r, int n, const ProcessContext& ctx) 
   const float root = note;
   float* sL = impl_->sL.data();
   float* sR = impl_->sR.data();
-  renderSynth(l, r, sL, sR, n, root);
+  const bool midi = params.followMidi && ctx.midiActive;
+  renderSynth(l, r, sL, sR, n, root, midi && (ctx.gate || ctx.noteOn), midi && ctx.noteOn);
   for (int i = 0; i < n; ++i) synthDelay_.process(sL[i], sR[i]);
   // In the synth modes the stepped scale note also tunes the cross-mod oscillator.
   if (params.mode != MODE_CROSSMOD && params.noteMode != ScaleWalker::FIXED && heldNote_ >= 0.0f)

@@ -25,10 +25,11 @@ class GrimoireLook : public juce::LookAndFeel_V4 {
                         juce::Slider::SliderStyle, juce::Slider&) override;
 };
 
-// One module in the chain strip: drag to reorder, click to edit.
-class SlotCard : public juce::Component, public juce::DragAndDropTarget {
+// One slot in the chain strip: drag to reorder, click to edit, click the name to change its module type.
+class SlotCard : public juce::Component, public juce::DragAndDropTarget, public juce::SettableTooltipClient {
  public:
-  SlotCard(GrimoireView& editor, GrimoireProcessor& proc, int moduleId);
+  SlotCard(GrimoireView& editor, GrimoireProcessor& proc, int slot);
+  void refreshType();  // colours follow the module type the slot holds
   void paint(juce::Graphics&) override;
   void resized() override;
   void mouseDown(const juce::MouseEvent&) override;
@@ -38,13 +39,17 @@ class SlotCard : public juce::Component, public juce::DragAndDropTarget {
   void itemDragExit(const SourceDetails&) override { hover = false; repaint(); }
   void itemDropped(const SourceDetails&) override;
 
-  int moduleId;
+  int moduleId;  // the slot (0..4); its module type is proc.slotType(moduleId)
   int position = 0;
   bool selected = false;
   float level = 0.0f;  // output meter, 0..1
 
  private:
   GrimoireView& editor;
+  GrimoireProcessor& proc;
+  int type() const;
+  juce::Rectangle<int> nameArea() const { return { 6, 26, getWidth() - 12, 26 }; }
+  void showTypeMenu();
   juce::ToggleButton power;
   ModSlider mix;
   juce::TextButton left { "<" }, right { ">" };
@@ -67,7 +72,7 @@ class SamplerCard : public juce::Button {
 // The controls of the selected module, built from params::pageItems().
 class ModulePage : public juce::Component, private juce::Timer {
  public:
-  ModulePage(GrimoireProcessor& proc, int moduleId);
+  ModulePage(GrimoireProcessor& proc, int slot);  // shows the module type the slot holds now
   void paint(juce::Graphics&) override;
   void resized() override;
 
@@ -75,7 +80,7 @@ class ModulePage : public juce::Component, private juce::Timer {
   void timerCallback() override;  // relabels filter modes, dims unused knobs
   struct Control {
     params::Ctl kind;
-    juce::String id;
+    juce::String id;  // the plain id ("wrp_algo"); the parameter itself is P(id)
     std::unique_ptr<juce::Label> label;
     std::unique_ptr<juce::Slider> slider;
     std::unique_ptr<juce::ComboBox> combo;
@@ -85,7 +90,11 @@ class ModulePage : public juce::Component, private juce::Timer {
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> aB;
   };
   GrimoireProcessor& proc;
-  int moduleId;
+  int slot;      // which of the 5 chain slots
+  int moduleId;  // the module type it holds (v1.1: any type in any slot)
+  // The parameter id of a knob of this page: "wrp_algo", or "s1_wrp_algo" for a copy in another slot.
+  juce::String P(const juce::String& base) const { return params::slotParamId(slot, moduleId, base); }
+  juce::String onId() const { return juce::String(params::slotPrefix(slot)) + "_on"; }
   std::vector<std::unique_ptr<Control>> controls;
   std::vector<std::unique_ptr<vis::Visual>> visuals;
   std::vector<float> visualWeights;  // relative widths
@@ -129,6 +138,7 @@ class GrimoireView : public juce::Component,
   void showModSlot(int s);  // (test app) pick a modulator tab
 
   void select(int moduleId);
+  void typesChanged();  // a slot changed its module type
   void moveModule(int moduleId, int newPosition);
   // Window size (Settings menu): called with a percentage (0 = Auto).
   std::function<void(int)> onSizeChoice;
@@ -202,6 +212,7 @@ class GrimoireView : public juce::Component,
   bool dropHover = false;
   std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> aIn, aOut;
   std::array<int, mmfx::Chain::kSlots> shownOrder {};
+  int shownTypesVersion = -1;
   juce::Rectangle<int> stripArea, pageArea, hintArea;  // hintArea = where tooltips appear (no pop-ups)
 
   JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(GrimoireView)

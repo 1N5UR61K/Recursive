@@ -20,12 +20,19 @@ struct RingsEngine : BlockEngine {
   bool midiNote = false;    // pitch comes from MIDI
   float midiPitch = 48.0f;
   int model = -1, poly = -1;
+  // MIDI strike with Exciter = Audio Input and no audio coming in: a short noise
+  // burst is added to the input so the note still rings (like a pluck).
+  float pluckGain = 0.0f, pluckEnv = 0.0f;
+  int pluckLeft = 0;
+  uint32_t noise = 22222u;
+  void pluck(float gain) { pluckGain = gain; pluckEnv = 1.0f; pluckLeft = int(0.006 * kRingsRate); }
 
   void init() {
     reverb.assign(65536, 0);
     part.Init(reverb.data());
     strummer.Init(0.01f, float(kRingsRate / kRingsBlock));
     model = poly = -1;
+    pluckLeft = 0;
   }
 
   void processBlock(float* l, float* r, int n) override {
@@ -66,6 +73,11 @@ struct RingsEngine : BlockEngine {
     float in[kRingsBlock], out[kRingsBlock], aux[kRingsBlock];
     const float g = dbToGain(-24.0f + 36.0f * p.inputGain);
     for (int i = 0; i < n; ++i) in[i] = 0.5f * (l[i] + r[i]) * g;
+    for (int i = 0; i < n && pluckLeft > 0; ++i, --pluckLeft) {
+      noise = noise * 1664525u + 1013904223u;
+      in[i] += pluckGain * pluckEnv * (float(int32_t(noise)) * (1.0f / 2147483648.0f));
+      pluckEnv *= 0.985f;  // ~1.4 ms decay at 48 kHz
+    }
     strummer.Process(ps.internal_exciter ? nullptr : in, size_t(n), &ps);
     part.Process(ps, patch, in, out, aux, size_t(n));
     for (int i = 0; i < n; ++i) { l[i] = out[i]; r[i] = aux[i]; }
@@ -83,6 +95,7 @@ RingsModule::RingsModule() : impl_(new Impl) {}
 RingsModule::~RingsModule() = default;
 
 void RingsModule::prepare(double sr, int maxBlock) {
+  sr_ = sr;
   impl_->eng.init();
   impl_->ad.prepare(sr, kRingsRate, kRingsBlock, maxBlock);
   latency_ = measureAdapterLatency(sr, kRingsRate, kRingsBlock);
@@ -103,7 +116,7 @@ void RingsModule::prepare(double sr, int maxBlock) {
 void RingsModule::reset() {
   impl_->eng.init(); impl_->ad.reset();
   bank.reset(); bankDelay_.reset();
-  detector.reset(); walker_.reset(); heldNote_ = -1.0f;
+  detector.reset(); walker_.reset(); heldNote_ = -1.0f; inLevel_ = 0.0f;
 }
 
 void RingsModule::process(float* l, float* r, int n, const ProcessContext& ctx) {
@@ -138,10 +151,22 @@ void RingsModule::process(float* l, float* r, int n, const ProcessContext& ctx) 
 
   const bool walking = params.noteMode != ScaleWalker::FIXED;
   // Every strike steps the note pattern: MIDI notes (from the played note) and audio hits.
+  // Input level (block peak, ~150 ms release): with Exciter = Audio Input, a MIDI note
+  // plucks the resonator by itself when the input is quiet, so notes ring with no audio in.
+  {
+    float pk = 0.0f;
+    for (int i = 0; i < n; ++i) pk = std::max(pk, std::max(std::fabs(l[i]), std::fabs(r[i])));
+    const float rel = std::exp(-float(n) / (0.15f * float(sr_)));
+    inLevel_ = pk > inLevel_ ? pk : inLevel_ * rel;
+  }
   if (params.followMidi && ctx.noteOn && midiStrikes) {
     E.pendingStrum = true;
     heldNote_ = walking ? walker_.next(params.noteMode, params.scale, root, params.octaves, params.variation) : -1.0f;
-    if (runB) bank.strike(walking ? heldNote_ : root, 0.8f, internal);
+    // Quiet below -50 dB (full pluck), none above -30 dB (your audio does the exciting).
+    const float db = 20.0f * std::log10(inLevel_ + 1e-9f);
+    const float quiet = internal ? 0.0f : std::max(0.0f, std::min(1.0f, (-30.0f - db) / 20.0f));
+    if (quiet > 0.0f) E.pluck(0.6f * quiet);
+    if (runB) bank.strike(walking ? heldNote_ : root, 0.8f, internal || quiet > 0.0f);
   }
   E.audioTriggered = audioStrikes;
 

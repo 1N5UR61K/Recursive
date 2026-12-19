@@ -191,6 +191,99 @@ static void checkMorphicWaves() {
   printf("morphic waves: %s\n", allOk ? "ok" : "FAILED");
 }
 
+// v1.1: any slot can hold any module type.
+static void checkSlotTypes() {
+  using mmfx::Chain;
+  auto pp = std::make_unique<GrimoireProcessor>();
+  auto& p = *pp;
+  p.setPlayConfigDetails(2, 2, 44100.0, 512);
+  p.prepareToPlay(44100.0, 512);
+  const int lat0 = p.getLatencySamples();
+  auto setP = [&p](const juce::String& id, float v) { auto* q = p.apvts.getParameter(id); q->setValueNotifyingHost(q->convertTo0to1(v)); };
+  juce::AudioBuffer<float> buf(2, 512);
+  long blk = 0;
+  // Runs n blocks of a 220 Hz sine; returns the largest sample-to-sample step, rms and a NaN flag.
+  auto run = [&](int n, double& rms, bool& nan) {
+    double step = 0, sum = 0; long cnt = 0; float prev = 0; nan = false;
+    for (int b = 0; b < n; ++b, ++blk) {
+      for (int i = 0; i < 512; ++i) {
+        const float v = 0.3f * std::sin(6.2831853f * 220.0f * float(blk * 512 + i) / 44100.0f);
+        buf.setSample(0, i, v); buf.setSample(1, i, v);
+      }
+      juce::MidiBuffer midi;
+      p.processBlock(buf, midi);
+      for (int i = 0; i < 512; ++i) {
+        const float v = buf.getSample(0, i);
+        if (!std::isfinite(v)) { nan = true; continue; }
+        step = std::max(step, double(std::fabs(v - prev))); prev = v; sum += v * v; ++cnt;
+      }
+    }
+    rms = std::sqrt(sum / std::max(1L, cnt));
+    return step;
+  };
+  double rms = 0; bool nan = false;
+  // Slot 0 on (Erosion), the others off; switch it to Magma while playing: no click.
+  for (int m = 0; m < 5; ++m) setP(juce::String(params::slotPrefix(m)) + "_on", m == 0 ? 1.0f : 0.0f);
+  run(40, rms, nan);
+  const double steady = run(40, rms, nan);
+  p.changeType(0, mmfx::MODULE_FILTER);
+  const double during = run(40, rms, nan);
+  const bool switched = p.getChain().type(0) == mmfx::MODULE_FILTER;
+  printf("slot type switch Erosion -> Magma: %s, max step %.4f steady, %.4f while switching, rms %.3f  %s\n",
+         switched ? "switched" : "NOT switched", steady, during, rms,
+         switched && !nan && during < steady * 2.0 + 0.02 && rms > 0.01 ? "ok" : "FAILED");
+  // Undo / redo of a type change.
+  p.undo();
+  const bool undone = p.slotType(0) == mmfx::MODULE_DRIVE;
+  p.redo();
+  printf("slot type undo/redo: %s  %s\n", undone && p.slotType(0) == mmfx::MODULE_FILTER ? "back and forth" : "wrong",
+         undone && p.slotType(0) == mmfx::MODULE_FILTER ? "ok" : "FAILED");
+  // Five Morphics in Synth mode (and every other type x5): sound, no NaN, same latency.
+  for (int t = 0; t < 5; ++t) {
+    p.setTypes({ t, t, t, t, t });
+    for (int sl = 0; sl < 5; ++sl) {
+      setP(juce::String(params::slotPrefix(sl)) + "_on", 1.0f);
+      if (t == mmfx::MODULE_WARPS) setP(p.slotParam(sl, "wrp_mode"), 1.0f);
+    }
+    run(60, rms, nan);
+    const bool ok = !nan && rms > 0.001 && rms < 2.0 && p.getLatencySamples() == lat0;
+    printf("5 x %-8s: rms %.3f, latency %d (expect %d)  %s\n", Chain::moduleName(t), rms, p.getLatencySamples(), lat0, ok ? "ok" : "FAILED");
+  }
+  // Mixed types survive save / reload.
+  const std::array<int, Chain::kSlots> mix { mmfx::MODULE_WARPS, mmfx::MODULE_WARPS, mmfx::MODULE_FILTER, mmfx::MODULE_FILTER, mmfx::MODULE_GLITCH };
+  p.setTypes(mix);
+  setP(p.slotParam(0, "wrp_timbre"), 0.83f);
+  juce::MemoryBlock st; p.getStateInformation(st);
+  auto qq = std::make_unique<GrimoireProcessor>();
+  qq->setStateInformation(st.getData(), int(st.getSize()));
+  const float tim = qq->apvts.getRawParameterValue(qq->slotParam(0, "wrp_timbre"))->load();
+  printf("slot types after save/reload: %d %d %d %d %d, slot 1 Morphic timbre %.2f  %s\n", qq->getTypes()[0], qq->getTypes()[1],
+         qq->getTypes()[2], qq->getTypes()[3], qq->getTypes()[4], tim, qq->getTypes() == mix && std::abs(tim - 0.83f) < 0.01f ? "ok" : "FAILED");
+  // A session without types loads with every slot holding its own module.
+  {
+    auto rr = std::make_unique<GrimoireProcessor>();
+    auto xml = juce::AudioProcessor::getXmlFromBinary(st.getData(), int(st.getSize()));
+    if (xml) xml->removeAttribute("types");
+    juce::MemoryBlock old; juce::AudioProcessor::copyXmlToBinary(*xml, old);
+    rr->setStateInformation(old.getData(), int(old.getSize()));
+    printf("old session (no types): %s\n", rr->getTypes() == Chain::defaultTypes() ? "default types  ok" : "FAILED");
+  }
+  // A mod row on a cloned knob (slot 1 as Magma: its cutoff) moves that slot's filter.
+  {
+    p.setTypes({ mmfx::MODULE_FILTER, 1, 2, 3, 4 });
+    for (int m = 0; m < 5; ++m) setP(juce::String(params::slotPrefix(m)) + "_on", m == 0 ? 1.0f : 0.0f);
+    const auto& dests = params::modDestinations();
+    const juce::String id = p.slotParam(0, "flt_cutoff");
+    const int idx = int(std::find(dests.begin(), dests.end(), id) - dests.begin());
+    setP("mod1_type", 1.0f); setP("mod1_sync", 0.0f); setP("mod1_rate", 4.0f);
+    setP("mm1_src", 1.0f); setP("mm1_dst", float(idx + 1)); setP("mm1_amt", 0.8f);
+    float lo = 1e9f, hi = -1e9f;
+    for (int k = 0; k < 40; ++k) { run(2, rms, nan); const float c = p.getChain().filterAt[0].params.cutoffHz; lo = std::min(lo, c); hi = std::max(hi, c); }
+    printf("mod row on %s (slot 1 as Magma): cutoff %.0f..%.0f Hz  %s\n", id.toRawUTF8(), lo, hi,
+           idx < int(dests.size()) && hi > lo * 1.5f ? "ok" : "FAILED");
+  }
+}
+
 // The matrix target menu must show and set the same target as the parameter (v1.0.1: the effect
 // edition hides the sampler targets, which used to shift every later choice by one or more).
 static void checkMatrixMenu(GrimoireProcessor& p, juce::Component& root) {
@@ -212,7 +305,7 @@ static void checkMatrixMenu(GrimoireProcessor& p, juce::Component& root) {
     ++tested;
     dstP->setValueNotifyingHost(dstP->convertTo0to1(float(i + 1)));      // parameter -> menu
     juce::MessageManager::getInstance()->runDispatchLoopUntil(2);
-    if (box->getText() == prm->getName(64)) ++shown;
+    if (box->getSelectedId() == int(i) + 2 && box->getText().isNotEmpty()) ++shown;
     box->setSelectedId(int(i) + 2, juce::sendNotificationSync);           // menu -> parameter
     box->setSelectedId(1, juce::sendNotificationSync);
     box->setSelectedId(int(i) + 2, juce::sendNotificationSync);
@@ -426,6 +519,7 @@ int main() {
   if (edition::kCore) return coreTest();
   checkMorphicWaves();
   checkModalBank();
+  checkSlotTypes();
   // On the heap, like a DAW does: two processors on main()'s stack overflowed it once there were 8 modulators.
   auto procOwner = std::make_unique<GrimoireProcessor>();
   auto& proc = *procOwner;
@@ -435,6 +529,12 @@ int main() {
   printf("latency %d samples\n", proc.getLatencySamples());
 
   for (int m = 0; m < 5; ++m) proc.apvts.getParameter(juce::String(params::slotPrefix(m)) + "_on")->setValueNotifyingHost(1.0f);
+  {  // default order: Erosion, Magma, Morphic, Plangent, Sediment
+    const auto d = proc.getOrder();
+    const bool ok = d == std::array<int, mmfx::Chain::kSlots> { mmfx::MODULE_DRIVE, mmfx::MODULE_FILTER, mmfx::MODULE_WARPS,
+                                                                mmfx::MODULE_RINGS, mmfx::MODULE_GLITCH };
+    printf("default order: %d %d %d %d %d (expect 0 1 2 3 4)  %s\n", d[0], d[1], d[2], d[3], d[4], ok ? "ok" : "FAILED");
+  }
   proc.setOrder({4, 3, 2, 1, 0});
 
   juce::AudioBuffer<float> buf(4, 512);
@@ -909,10 +1009,12 @@ int main() {
     }
     for (int s = 1; s < GrimoireProcessor::kMods; ++s) {
       if (s == 6) setP("mod7_type", 4.0f);  // AD, so a second-row tab shows a type in the screenshot
+      if (s == 1) { setP("mod2_type", 1.0f); setP("mod2_sync", 1.0f); }  // synced LFO: Rate knob steps through note values
       se->showModSlot(s);
       feed(40);
       snap("ui_mod_" + juce::String(s + 1) + ".png");
     }
+    setP("mod2_type", 0.0f); setP("mod2_sync", 0.0f);
     setP("mod7_type", 0.0f);
     // Morphic with the Square and Wavetable waves.
     se->select(2);
@@ -952,6 +1054,17 @@ int main() {
     setP("wrp_mode", 0.0f);
     setP("wrp_carrier", 0.0f);
     se->setModPanelOpen(false);
+    // v1.1: slot 1 holding a second Morphic (its own knobs), and the cards showing the types.
+    proc.changeType(0, mmfx::MODULE_WARPS);
+    se->typesChanged();
+    se->select(0);
+    setP(proc.slotParam(0, "wrp_mode"), 1.0f);
+    feed(40);
+    snap("ui_0_as_morphic.png");
+    se->select(0);
+    feed(10);
+    proc.undo();
+    se->typesChanged();
     printf("sidebar closed: window %d wide (expect %d)\n", ed->getWidth(), w0);
   }
   printf("snapshots written\n");

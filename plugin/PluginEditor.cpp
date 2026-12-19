@@ -233,15 +233,14 @@ void GrimoireLook::drawLinearSlider(juce::Graphics& g, int x, int y, int w, int 
 }
 // ---- Slot card -------------------------------------------------------------
 
-SlotCard::SlotCard(GrimoireView& e, GrimoireProcessor& p, int id) : moduleId(id), editor(e) {
+SlotCard::SlotCard(GrimoireView& e, GrimoireProcessor& p, int id) : moduleId(id), editor(e), proc(p) {
   juce::String pre = params::slotPrefix(id);
-  power.setColour(juce::ToggleButton::tickColourId, accent(id));
+  setTooltip("Click to edit. Click the name to change the module (any slot can be any module). Drag to reorder.");
   power.setTooltip("On / off");
   addAndMakeVisible(power);
   aPower = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(p.apvts, pre + "_on", power);
 
   mix.setSliderStyle(juce::Slider::LinearBar);
-  mix.setColour(juce::Slider::trackColourId, accent(id).withAlpha(0.55f));
   mix.setColour(juce::Slider::backgroundColourId, kPanel2);
   mix.setColour(juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
   mix.setTooltip("Dry / wet. (Right-click: modulate it.)");
@@ -259,11 +258,35 @@ SlotCard::SlotCard(GrimoireView& e, GrimoireProcessor& p, int id) : moduleId(id)
   right.setTooltip("Move later in the chain");
   left.onClick = [this] { editor.moveModule(moduleId, position - 1); };
   right.onClick = [this] { editor.moveModule(moduleId, position + 1); };
+  refreshType();
+}
+
+int SlotCard::type() const { return proc.slotType(moduleId); }
+
+void SlotCard::refreshType() {
+  power.setColour(juce::ToggleButton::tickColourId, accent(type()));
+  mix.setColour(juce::Slider::trackColourId, accent(type()).withAlpha(0.55f));
+  repaint();
+}
+
+// The module type menu (click on the name): any slot can hold any of the five modules.
+void SlotCard::showTypeMenu() {
+  juce::PopupMenu m;
+  m.addSectionHeader("Module in this slot");
+  for (int t = 0; t < mmfx::MODULE_COUNT; ++t) m.addItem(t + 1, Chain::moduleName(t), true, t == type());
+  juce::Component::SafePointer<SlotCard> safe(this);
+  m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(this).withTargetScreenArea(localAreaToGlobal(nameArea())),
+                  [safe](int r) {
+                    if (safe == nullptr || r <= 0) return;
+                    safe->proc.changeType(safe->moduleId, r - 1);
+                    safe->editor.typesChanged();
+                  });
 }
 
 void SlotCard::paint(juce::Graphics& g) {
   auto r = getLocalBounds().toFloat().reduced(1.0f);
-  auto col = accent(moduleId);
+  const int t = type();
+  auto col = accent(t);
   g.setColour((selected ? kPanel2 : kPanel).withAlpha(0.94f));
   g.fillRoundedRectangle(r, 6.0f);
   g.setColour(hover ? kText : (selected ? theme::brass : theme::brassDark.withAlpha(0.6f)));
@@ -275,11 +298,18 @@ void SlotCard::paint(juce::Graphics& g) {
   if (selected) theme::glowStroke(g, top, col, 1.6f);
   else { g.setColour(col.withAlpha(0.6f)); g.strokePath(top, juce::PathStrokeType(1.4f)); }
 
-  theme::moduleGlyph(g, moduleId, { 20.0f, 20.0f }, 8.0f, selected ? col : col.withAlpha(0.8f), 1.1f);
+  theme::moduleGlyph(g, t, { 20.0f, 20.0f }, 8.0f, selected ? col : col.withAlpha(0.8f), 1.1f);
   g.setColour(kText);
-  g.setFont(juce::FontOptions(19.0f, juce::Font::bold).withHorizontalScale(1.0f));
-  g.drawText(juce::String(Chain::moduleName(moduleId)).toUpperCase(), 10, 28, getWidth() - 20, 22,
-             juce::Justification::left);
+  const juce::FontOptions nameFont(19.0f, juce::Font::bold);
+  g.setFont(nameFont);
+  const juce::String name = juce::String(Chain::moduleName(t)).toUpperCase();
+  g.drawText(name, 10, 28, getWidth() - 20, 22, juce::Justification::left);
+  // A small arrow after the name: click the name to change the module type.
+  const float nx = 10.0f + std::min(float(getWidth() - 34), juce::GlyphArrangement::getStringWidth(juce::Font(nameFont), name)) + 7.0f;
+  juce::Path arrow;
+  arrow.addTriangle(nx, 36.0f, nx + 8.0f, 36.0f, nx + 4.0f, 41.0f);
+  g.setColour(hover || selected ? kText.withAlpha(0.8f) : kDim.withAlpha(0.7f));
+  g.fillPath(arrow);
 
   // Output level meter (a phosphor bar).
   auto meter = juce::Rectangle<float>(10.0f, 56.0f, float(getWidth()) - 20.0f, 3.0f);
@@ -298,7 +328,10 @@ void SlotCard::resized() {
   mix.setBounds(bottom.reduced(4, 0));
 }
 
-void SlotCard::mouseDown(const juce::MouseEvent&) { editor.select(moduleId); }
+void SlotCard::mouseDown(const juce::MouseEvent& e) {
+  editor.select(moduleId);
+  if (nameArea().contains(e.getPosition()) && e.mods.isLeftButtonDown()) showTypeMenu();
+}
 
 void SlotCard::mouseDrag(const juce::MouseEvent& e) {
   if (e.getDistanceFromDragStart() > 6)
@@ -358,7 +391,9 @@ void SamplerCard::paintButton(juce::Graphics& g, bool over, bool down) {
 
 // ---- Module page -----------------------------------------------------------
 
-ModulePage::ModulePage(GrimoireProcessor& p, int id) : proc(p), moduleId(id), blurb(::blurb(id)) {
+ModulePage::ModulePage(GrimoireProcessor& p, int slotIndex)
+    : proc(p), slot(slotIndex), moduleId(p.slotType(slotIndex)), blurb(::blurb(moduleId)) {
+  const int id = moduleId;  // the module type this slot holds
   auto col = accent(id);
   for (const auto& item : params::pageItems(id)) {
     auto c = std::make_unique<Control>();
@@ -374,10 +409,10 @@ ModulePage::ModulePage(GrimoireProcessor& p, int id) : proc(p), moduleId(id), bl
       c->slider->setTextBoxStyle(juce::Slider::TextBoxBelow, false, 80, 16);
       c->slider->setColour(juce::Slider::rotarySliderFillColourId, col);
       c->slider->setColour(juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
-      c->slider->setComponentID(item.id);  // lets the modulation ring find it
+      c->slider->setComponentID(P(item.id));  // lets the modulation ring (and right-click menu) find it
       addAndMakeVisible(*c->slider);
-      c->aS = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(p.apvts, item.id, *c->slider);
-      if (auto* prm = p.apvts.getParameter(item.id))
+      c->aS = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(p.apvts, P(item.id), *c->slider);
+      if (auto* prm = p.apvts.getParameter(P(item.id)))
         c->slider->setDoubleClickReturnValue(true, prm->convertFrom0to1(prm->getDefaultValue()));
     } else if (item.ctl == params::Ctl::Choice) {
       c->label = std::make_unique<juce::Label>("", item.label);
@@ -386,15 +421,16 @@ ModulePage::ModulePage(GrimoireProcessor& p, int id) : proc(p), moduleId(id), bl
       addAndMakeVisible(*c->label);
       c->id = item.id;
       c->combo = std::make_unique<juce::ComboBox>();
-      if (auto* prm = dynamic_cast<juce::AudioParameterChoice*>(p.apvts.getParameter(item.id)))
+      if (auto* prm = dynamic_cast<juce::AudioParameterChoice*>(p.apvts.getParameter(P(item.id))))
         c->combo->addItemList(prm->choices, 1);
       addAndMakeVisible(*c->combo);
-      c->aC = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment>(p.apvts, item.id, *c->combo);
+      c->aC = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment>(p.apvts, P(item.id), *c->combo);
     } else {
       c->toggle = std::make_unique<juce::ToggleButton>(item.label);
       c->toggle->setColour(juce::ToggleButton::tickColourId, col);
       addAndMakeVisible(*c->toggle);
-      c->aB = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(p.apvts, item.id, *c->toggle);
+      c->id = item.id;
+      c->aB = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(p.apvts, P(item.id), *c->toggle);
     }
     const juce::String tip = params::tooltip(item.id);
     if (c->slider) c->slider->setTooltip(tip);
@@ -412,72 +448,72 @@ ModulePage::ModulePage(GrimoireProcessor& p, int id) : proc(p), moduleId(id), bl
   };
   switch (id) {
     case mmfx::MODULE_DRIVE:
-      add(new vis::TransferView(chain.tapIn[id], col, [&apv](float x) {
-            int algo = juce::roundToInt(apv.getRawParameterValue("drv_algo")->load());
-            float k = apv.getRawParameterValue("drv_char")->load();
-            float gdb = apv.getRawParameterValue("drv_drive")->load();
+      add(new vis::TransferView(chain.tapIn[slot], col, [this, &apv](float x) {
+            int algo = juce::roundToInt(apv.getRawParameterValue(P("drv_algo"))->load());
+            float k = apv.getRawParameterValue(P("drv_char"))->load();
+            float gdb = apv.getRawParameterValue(P("drv_drive"))->load();
             float g = juce::Decibels::decibelsToGain(gdb);
             float y = mmfx::DriveModule::transfer(algo, x * g, k);
             float ref = std::fabs(mmfx::DriveModule::transfer(algo, g, k));
             if (algo >= 2) ref = 1.0f;  // digital types: show real clipping levels
             return y / std::max(ref, 0.2f);
           }), 1.0f);
-      add(new vis::ScopeView(chain.tapIn[id], chain.tapOut[id], col), 3.0f);
+      add(new vis::ScopeView(chain.tapIn[slot], chain.tapOut[slot], col), 3.0f);
       break;
     case mmfx::MODULE_FILTER: {
-      auto* s = new vis::SpectrumView(chain.tapOut[id], sr, col, "spectrum + filter response");
-      auto& flt = chain.filter;
+      auto* s = new vis::SpectrumView(chain.tapOut[slot], sr, col, "spectrum + filter response");
+      auto& flt = chain.filterAt[slot];
       s->marker = [&flt] { return flt.displayCutoff.load(); };
-      s->overlay = [&apv, &flt](float hz) {
+      s->overlay = [this, &apv, &flt](float hz) {
         return mmfx::FilterModule::responseDb(
-            juce::roundToInt(apv.getRawParameterValue("flt_model")->load()),
-            juce::roundToInt(apv.getRawParameterValue("flt_mode")->load()),
-            flt.displayCutoff.load(), apv.getRawParameterValue("flt_res")->load(), hz);
+            juce::roundToInt(apv.getRawParameterValue(P("flt_model"))->load()),
+            juce::roundToInt(apv.getRawParameterValue(P("flt_mode"))->load()),
+            flt.displayCutoff.load(), apv.getRawParameterValue(P("flt_res"))->load(), hz);
       };
       add(s, 1.0f);
       break;
     }
     case mmfx::MODULE_WARPS:
-      add(new vis::ScopeView(chain.tapIn[id], chain.tapOut[id], col), 1.0f);
+      add(new vis::ScopeView(chain.tapIn[slot], chain.tapOut[slot], col), 1.0f);
       {
-        auto* ov = new vis::OscView(chain.tapOut[id], sr, col);
-        auto& wm = chain.warps;
+        auto* ov = new vis::OscView(chain.tapOut[slot], sr, col);
+        auto& wm = chain.warpsAt[slot];
         // Live values (after modulation) while Morphic runs; the knobs while it is off.
-        auto live = [&apv, &wm](std::atomic<float>& v, const char* id) {
-          return [&apv, &v, id] { return apv.getRawParameterValue("wrp_on")->load() > 0.5f ? v.load() : apv.getRawParameterValue(id)->load(); };
+        auto live = [this, &apv, &wm](std::atomic<float>& v, const char* id) {
+          return [this, &apv, &v, id] { return apv.getRawParameterValue(onId())->load() > 0.5f ? v.load() : apv.getRawParameterValue(P(id))->load(); };
         };
-        ov->carrier = [&apv] { return juce::roundToInt(apv.getRawParameterValue("wrp_carrier")->load()); };
+        ov->carrier = [this, &apv] { return juce::roundToInt(apv.getRawParameterValue(P("wrp_carrier"))->load()); };
         ov->pw = live(wm.livePw, "wrp_pw");
         ov->wtPos = live(wm.liveWtPos, "wrp_wtpos");
         ov->shape = live(wm.liveShape, "wrp_shape");
-        ov->table = [&p] { return p.getWavetable(); };
-        ov->tableName = [&p] { return p.wavetableName(); };
+        ov->table = [this, &p] { return p.getWavetable(slot); };
+        ov->tableName = [this, &p] { return p.wavetableName(slot); };
         add(ov, 1.0f);
       }
       break;
     case mmfx::MODULE_RINGS:
       {
-        auto* mv = new vis::ModesView(chain.tapOut[id], sr, col, "spectrum  -  resonant partials");
-        auto& rm = chain.rings;
+        auto* mv = new vis::ModesView(chain.tapOut[slot], sr, col, "spectrum  -  resonant partials");
+        auto& rm = chain.ringsAt[slot];
         mv->active = [&rm] { return rm.bankShown.load(); };
         mv->modes = [&rm](float* hz, float* gain, int max) {
           const int n = std::min(max, rm.bank.shownCount.load());
           for (int k = 0; k < n; ++k) { hz[k] = rm.bank.shownHz[k].load(); gain[k] = rm.bank.shownGain[k].load(); }
           return n;
         };
-        mv->label = [&apv] {
-          const int a = juce::roundToInt(apv.getRawParameterValue("rng_mata")->load());
-          const int b = juce::roundToInt(apv.getRawParameterValue("rng_matb")->load());
-          const int m = juce::roundToInt(100.0f * apv.getRawParameterValue("rng_morph")->load());
+        mv->label = [this, &apv] {
+          const int a = juce::roundToInt(apv.getRawParameterValue(P("rng_mata"))->load());
+          const int b = juce::roundToInt(apv.getRawParameterValue(P("rng_matb"))->load());
+          const int m = juce::roundToInt(100.0f * apv.getRawParameterValue(P("rng_morph"))->load());
           return juce::String(mmfx::ModalBank::materialName(a)) + "  >  " + mmfx::ModalBank::materialName(b) + "   " + juce::String(m) + "%";
         };
         add(mv, 2.0f);
       }
-      add(new vis::ScopeView(chain.tapIn[id], chain.tapOut[id], col), 1.0f);
+      add(new vis::ScopeView(chain.tapIn[slot], chain.tapOut[slot], col), 1.0f);
       break;
     case mmfx::MODULE_GLITCH:
-      add(new vis::CutView(chain.glitch.display, col), 1.0f);
-      add(new vis::HistoryView(chain.tapOut[id], sr, col, nullptr), 2.0f);
+      add(new vis::CutView(chain.glitchAt[slot].display, col), 1.0f);
+      add(new vis::HistoryView(chain.tapOut[slot], sr, col, nullptr), 2.0f);
       break;
     default: break;
   }
@@ -495,7 +531,7 @@ ModulePage::ModulePage(GrimoireProcessor& p, int id) : proc(p), moduleId(id), bl
     wtNext.setTooltip("Next wavetable in the same folder.");
     auto step = [this](int dir) {
       juce::String err;
-      if (!proc.stepWavetable(dir, err)) wtName.setText(err, juce::dontSendNotification);
+      if (!proc.stepWavetable(dir, err, slot)) wtName.setText(err, juce::dontSendNotification);
     };
     wtPrev.onClick = [step] { step(-1); };
     wtNext.onClick = [step] { step(1); };
@@ -511,16 +547,16 @@ ModulePage::ModulePage(GrimoireProcessor& p, int id) : proc(p), moduleId(id), bl
                              const auto f = fc.getResult();
                              if (!f.existsAsFile()) return;
                              juce::String err;
-                             if (!proc.loadWavetable(f, err)) wtName.setText(err, juce::dontSendNotification);
+                             if (!proc.loadWavetable(f, err, slot)) wtName.setText(err, juce::dontSendNotification);
                            });
     };
     wtFromSample.onClick = [this] {
       juce::String err;
-      if (!proc.wavetableFromSample(err)) wtName.setText(err, juce::dontSendNotification);
+      if (!proc.wavetableFromSample(err, slot)) wtName.setText(err, juce::dontSendNotification);
     };
   }
-  if (id == mmfx::MODULE_RINGS) detector = &chain.rings.detector;
-  if (id == mmfx::MODULE_WARPS) detector = &chain.warps.detector;
+  if (id == mmfx::MODULE_RINGS) detector = &chain.ringsAt[slot].detector;
+  if (id == mmfx::MODULE_WARPS) detector = &chain.warpsAt[slot].detector;
   if (detector) lastHits = detector->hits.load();
 
   startTimerHz(20);
@@ -529,7 +565,7 @@ ModulePage::ModulePage(GrimoireProcessor& p, int id) : proc(p), moduleId(id), bl
 
 void ModulePage::timerCallback() {
   auto& apv = proc.apvts;
-  auto val = [&apv](const char* id) { return juce::roundToInt(apv.getRawParameterValue(id)->load()); };
+  auto val = [this, &apv](const char* id) { return juce::roundToInt(apv.getRawParameterValue(P(id))->load()); };
   auto dim = [this](std::function<bool(const juce::String&)> active) {
     for (auto& c : controls) {
       float a = active(c->id) ? 1.0f : 0.3f;
@@ -568,7 +604,7 @@ void ModulePage::timerCallback() {
       wtName.setVisible(wt);
     }
     if (carrier == 5) {
-      const auto n = proc.wavetableName();
+      const auto n = proc.wavetableName(slot);
       const auto t = n.isEmpty() ? juce::String("no wavetable yet (plays a sine)") : "wavetable: " + n;
       if (!wtName.getText().startsWith("wavetable") && !wtName.getText().startsWith("no wavetable") && wtName.getText().isNotEmpty()
           && n == lastWtName) {
@@ -586,7 +622,7 @@ void ModulePage::timerCallback() {
     repaint(hitLightArea());
   }
   if (moduleId == mmfx::MODULE_FILTER) {
-    int model = juce::roundToInt(apv.getRawParameterValue("flt_model")->load());
+    int model = juce::roundToInt(apv.getRawParameterValue(P("flt_model"))->load());
     if (model != shownModel) {
       shownModel = model;
       for (auto& c : controls)
@@ -602,8 +638,8 @@ void ModulePage::timerCallback() {
     }
   }
   if (moduleId == mmfx::MODULE_GLITCH) {
-    int style = juce::roundToInt(apv.getRawParameterValue("sed_style")->load());
-    const int mode = juce::roundToInt(apv.getRawParameterValue("sed_sync")->load());
+    int style = juce::roundToInt(apv.getRawParameterValue(P("sed_style"))->load());
+    const int mode = juce::roundToInt(apv.getRawParameterValue(P("sed_sync"))->load());
     const bool free = mode == 1, own = mode == 2;
     const bool host = proc.hostHasTempo.load();
     const bool usingFreeKnob = free || (!host && !own);
@@ -618,7 +654,7 @@ void ModulePage::timerCallback() {
     if (own) t = "Own: follows the sampler, " + juce::String(proc.activeBpm.load(), 1) + " BPM";
     else if (!free && host) t = "Synced to DAW: " + juce::String(proc.hostBpm.load(), 1) + " BPM";
     else if (free) t = "Free tempo: " + juce::String(proc.activeBpm.load(), 1) + " BPM";
-    else t = "No DAW tempo - using Free BPM: " + juce::String(apv.getRawParameterValue("sed_bpm")->load(), 1) + " BPM";
+    else t = "No DAW tempo - using Free BPM: " + juce::String(apv.getRawParameterValue(P("sed_bpm"))->load(), 1) + " BPM";
     tempoInfo.setText(t, juce::dontSendNotification);
   }
 }
@@ -1019,9 +1055,14 @@ bool GrimoireView::runCommand(const juce::String& id) {
     return false;
   };
   static const char* modules[] = { "erosion", "magma", "morphic", "plangent", "sediment" };
+  // v1.1: the first slot (in chain order) holding that module, else its own slot.
+  auto slotOf = [this](int type) {
+    for (int s : proc.getOrder()) if (proc.slotType(s) == type) return s;
+    return type;
+  };
   for (int m = 0; m < 5; ++m) {
-    if (id == juce::String("view.") + modules[m]) { select(m); return true; }
-    if (id == juce::String("module.") + modules[m] + ".power") return togglePower(m);
+    if (id == juce::String("view.") + modules[m]) { select(slotOf(m)); return true; }
+    if (id == juce::String("module.") + modules[m] + ".power") return togglePower(slotOf(m));
   }
 
   if (id == "edit.undo") { proc.undo(); afterUndo(); return true; }
@@ -1255,6 +1296,13 @@ void GrimoireView::layoutCards() {
   repaint();
 }
 
+// A slot changed its module type (menu, undo, a loaded project): cards and the open page follow.
+void GrimoireView::typesChanged() {
+  shownTypesVersion = proc.typesVersion.load();
+  for (auto& c : cards) c->refreshType();
+  if (selected != kSamplerPage) { page.reset(); select(selected); }
+}
+
 void GrimoireView::select(int moduleId) {
   if (edition::kCore && moduleId == kSamplerPage) moduleId = 4;
   if (moduleId == selected && page != nullptr) return;
@@ -1295,6 +1343,7 @@ void GrimoireView::timerCallback() {
     card->repaint();
   }
   if (proc.getOrder() != shownOrder) layoutCards();  // e.g. state restored by the host, or undo
+  if (proc.typesVersion.load() != shownTypesVersion) typesChanged();
   float ms = 1000.0f * float(proc.latencySamples.load()) / float(std::max(1.0, proc.getSampleRate()));
   info.setText("latency " + juce::String(ms, 1) + " ms", juce::dontSendNotification);
   if (proc.getSampleName() != shownSample) updateSampleButton();  // e.g. a project was loaded

@@ -33,6 +33,9 @@ class RetroRecorder {
     binsDone_.store(0);
   }
 
+  // Any thread: the audio thread forgets everything it holds at its next write (keeps recording).
+  void requestClear() { clearReq_.store(true); }
+
   void start() { if (cap_ > 0) { paused_.store(false); armed_.store(true); } }
   // Pause keeps the buffer and stops adding to it (the audio thread just skips).
   void setPaused(bool p) { paused_.store(p); }
@@ -54,6 +57,10 @@ class RetroRecorder {
   // Audio thread.
   void write(const float* L, const float* R, int n) {
     busy_.store(true);
+    if (clearReq_.exchange(false)) {
+      write_ = 0; filled_.store(0); binAcc_ = 0.0f; binCount_ = 0; binsDone_.store(0);
+      for (auto& p : peaks_) p.store(0.0f);
+    }
     if (armed_.load() && !paused_.load() && cap_ > 0) {
       for (int i = 0; i < n; ++i) {
         const float a = L[i], b = R ? R[i] : L[i];
@@ -103,7 +110,7 @@ class RetroRecorder {
   int cap_ = 0, write_ = 0, binFrames_ = 1, binCount_ = 0;
   float binAcc_ = 0.0f;
   std::atomic<int> filled_ { 0 }, binsDone_ { 0 };
-  std::atomic<bool> armed_ { false }, busy_ { false }, paused_ { false };
+  std::atomic<bool> clearReq_ { false }, armed_ { false }, busy_ { false }, paused_ { false };
   std::atomic<float> peaks_[kBins] {};
 };
 

@@ -1043,6 +1043,35 @@ void ModSlider::showMenu(GrimoireProcessor& p, int dest) {
           pp->setModRow(r, 0, 0, 0.5f, "Remove modulation");
     });
   }
+  if (used > 0) {
+    // Bypass: the row stays (and its amount) but is not heard. Tick = bypassed.
+    auto bypassed = [&](int r) { return apv.getRawParameterValue(params::rowId(r, "byp"))->load() > 0.5f; };
+    std::vector<int> rowsHere;
+    for (int r = 0; r < GrimoireProcessor::kRows; ++r)
+      if (raw(r, "dst") == dest + 1 && raw(r, "src") > 0) rowsHere.push_back(r);
+    bool allBypassed = !rowsHere.empty();
+    for (int r : rowsHere) allBypassed = allBypassed && bypassed(r);
+    auto setByp = [&apv](int r, bool on) {
+      if (auto* prm = apv.getParameter(params::rowId(r, "byp"))) {
+        prm->beginChangeGesture();
+        prm->setValueNotifyingHost(on ? 1.0f : 0.0f);
+        prm->endChangeGesture();
+      }
+    };
+    m.addSeparator();
+    if (rowsHere.size() > 1)
+      m.addItem("Bypass all modulation on this knob", true, allBypassed, [rowsHere, allBypassed, setByp] {
+        for (int r : rowsHere) setByp(r, !allBypassed);
+      });
+    for (int r : rowsHere) {
+      const int src = raw(r, "src");
+      const bool on = bypassed(r);
+      juce::PopupMenu::Item bi("Bypass Mod " + juce::String(src));
+      bi.setColour(ModPanel::slotColour(src - 1)).setTicked(on);
+      bi.setAction([r, on, setByp] { setByp(r, !on); });
+      m.addItem(bi);
+    }
+  }
   m.addSeparator();
   m.addItem("Right-click + drag up / down on the knob sets the amount", false, false, nullptr);
   m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(this));

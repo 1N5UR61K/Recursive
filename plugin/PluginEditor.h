@@ -187,6 +187,7 @@ class TempoBox : public juce::Label, private juce::Timer {
 // The whole interface, laid out at a fixed design size (kWidth x kHeight).
 class ModPanel;
 class KeyCommandsWindow;
+class ModAmountStrip;
 
 class GrimoireView : public juce::Component,
                    public juce::DragAndDropContainer,
@@ -237,6 +238,8 @@ class GrimoireView : public juce::Component,
   GrimoireProcessor& processor() { return proc; }
   // A message in the footer (instead of the hovered control's tip) for a moment.
   void showHint(const juce::String& text);
+  void forceAmountStripFor(juce::Component* knob) { forcedKnob = knob; updateAmountStrip(); }  // (tests)
+  int amountStripShowing() const;
   // Standalone: no system title bar; drag the window by the empty header.
   void mouseDown(const juce::MouseEvent&) override;
   void mouseDrag(const juce::MouseEvent&) override;
@@ -245,6 +248,9 @@ class GrimoireView : public juce::Component,
   void setupStandaloneWindow();
   void showSettingsMenu();
   void updateModRings();
+  void updateAmountStrip();  // v1.7: one small amount knob per source when a knob has 2+ sources
+  std::unique_ptr<ModAmountStrip> amountStrip;
+  juce::Component* forcedKnob = nullptr;
   bool standalone = false, windowDone = false;
   juce::TextButton settingsBtn { "Settings" }, winMinBtn { "-" }, winCloseBtn { juce::CharPointer_UTF8("\xc3\x97") };
   juce::TextButton modBtn { "Modulation" };

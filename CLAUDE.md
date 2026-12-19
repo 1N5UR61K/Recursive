@@ -16,7 +16,7 @@ IS_SYNTH, input bus optional; called "Recursive Sampler" up to v1.0.4; **no subt
 ("Sourcery Audio" was dropped: clashes with an existing audio brand; vendor shown in DAWs = "Recursive"; the hidden
 manufacturer code `Srcy` and bundle id stay so sessions still load). It will later become the FX
 section of **Sourcerer** (possible new name: "Sourceweaver"), the owner's 64×64 grid sample sequencer (a separate
-project). Version 1.6.0 (`project(MMFX VERSION ...)` in the top CMakeLists; if the exe still shows the old version,
+project). Version 1.7.0 (`project(MMFX VERSION ...)` in the top CMakeLists; if the exe still shows the old version,
 delete `build/plugin/Recursive_artefacts/JuceLibraryCode/Recursive_resources.rc` and rebuild). The plugin code `Grmr` and bundle id were kept, so old DAW sessions still find it.
 Internal C++ class names still say `Grimoire*` (not visible to users; fine to leave).
 
@@ -268,6 +268,20 @@ Based on the owner's mood board (dark concrete, brass, phosphor CRT, occult geom
   modulate, live rings) shown on hover. The old plain knobs stay hidden but built (layout unchanged). Not done: the Vital-style
   per-source amount knobs under every knob (shown by the owner as a possible general solution; he asked only for these two).
   Tests: `mmfx_render` "sediment pan" (a one-sided pan stays on its side), `ui_4_range(_hover).png`.
+
+- v1.7: **Wave editor**: plain drag before slicing = scrub the playhead (`SamplePlayer::requestSeek`, free clock only; Play starts from the last seek, `startPpq_`),
+  Ctrl + drag = selection box, double-click = jump the playhead. Sliced + plain drag still moves a slice. **Loop bar** snaps to the Grid
+  quantize (state property `loopSnap`, default on; Alt while dragging = free); right-click the bar: Snap to grid / **Crop to loop**
+  (`GrimoireProcessor::cropToLoop`, undoable `SampleAction`, WAV in Documents\Recursive\Crops, keeps its share of the beats). No separate
+  sample start/end markers (the loop already trims; asked the owner about phraseFlow-style ones). **Hitpoints**: Sensitivity is now a level
+  threshold relative to the loudest point (0 = within 6 dB, 1 = down to -54 dB) plus the tuned onset rise eased a little (`SamplePlayer::hitCuts`).
+  **Sediment Pan big dial** moved only Min: the pan Min param is 0..1 (not negative like pitch), fixed in `RangeCell::setBoth`.
+  **Resampler**: second button = **Clear** (`RetroRecorder::requestClear`, keeps running); highlight bug fixed (the whole capture was highlighted so a
+  plain drag started a drag-out); plain drag = pre-listen only while pressed (`GrimoireProcessor::startScrub/stopScrub`, reads `capture_`), leaving the
+  strip with it starts the drag-out; Ctrl + drag highlights; Ctrl + scroll zoom, Shift + scroll scrolls (`viewA/viewB`). `rs_src` = Output / Input(hidden,
+  = Output) / **Sampler only** (dry sampler before the mix) / **Wet** (chain output minus the dry input delayed by the chain latency); the menu shows
+  item ids 1..3 for values 0, 2, 3. **Modulation bypass**: new param `mm<r>_byp` per matrix row (right-click a knob > Bypass Mod N / all). **Several sources
+  on one knob**: hovering it shows `ModAmountStrip` (GrimoireView::updateAmountStrip): one small amount knob per source in the slot colours (bound to `mm<r>_amt`).
 
 ## Rules that must not be broken
 - **Never show Mutable Instruments product names** (Warps, Rings, Beads…) in the UI or parameter names. Keep the

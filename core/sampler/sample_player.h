@@ -157,6 +157,8 @@ class SamplePlayer {
   double activeBeats() const { return beats_; }
   // The sampler's clock at the start of the last process() call (audio thread).
   double clockPpq() const { return clockPpq_; }
+  // Move the playhead (0..1 of the whole sample). Free clock only; the next block applies it.
+  void requestSeek(float frac) { seekReq_.store(frac); }
   double clockNow() const { return freePpq_; }  // free clock: where the next block starts
   double clockBpm() const { return clockBpm_; }
   bool clockRunning() const { return wasPlaying_; }
@@ -191,6 +193,8 @@ class SamplePlayer {
   bool mapValid_ = false;
   double tempo_ = 120.0, beats_ = 4.0;
   double freePpq_ = 0.0;
+  double startPpq_ = 0.0;                 // where Play starts (set by a seek)
+  std::atomic<float> seekReq_ { -1.0f };
   double clockPpq_ = 0.0, clockBpm_ = 120.0;
   bool wasPlaying_ = false;
   long long lastPass_ = -(1LL << 62);

@@ -888,6 +888,31 @@ int main() {
       printf("slice quantize: 1/16 -> %d (2-beat loop: expect 8), 1/4 -> %d (expect 2), + hits in slot 0 -> %d, scatter 100%% -> %d slices, "
              "lengths %d..%d frames\n", n16, n4, nHit, nScat, minL, maxL);
       sp.sliceSample(false, {});
+      {  // v1.7: Slice at hits, Clear slices, Slice again: the same cuts every time (and a lower sensitivity = more cuts)
+        auto setSens = [&](float v) { auto* q = sp.apvts.getParameter("smp_slsens"); q->setValueNotifyingHost(v); };
+        setSens(0.5f);
+        sp.sliceSample(false, {});
+        const int first = sp.getSliceMap().count;
+        double rate = 0.0;
+        const auto* audio = sp.getSampleAudio(rate);
+        sp.editSlices("Clear slices", [audio](mmfx::SliceMap& m) {
+          const void* id = m.sampleId; m.initWhole(m.length); m.sampleId = id;
+          mmfx::SamplePlayer::computeNorm(audio->getReadPointer(0), audio->getReadPointer(audio->getNumChannels() > 1 ? 1 : 0), m);
+        });
+        const int cleared = sp.getSliceMap().count;
+        sp.sliceSample(false, {});
+        const int second = sp.getSliceMap().count;
+        sp.editSlices("Clear slices", [](mmfx::SliceMap& m) { const void* id = m.sampleId; m.initWhole(m.length); m.sampleId = id; });
+        sp.sliceSample(false, { 0 });  // with the (only) slice selected, as after a click
+        const int third = sp.getSliceMap().count;
+        setSens(0.9f);
+        sp.sliceSample(false, {});
+        const int more = sp.getSliceMap().count;
+        setSens(0.5f);
+        printf("slice at hits, clear, again: %d, cleared %d, again %d, again with the slice selected %d, 90%% sensitivity %d  %s\n", first,
+               cleared, second, third, more, (cleared == 1 && first == second && first == third && more >= first) ? "ok" : "FAILED");
+        sp.sliceSample(false, {});
+      }
       std::vector<int> all;
       for (int k = 0; k < sp.getSliceMap().count; ++k) all.push_back(k);
       const int silentN = sp.countSilent(all);
@@ -1121,6 +1146,39 @@ int main() {
       auto wf = proc.writeCapture(1000, 1000 + 44100);
       printf("resampler: wrote %s (%lld bytes)\n", wf.getFullPathName().toRawUTF8(), (long long)wf.getSize());
       wf.deleteFile();
+      // v1.7: Clear empties the rolling buffer while it keeps running; record modes; Wet with no modules is silent.
+      {
+        proc.setResampling(true);
+        feed(100);
+        const int had = proc.getRecorder().recorded();
+        proc.clearRolling();
+        feed(2);
+        const int after = proc.getRecorder().recorded();
+        printf("resampler clear: %d frames -> %d, still recording %s  %s\n", had, after, proc.isResampling() ? "yes" : "no",
+               (had > 10000 && after < had / 4 && proc.isResampling()) ? "ok" : "FAILED");
+        for (const char* on : { "drv_on", "flt_on", "wrp_on", "rng_on", "sed_on" })
+          if (auto* pp = proc.apvts.getParameter(on)) pp->setValueNotifyingHost(0.0f);
+        feed(20);
+        auto* srcP = proc.apvts.getParameter("rs_src");
+        srcP->setValueNotifyingHost(srcP->convertTo0to1(2.0f));  // sampler only
+        proc.clearRolling();
+        feed(40);
+        const int dry = proc.getRecorder().recorded();
+        srcP->setValueNotifyingHost(srcP->convertTo0to1(3.0f));  // wet
+        proc.clearRolling();
+        feed(40);
+        proc.setResampling(false);
+        int w2 = 0;
+        while (proc.isResampleStopping() && !proc.pollResampleStop() && w2 < 400) { feed(1); ++w2; }
+        double cr2 = 0;
+        auto* c2 = proc.getCapture(cr2);
+        float pk2 = 0;
+        for (int c = 0; c < 2 && c2; ++c)
+          for (int i = 0; i < c2->getNumSamples(); ++i) pk2 = std::max(pk2, std::abs(c2->getSample(c, i)));
+        printf("resampler modes: sampler-only recorded %d frames; wet with the modules off peaks at %.6f (expect ~0)  %s\n", dry, pk2,
+               (dry > 1000 && c2 && c2->getNumSamples() > 1000 && pk2 < 1e-4f) ? "ok" : "FAILED");
+        srcP->setValueNotifyingHost(0.0f);
+      }
     }
     feed(160);
     shot("ui_" + juce::String(m) + ".png");
@@ -1155,6 +1213,21 @@ int main() {
                std::abs(beats - 2.0) < 1e-6 && std::abs(proc.ownTempo() - 120.0) < 0.01 ? "ok" : "FAILED");
         proc.undo();
         proc.undo();
+      }
+      // v1.7: Crop to loop keeps only the loop part (undoable).
+      {
+        double rr = 0;
+        const int n0 = proc.getSampleAudio(rr)->getNumSamples();
+        proc.apvts.getParameter("smp_lstart")->setValueNotifyingHost(0.25f);
+        proc.apvts.getParameter("smp_lend")->setValueNotifyingHost(0.75f);
+        const bool did = proc.cropToLoop();
+        const int n1 = proc.getSampleAudio(rr)->getNumSamples();
+        proc.undo();
+        const int n2 = proc.getSampleAudio(rr)->getNumSamples();
+        printf("crop to loop: %d -> %d -> undo %d  %s\n", n0, n1, n2,
+               (did && std::abs(n1 - n0 / 2) <= 2 && n2 == n0) ? "ok" : "FAILED");
+        proc.apvts.getParameter("smp_lstart")->setValueNotifyingHost(0.0f);
+        proc.apvts.getParameter("smp_lend")->setValueNotifyingHost(1.0f);
       }
     }
   }
@@ -1213,6 +1286,36 @@ int main() {
              srcChoice ? srcChoice->choices.size() : 0, ok ? "ok" : "FAILED");
       setP("mm2_src", 0.0f);
       setP("mod7_type", 0.0f);
+    }
+    // v1.7: bypass a modulation row, and several sources on one knob show small amount knobs.
+    {
+      setP("mod1_type", 1.0f); setP("mod1_sync", 0.0f); setP("mod1_rate", 2.0f);
+      setP("mm1_src", 1.0f); setP("mm1_dst", float(cut + 1)); setP("mm1_amt", 0.6f); setP("mm1_byp", 0.0f);
+      setP("mm3_src", 2.0f); setP("mm3_dst", float(cut + 1)); setP("mm3_amt", -0.4f); setP("mm3_byp", 0.0f);
+      feed(20);
+      const bool before = proc.rowShown[0].load() >= 0.0f && proc.rowShown[2].load() >= 0.0f;
+      setP("mm1_byp", 1.0f);
+      feed(20);
+      const bool after = proc.rowShown[0].load() < 0.0f && proc.rowShown[2].load() >= 0.0f;
+      setP("mm1_byp", 0.0f);
+      feed(20);
+      bool strip = false;
+      std::function<void(juce::Component&)> findK = [&](juce::Component& c) {
+        if (strip) return;
+        if (auto* ms = dynamic_cast<ModSlider*>(&c); ms && ms->getComponentID() == "flt_cutoff" && ms->isVisible()) {
+          se->forceAmountStripFor(ms);
+          strip = se->amountStripShowing() == 2;
+          if (strip) snap("ui_mod_amounts.png");
+          se->forceAmountStripFor(nullptr);
+        }
+        for (auto* ch : c.getChildren()) findK(*ch);
+      };
+      se->select(1);
+      feed(10);
+      findK(*ed);
+      printf("modulation bypass: both heard %s, Mod 1 bypassed %s; small knobs for 2 sources on Cutoff %s  %s\n",
+             before ? "yes" : "no", after ? "yes" : "no", strip ? "shown" : "not shown", before && after && strip ? "ok" : "FAILED");
+      setP("mm3_src", 0.0f); setP("mm3_dst", 0.0f); setP("mm3_amt", 0.5f);
     }
     for (int s = 1; s < GrimoireProcessor::kMods; ++s) {
       if (s == 6) setP("mod7_type", 4.0f);  // AD, so a second-row tab shows a type in the screenshot

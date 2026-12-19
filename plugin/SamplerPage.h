@@ -16,6 +16,7 @@ class SliceView : public juce::Component, public juce::SettableTooltipClient, pr
   void mouseDown(const juce::MouseEvent&) override;
   void mouseDrag(const juce::MouseEvent&) override;
   void mouseUp(const juce::MouseEvent&) override;
+  void mouseDoubleClick(const juce::MouseEvent&) override;
   void mouseMove(const juce::MouseEvent&) override;
   void mouseExit(const juce::MouseEvent&) override { hoverSlot = -1; laneHover = -1; repaint(); }
   void mouseWheelMove(const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
@@ -43,6 +44,8 @@ class SliceView : public juce::Component, public juce::SettableTooltipClient, pr
   juce::Rectangle<float> loopBarArea() const;    // the loop bar above the waveform
   int loopHandleAt(juce::Point<float> p) const;  // 1 = start edge, 2 = end edge, 3 = the bar (move), 0 = none
   void setLoop(double s, double e);
+  bool loopSnapOn() const;
+  double snapFrac(double f, bool down = false) const;  // to the Grid quantize (when Snap is on)
   std::set<int>& sel();
   float xOfFrac(double f) const;
   double fracAtX(float x) const;
@@ -69,7 +72,7 @@ class SliceView : public juce::Component, public juce::SettableTooltipClient, pr
   int loopDrag = 0;
   double loopGrab = 0.0, loopS0 = 0.0, loopE0 = 1.0;
   // Box selection (Ctrl + drag, or a drag before anything is sliced).
-  bool boxing = false, ctrlDown = false;
+  bool boxing = false, ctrlDown = false, scrubbing = false;
   float boxX0 = 0.0f, boxX1 = 0.0f;
   std::set<int> boxBase;
   int anchorItem = -1;
@@ -136,6 +139,8 @@ class ResampleStrip : public juce::Component, public juce::SettableTooltipClient
   void mouseUp(const juce::MouseEvent&) override;
   void mouseDoubleClick(const juce::MouseEvent&) override;
   void mouseMove(const juce::MouseEvent&) override;
+  void mouseWheelMove(const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
+  void syncSourceBox();
 
  private:
   void timerCallback() override;
@@ -158,8 +163,10 @@ class ResampleStrip : public juce::Component, public juce::SettableTooltipClient
   int liveValid = 0;
   const void* capFor = nullptr;
   int capLen = -1;
+  double viewA = 0.0, viewB = 1.0;  // the part of the capture shown (fractions; zoom with Ctrl + scroll)
+  int lastScrubX = -100;
   int selA = 0, selB = 0;      // highlighted frames
-  int dragMode = 0;            // 0 none, 1 selecting, 2 moving the highlight out
+  int dragMode = 0;            // 0 none, 1 highlighting (Ctrl), 2 pre-listen from the highlight (can be dragged out), 3 pre-listen
   int anchor = 0;
   bool exported = false;
   juce::String status;
@@ -231,7 +238,7 @@ class SamplerPage : public juce::Component, private juce::Timer {
   // Playback & grid.
   PlayButton playBtn;
   juce::TextButton stopBtn { "Stop" };
-  juce::TextButton rsPauseBtn { "Pause" }, rsStopBtn { "Stop" };
+  juce::TextButton rsPauseBtn { "Pause" }, rsStopBtn { "Clear" };
   juce::Label lenLabel, loopLenLabel, bpmLabel;
   juce::Label tempoBox;  // the sample's own tempo (DAW / Own sync): double-click to type it
   // Tap tempo (v1.0.3, replaced x2 / /2): tap 4+ times with the loop; applied (one undo step)

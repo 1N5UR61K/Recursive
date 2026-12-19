@@ -239,15 +239,15 @@ inline const char* tooltip(const juce::String& id) {
     { "smp_algo", "How slices follow the tempo. Off = natural speed (slices are cut or leave gaps, REX-style). Tape = speed changes, so pitch follows the tempo. Granular = textured, grainy stretching. Elastic = clean stretching that keeps the pitch (WSOLA)." },
     { "smp_density", "How much of the loop plays. Lower it to make holes at random: a new pattern every pass, and the slice view shows which slices are out (darkened) right now." },
     { "smp_level", "Volume of the sample player." },
-    { "smp_slmode", "Hitpoints = cut where the hits are (Sensitivity sets how many). Quantize = cut into equal steps." },
-    { "smp_slsens", "Hitpoints: how small a hit still makes a cut (up = more slices). Also the threshold for Remove silences (up = more slices count as silent)." },
+    { "smp_slmode", "Hitpoints = cut where the hits are (Sensitivity = how quiet a hit may be). Quantize = cut into equal steps." },
+    { "smp_slsens", "Hitpoints: the quietest hit that still makes a cut, by volume (down = only hits near the loudest, up = quieter hits count too). Also the level for Remove silences." },
     { "smp_var", "Shuffle: how many slices move and how far they travel. Low = a few neighbours swap; high = everything gets scrambled." },
     { "smp_evolve", "Generative: every time a slice plays it may get a new pitch from the scale (Chance and Range below). Nothing is stored; the loop keeps evolving." },
     { "smp_genamt", "Chance that a slice is repitched (by Randomize pitch or Evolve)." },
     { "smp_genrng", "How far (in semitones, up or down) the generative pitches can go." },
     { "smp_scale", "Scale for the generative pitches (relative to the sample's own pitch)." },
     { "rs_len", "How much the resampler remembers: it always keeps the last 11 seconds .. 11 minutes. Changing it while recording starts a fresh recording." },
-    { "rs_src", "What the resampler records: Output = everything Recursive plays (all modules and the sampler), Input = what comes in, before any processing." },    // Sediment
+    { "rs_src", "What the resampler records: Output = everything Recursive plays, Sampler only = the sample playing dry (no live input, no modules), Wet = only what the modules add (the output minus the dry signal)." },    // Sediment
     { "sed_style", "Stutter = repeats and end-of-phrase bursts. Warp = rolls that speed up or slow down. Pusher = drum'n'bass style fills." },
     { "sed_subdiv", "Grid of the cuts: how many slices per bar (16 = 16th notes)." },
     { "sed_sync", "DAW = follow your project's tempo. Free = use the Free BPM knob. Own = follow the sampler's clock (its tempo and loop position), so the cuts land on the sample's beat." },

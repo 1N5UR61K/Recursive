@@ -173,6 +173,18 @@ int SliceView::loopHandleAt(juce::Point<float> p) const {
   return 0;
 }
 
+bool SliceView::loopSnapOn() const {
+  return bool(page.proc.apvts.state.getProperty("loopSnap", true));
+}
+
+double SliceView::snapFrac(double f, bool) const {
+  if (!loopSnapOn()) return f;
+  const double beats = page.proc.currentBeats();
+  const double step = mmfx::Quantize::beats(juce::roundToInt(page.proc.apvts.getRawParameterValue("smp_gridq")->load()));
+  if (beats <= 0.0 || step <= 0.0) return f;
+  return juce::jlimit(0.0, 1.0, std::round(f * beats / step) * step / beats);
+}
+
 void SliceView::setLoop(double s, double e) {
   auto& apv = page.proc.apvts;
   s = juce::jlimit(0.0, 1.0, s);
@@ -547,7 +559,7 @@ void SliceView::laneSet(float x0, float x1, float y) {
 }
 
 void SliceView::mouseDown(const juce::MouseEvent& e) {
-  dragging = false; exported = false; dropTarget = -1; laneDrawing = false; boxing = false; loopDrag = 0;
+  dragging = false; exported = false; dropTarget = -1; laneDrawing = false; boxing = false; scrubbing = false; loopDrag = 0;
   ctrlDown = e.mods.isCtrlDown() || e.mods.isCommandDown();
   const auto& map = page.proc.getSliceMap();
   // Loop bar / loop edges. Ctrl + click anywhere on the bar always moves the loop.
@@ -569,6 +581,25 @@ void SliceView::mouseDown(const juce::MouseEvent& e) {
     dragFrom = -3;
     repaint();
     return;
+  }
+  // Right-click on the loop bar: Snap on/off, Crop.
+  if (e.mods.isPopupMenu()) {
+    const auto bar = loopBarArea();
+    double rate = 0.0;
+    if (page.proc.getSampleAudio(rate) != nullptr && e.position.y >= bar.getY() - 3.0f && e.position.y <= bar.getBottom() + 3.0f) {
+      dragFrom = -1;
+      juce::PopupMenu menu;
+      menu.addItem(1, "Snap to grid", true, loopSnapOn());
+      menu.addItem(2, "Crop to loop (delete the rest)");
+      juce::Component::SafePointer<SliceView> self(this);
+      menu.showMenuAsync(juce::PopupMenu::Options(), [self](int r) {
+        if (self == nullptr) return;
+        if (r == 1) self->page.proc.apvts.state.setProperty("loopSnap", !self->loopSnapOn(), nullptr);
+        else if (r == 2) self->page.proc.cropToLoop();
+        self->repaint();
+      });
+      return;
+    }
   }
   // Right-click: delete the slice (its edge goes, the slice before grows over it).
   if (e.mods.isPopupMenu()) {
@@ -608,8 +639,8 @@ void SliceView::mouseDown(const juce::MouseEvent& e) {
   auto& s = sel();
   boxX0 = boxX1 = e.position.x;
   boxBase = ctrlDown ? s : std::set<int>();
-  // Before slicing there is nothing to move: a drag draws a selection box.
-  dragFrom = page.sliced() && !ctrlDown ? k : -4;
+  // Before slicing there is nothing to move: Ctrl + drag draws a selection box, a plain drag moves the playhead.
+  dragFrom = page.sliced() && !ctrlDown ? k : (ctrlDown ? -4 : -5);
   if (k < 0) { s.clear(); page.selectionChanged(); repaint(); return; }
   if (e.mods.isShiftDown() && anchorItem >= 0) {  // everything from the last click up to here
     if (!ctrlDown) s.clear();
@@ -642,13 +673,22 @@ void SliceView::mouseDrag(const juce::MouseEvent& e) {
   }
   if (dragFrom == -3) {  // the loop: edges or the whole bar (live, while it plays)
     const double f = juce::jlimit(0.0, 1.0, fracAtX(e.position.x));
-    if (loopDrag == 1) setLoop(std::min(f, loopE0 - 0.0005), loopE0);
-    else if (loopDrag == 2) setLoop(loopS0, std::max(f, loopS0 + 0.0005));
+    const bool snap = !e.mods.isAltDown();  // Alt = free for this drag
+    auto sn = [&](double v) { return snap ? snapFrac(v) : v; };
+    if (loopDrag == 1) setLoop(std::min(sn(f), loopE0 - 0.0005), loopE0);
+    else if (loopDrag == 2) setLoop(loopS0, std::max(sn(f), loopS0 + 0.0005));
     else {
       const double w = loopE0 - loopS0;
-      const double s = juce::jlimit(0.0, 1.0 - w, loopS0 + (f - loopGrab));
+      const double s = juce::jlimit(0.0, 1.0 - w, sn(loopS0 + (f - loopGrab)));
       setLoop(s, s + w);
     }
+    return;
+  }
+  if (dragFrom == -5) {  // plain drag before slicing: scrub the playhead
+    if (e.getDistanceFromDragStart() < 4 && !scrubbing) return;
+    scrubbing = true;
+    page.proc.seekPlayhead(float(juce::jlimit(0.0, 1.0, fracAtX(e.position.x))));
+    repaint();
     return;
   }
   if (dragFrom == -4) {  // selection box
@@ -707,6 +747,7 @@ void SliceView::mouseUp(const juce::MouseEvent&) {
     repaint();
     return;
   }
+  if (scrubbing) { scrubbing = false; dragFrom = -1; repaint(); return; }
   if (boxing) { boxing = false; dragFrom = -1; repaint(); return; }
   if (dragging && dropTarget >= 0 && dropTarget != dragFrom) {
     const int a = dragFrom, b = dropTarget;
@@ -717,6 +758,14 @@ void SliceView::mouseUp(const juce::MouseEvent&) {
     page.selectionChanged();
   }
   dragging = false; dropTarget = -1; dragFrom = -1;
+  repaint();
+}
+
+void SliceView::mouseDoubleClick(const juce::MouseEvent& e) {
+  double rate = 0.0;
+  if (e.mods.isPopupMenu() || page.proc.getSampleAudio(rate) == nullptr) return;
+  if (!waveArea().contains(e.position)) return;
+  page.proc.seekPlayhead(float(juce::jlimit(0.0, 1.0, fracAtX(e.position.x))));
   repaint();
 }
 
@@ -795,10 +844,23 @@ ResampleStrip::ResampleStrip(SamplerPage& p) : page(p) {
     b.setTooltip(params::tooltip(id));
   };
   fill(lenBox, "rs_len");
-  srcBox.addItemList({ "Records output", "Records input" }, 1);  // same order as the rs_src choices
+  // v1.7: Output / Sampler only / Wet (item ids 1, 2, 3 = rs_src values 0, 2, 3; "Input" was dropped).
+  srcBox.addItem("Records output", 1);
+  srcBox.addItem("Records sampler only", 2);
+  srcBox.addItem("Records wet (modules only)", 3);
   srcBox.setTooltip(params::tooltip("rs_src"));
+  srcBox.onChange = [this] {
+    static const int values[] = { 0, 0, 2, 3 };
+    const int id = srcBox.getSelectedId();
+    if (auto* prm = page.proc.apvts.getParameter("rs_src"))
+      if (id >= 1 && id <= 3) {
+        prm->beginChangeGesture();
+        prm->setValueNotifyingHost(prm->convertTo0to1(float(values[id])));
+        prm->endChangeGesture();
+      }
+  };
+  syncSourceBox();
   aLen = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment>(apv, "rs_len", lenBox);
-  aSrc = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment>(apv, "rs_src", srcBox);
   for (juce::Component* c : { (juce::Component*)&recBtn, (juce::Component*)&saveBtn, (juce::Component*)&loadBtn,
                               (juce::Component*)&lenBox, (juce::Component*)&srcBox })
     addAndMakeVisible(*c);
@@ -816,7 +878,13 @@ ResampleStrip::ResampleStrip(SamplerPage& p) : page(p) {
   timerCallback();
 }
 
-ResampleStrip::~ResampleStrip() = default;
+ResampleStrip::~ResampleStrip() { page.proc.stopScrub(); }
+
+void ResampleStrip::syncSourceBox() {
+  const int v = juce::roundToInt(page.proc.apvts.getRawParameterValue("rs_src")->load());
+  const int id = v == 2 ? 2 : v == 3 ? 3 : 1;
+  if (srcBox.getSelectedId() != id) srcBox.setSelectedId(id, juce::dontSendNotification);
+}
 
 void ResampleStrip::toggleRecord() {
   auto& proc = page.proc;
@@ -837,22 +905,26 @@ void ResampleStrip::buildCapturePeaks() {
   capLen = cap ? cap->getNumSamples() : 0;
   capPeaks.clear();
   if (!cap || capLen <= 0) return;
-  const int cols = 1200;
-  capPeaks.assign(cols, 0.0f);
+  const int cols = std::max(300, wave.getWidth());
+  capPeaks.assign(size_t(cols), 0.0f);
   const float* l = cap->getReadPointer(0);
-  const float* r = cap->getReadPointer(1);
+  const float* r = cap->getReadPointer(cap->getNumChannels() > 1 ? 1 : 0);
+  const double v0 = viewA * capLen, vl = (viewB - viewA) * capLen;
   for (int c = 0; c < cols; ++c) {
-    const int a = int(juce::int64(c) * capLen / cols), b = std::max(a + 1, int(juce::int64(c + 1) * capLen / cols));
+    const int a = int(v0 + vl * c / cols), b = std::max(a + 1, int(v0 + vl * (c + 1) / cols));
+    const int stride = std::max(1, (b - a) / 2000);  // very wide columns: look at a sample of them
     float m = 0;
-    for (int i = a; i < std::min(b, capLen); ++i) m = std::max(m, std::max(std::abs(l[i]), std::abs(r[i])));
+    for (int i = a; i < std::min(b, capLen); i += stride) m = std::max(m, std::max(std::abs(l[i]), std::abs(r[i])));
     capPeaks[size_t(c)] = m;
   }
 }
 
 void ResampleStrip::timerCallback() {
   auto& proc = page.proc;
+  syncSourceBox();
   if (proc.pollResampleStop()) {  // the take ended on a bar line: show all of it
     capFor = nullptr;
+    viewA = 0.0; viewB = 1.0;
     double r0 = 0;
     if (auto* c = proc.getCapture(r0)) { selA = 0; selB = c->getNumSamples(); }
   }
@@ -870,8 +942,10 @@ void ResampleStrip::timerCallback() {
   double rate = 0;
   auto* cap = proc.getCapture(rate);
   if (cap != capFor || (cap && cap->getNumSamples() != capLen)) {
+    if (cap != capFor) { viewA = 0.0; viewB = 1.0; }
     buildCapturePeaks();
     if (cap) { selA = juce::jlimit(0, capLen, selA); selB = juce::jlimit(selA, capLen, selB == 0 ? capLen : selB); }
+    else { selA = selB = 0; }
   }
   const bool haveCap = !rec && cap && cap->getNumSamples() > 0 && selB - selA > 16;
   saveBtn.setEnabled(haveCap);
@@ -885,24 +959,25 @@ void ResampleStrip::timerCallback() {
                    (r.isPaused() ? "   -  press Resume to keep recording, or Stop to keep it"
                                  : "   -  keeps rolling; press Stop + keep to grab it (it stops on the bar, in time)");
   } else if (cap && cap->getNumSamples() > 0) {
-    status = "captured " + mmss(cap->getNumSamples() / rate) + "   -  highlight " + mmss((selB - selA) / rate) +
-             "   -  drag the highlight out, onto the slices, or drag across to choose a part";
+    status = "captured " + mmss(cap->getNumSamples() / rate) + "  highlight " + mmss((selB - selA) / rate) +
+             "  -  drag = listen, Ctrl+drag = highlight, Ctrl+scroll = zoom";
   } else {
     status = "Resampler off. Press Resample: it keeps the last " + lenBox.getText() + " of " +
-             (srcBox.getSelectedItemIndex() == 1 ? "the input." : "what Recursive plays.");
+             (srcBox.getSelectedId() == 2 ? "the sampler alone." : srcBox.getSelectedId() == 3 ? "what the modules add (wet only)." : "what Recursive plays.");
   }
   repaint(wave.expanded(2));
 }
 
 int ResampleStrip::frameAt(float x) const {
   if (capLen <= 0 || wave.getWidth() <= 0) return 0;
-  const float f = juce::jlimit(0.0f, 1.0f, (x - float(wave.getX())) / float(wave.getWidth()));
-  return int(f * float(capLen));
+  const double f = juce::jlimit(0.0, 1.0, double(x - float(wave.getX())) / double(wave.getWidth()));
+  return juce::jlimit(0, capLen, int((viewA + f * (viewB - viewA)) * capLen));
 }
 
 float ResampleStrip::xOf(int frame) const {
   if (capLen <= 0) return float(wave.getX());
-  return float(wave.getX()) + float(wave.getWidth()) * float(frame) / float(capLen);
+  const double f = (double(frame) / capLen - viewA) / std::max(1e-9, viewB - viewA);
+  return float(wave.getX() + wave.getWidth() * f);
 }
 
 bool ResampleStrip::overHighlight(float x) const { return x >= xOf(selA) && x <= xOf(selB) && selB > selA; }
@@ -929,7 +1004,7 @@ void ResampleStrip::paint(juce::Graphics& g) {
     g.fillEllipse(w.getRight() - 16.0f, w.getY() + 5.0f, 9.0f, 9.0f);
   } else if (!capPeaks.empty()) {
     const auto acc = theme::accent(5);
-    const float hx0 = xOf(selA), hx1 = xOf(selB);
+    const float hx0 = juce::jlimit(w.getX(), w.getRight(), xOf(selA)), hx1 = juce::jlimit(w.getX(), w.getRight(), xOf(selB));
     g.setColour(theme::brass.withAlpha(0.16f));
     g.fillRect(juce::Rectangle<float>(hx0, w.getY() + 1.0f, std::max(1.0f, hx1 - hx0), w.getHeight() - 2.0f));
     const int n = int(capPeaks.size());
@@ -971,26 +1046,53 @@ void ResampleStrip::resized() {
 void ResampleStrip::mouseMove(const juce::MouseEvent& e) {
   const bool inWave = wave.contains(e.getPosition());
   const bool ready = !page.proc.isResampling() && capLen > 0;
-  setMouseCursor(inWave && ready ? (overHighlight(float(e.x)) ? juce::MouseCursor::DraggingHandCursor
-                                                               : juce::MouseCursor::IBeamCursor)
+  setMouseCursor(inWave && ready ? (e.mods.isCtrlDown() ? juce::MouseCursor::IBeamCursor : juce::MouseCursor::PointingHandCursor)
                                  : juce::MouseCursor::NormalCursor);
-  setTooltip(inWave && ready ? "Drag across to highlight a part. Drag the highlight out of the window into your DAW, "
-                               "or onto the slices above to load it into the sampler. Double-click = highlight everything."
+  setTooltip(inWave && ready ? "Press and drag to listen (it plays only while you hold). Ctrl + drag = highlight a part. "
+                               "Drag the highlight out of the window into your DAW, or onto the slices above to load it. "
+                               "Ctrl + scroll = zoom, Shift + scroll = move. Double-click = highlight everything."
                              : juce::String());
+}
+
+void ResampleStrip::mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetails& d) {
+  if (capLen <= 0 || page.proc.isResampling() || !wave.contains(e.getPosition())) {
+    juce::Component::mouseWheelMove(e, d);
+    return;
+  }
+  const bool ctrl = e.mods.isCtrlDown() || e.mods.isCommandDown();
+  if (!ctrl && !e.mods.isShiftDown()) { juce::Component::mouseWheelMove(e, d); return; }
+  const double span = viewB - viewA;
+  if (ctrl) {
+    const double at = viewA + span * juce::jlimit(0.0, 1.0, double(e.position.x - wave.getX()) / double(wave.getWidth()));
+    const double ns = juce::jlimit(std::min(1.0, 400.0 / capLen), 1.0, span * std::pow(0.7, double(d.deltaY) * 4.0));
+    const double rel = (at - viewA) / span;
+    viewA = juce::jlimit(0.0, 1.0 - ns, at - rel * ns);
+    viewB = viewA + ns;
+  } else {
+    const float amount = std::abs(d.deltaX) > std::abs(d.deltaY) ? d.deltaX : d.deltaY;
+    const double move = -double(amount) * span * 0.5;
+    viewA = juce::jlimit(0.0, 1.0 - span, viewA + move);
+    viewB = viewA + span;
+  }
+  buildCapturePeaks();
+  repaint();
 }
 
 void ResampleStrip::mouseDown(const juce::MouseEvent& e) {
   dragMode = 0;
   exported = false;
+  lastScrubX = -100;
   if (page.proc.isResampling() || capLen <= 0 || !wave.contains(e.getPosition())) return;
-  if (overHighlight(float(e.x))) {
-    dragMode = 2;
-  } else {
-    dragMode = 1;
+  if (e.mods.isCtrlDown() || e.mods.isCommandDown()) {
+    dragMode = 1;  // Ctrl + drag: highlight
     anchor = frameAt(float(e.x));
     selA = selB = anchor;
     repaint();
+    return;
   }
+  dragMode = (selB - selA > 16 && overHighlight(float(e.x))) ? 2 : 3;  // plain press: listen from here
+  page.proc.startScrub(frameAt(float(e.x)));
+  lastScrubX = e.x;
 }
 
 void ResampleStrip::mouseDrag(const juce::MouseEvent& e) {
@@ -999,7 +1101,19 @@ void ResampleStrip::mouseDrag(const juce::MouseEvent& e) {
     selA = std::min(anchor, f);
     selB = std::max(anchor, f);
     timerCallback();
-  } else if (dragMode == 2 && !exported && e.getDistanceFromDragStart() > 6) {
+    return;
+  }
+  if (dragMode != 2 && dragMode != 3) return;
+  const bool inside = getLocalBounds().expanded(0, 6).contains(e.getPosition());
+  if (inside) {
+    if (!exported && std::abs(e.x - lastScrubX) >= 3) {
+      page.proc.startScrub(frameAt(float(e.x)));  // scrub: listen from the new place
+      lastScrubX = e.x;
+    }
+    return;
+  }
+  page.proc.stopScrub();  // left the strip: no more listening
+  if (dragMode == 2 && !exported && e.getDistanceFromDragStart() > 6) {
     if (auto* top = getTopLevelComponent()) {
       const auto pt = e.getEventRelativeTo(top).getPosition();
       if (!top->getLocalBounds().contains(pt)) {
@@ -1013,8 +1127,9 @@ void ResampleStrip::mouseDrag(const juce::MouseEvent& e) {
 }
 
 void ResampleStrip::mouseUp(const juce::MouseEvent& e) {
-  if (dragMode == 1 && selB - selA < 64) { selA = 0; selB = capLen; }  // a click = everything
-  if (dragMode == 2 && !exported && e.getDistanceFromDragStart() > 6) {
+  page.proc.stopScrub();
+  if (dragMode == 1 && selB - selA < 64) { selA = 0; selB = capLen; }  // a Ctrl + click = everything
+  if (dragMode == 2 && !exported && !getLocalBounds().expanded(0, 6).contains(e.getPosition())) {
     auto& sv = page.sliceView();
     const auto pt = e.getEventRelativeTo(&sv).getPosition();
     if (sv.getLocalBounds().contains(pt)) loadIntoSampler();
@@ -1438,11 +1553,11 @@ SamplerPage::SamplerPage(GrimoireProcessor& p) : proc(p), view(*this) {
   playBtn.onClick = [this] { proc.setFreePlaying(true); timerCallback(); };
   stopBtn.onClick = [this] { proc.setFreePlaying(false); timerCallback(); };
   rsPauseBtn.onClick = [this] { proc.setResamplePaused(!proc.isResamplePaused()); timerCallback(); };
-  rsStopBtn.onClick = [this] { if (proc.isResampling()) resampler.toggleRecord(); timerCallback(); };
+  rsStopBtn.onClick = [this] { proc.clearRolling(); timerCallback(); };
 
   loadBtn.setTooltip("Browse for an audio file (WAV, AIFF, FLAC, OGG, MP3). Click a file to hear it before loading.");
   removeBtn.setTooltip("Unload the sample (Undo brings it back).");
-  sliceHitsBtn.setTooltip("Cut at the hits (Sensitivity sets how many). With slices selected, only those are cut further. Resets the slice edits.");
+  sliceHitsBtn.setTooltip("Cut at the hits (Sensitivity = how quiet a hit may be and still cut). With slices selected, only those are cut further. Resets the slice edits.");
   sliceQuantBtn.setTooltip("Cut into equal Quantize steps (Scatter makes the lengths random). With slices selected, only those are cut further. Resets the slice edits.");
   silenceBtn.setTooltip("Remove (silence) the slices that are quieter than the Sensitivity threshold, among the selected slices or all. Clear edits brings them back.");
   shuffleBtn.setTooltip("Rearrange the selected slices (or all). Variation sets how many slices move and how far.");
@@ -1458,7 +1573,7 @@ SamplerPage::SamplerPage(GrimoireProcessor& p) : proc(p), view(*this) {
   playBtn.setTooltip("Play the sample from the top. (Sync = DAW: your DAW's transport starts and stops it.)");
   stopBtn.setTooltip("Stop the sample.");
   rsPauseBtn.setTooltip("Pause / resume the rolling resampler without losing what it holds.");
-  rsStopBtn.setTooltip("Stop the resampler and keep its recording (same as Stop + keep).");
+  rsStopBtn.setTooltip("Empty the rolling resampler. It keeps running and starts filling again from now.");
   startTimerHz(10);
   timerCallback();
 }
@@ -1825,7 +1940,7 @@ void SamplerPage::timerCallback() {
   // Resampler transport.
   const bool rs = proc.isResampling();
   rsPauseBtn.setEnabled(rs);
-  rsStopBtn.setEnabled(rs);
+  rsStopBtn.setEnabled(rs && !proc.isResampleStopping());
   rsPauseBtn.setButtonText(rs && proc.isResamplePaused() ? "Resume" : "Pause");
   rsPauseBtn.setToggleState(rs && proc.isResamplePaused(), juce::dontSendNotification);
   if (!knobDragging) refreshEditKnobs();

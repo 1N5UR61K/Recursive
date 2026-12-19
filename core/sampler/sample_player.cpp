@@ -231,9 +231,20 @@ void SamplePlayer::sliceHitpoints(const float* l, const float* r, int length, do
   setCuts(m, length, hitCuts(l, r, length, rate, sensitivity));
 }
 
+// v1.7: Sensitivity is about LEVEL (the owner's request: "how small a hit still makes a cut" must mean volume):
+// 0 = only hits within 6 dB of the loudest point, 1 = hits down to -54 dB below it. What counts as a hit is the tuned
+// OnsetTrigger (a rise over the last 60 ms, see mmfx_render diag); the setting only eases that rise a little (9 dB down to 3 dB).
+// No state is kept between calls, so slicing again after Clear slices gives the same cuts.
 std::vector<int> SamplePlayer::hitCuts(const float* l, const float* r, int length, double rate, float sensitivity) {
   std::vector<int> pts;
   pts.push_back(0);
+  if (l == nullptr || length < 64) return pts;
+  if (r == nullptr) r = l;
+  float top = 0.0f;
+  for (int i = 0; i < length; ++i) top = std::max(top, std::max(std::fabs(l[i]), std::fabs(r[i])));
+  if (top < 1e-4f) return pts;
+  const float sens = std::max(0.0f, std::min(1.0f, sensitivity));
+  const float thrDb = 20.0f * std::log10(top) - 6.0f - 48.0f * sens;  // hits must reach this level (power dB = 20 log amplitude)
   OnsetTrigger det;
   det.prepare(rate);
   const int minGap = int(0.045 * rate);
@@ -241,7 +252,7 @@ std::vector<int> SamplePlayer::hitCuts(const float* l, const float* r, int lengt
   float vel = 0.0f;
   for (int off = 0; off < length; off += 64) {
     const int n = std::min(64, length - off);
-    const int hit = det.process(l + off, r + off, n, -48.0f, sensitivity, 50.0f, vel);
+    const int hit = det.process(l + off, r + off, n, thrDb, 0.33f + 0.67f * sens, 50.0f, vel);  // rise 9 dB .. 3 dB: only a small part of the setting
     if (hit < 0) continue;
     int p = std::max(0, off + hit - back);
     // Snap to the quietest sample in the 3 ms before, so the cut lands before the attack.
@@ -270,6 +281,7 @@ void SamplePlayer::reset() {
   lastKey_ = kNoKey;
   lastPass_ = -(1LL << 62);
   freePpq_ = 0.0;
+  startPpq_ = 0.0;
   wasPlaying_ = false;
   playingPosition.store(-1);
 }
@@ -419,9 +431,20 @@ void SamplePlayer::process(float* outL, float* outR, int n, const Transport& t, 
   const bool running = t.playing;
   if (running && !wasPlaying_) {
     lastKey_ = kNoKey;
-    if (!t.synced) freePpq_ = 0.0;  // Play restarts from the top
+    if (!t.synced) freePpq_ = startPpq_;  // Play restarts from the top (or the last seek)
   }
   wasPlaying_ = running;
+  {
+    const float sk = seekReq_.exchange(-1.0f);
+    if (sk >= 0.0f && !t.synced) {
+      const double lsk = std::max(0.0, std::min(1.0, double(params.loopStart)));
+      const double lek = std::max(lsk, std::min(1.0, double(params.loopEnd)));
+      const double target = std::max(lsk, std::min(lek, double(sk)));
+      startPpq_ = std::max(0.0, (target - lsk) * beats_);
+      if (running) { freePpq_ = startPpq_; lastKey_ = kNoKey; }
+      loopPhase.store(float(target));
+    }
+  }
   clockPpq_ = t.synced ? t.ppq : freePpq_;
   clockBpm_ = bpm;
   clockBpmUI.store(float(bpm));

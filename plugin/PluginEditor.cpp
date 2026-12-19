@@ -583,7 +583,7 @@ void RangeCell::setBoth(float v) {
   v = juce::jlimit(0.0f, 1.0f, v);
   auto* pm = proc.apvts.getParameter(minId);
   auto* px = proc.apvts.getParameter(maxId);
-  if (pm != nullptr) pm->setValueNotifyingHost(pm->convertTo0to1(-v * minRange));
+  if (pm != nullptr) pm->setValueNotifyingHost(pm->convertTo0to1((semis ? -1.0f : 1.0f) * v * minRange));
   if (px != nullptr) px->setValueNotifyingHost(px->convertTo0to1(v * maxRange));
 }
 
@@ -1321,7 +1321,99 @@ void GrimoireView::updateModRings() {
   walk(&outGain);
 }
 
+// ---- Several sources on one knob: a small amount knob for each (Vital style) --------------------
+class ModAmountStrip : public juce::Component {
+ public:
+  explicit ModAmountStrip(GrimoireProcessor& p) : proc(p) { setInterceptsMouseClicks(true, true); }
+  // Rebuilds for the rows (matrix rows) that target the knob.
+  void setRows(const std::vector<int>& r, const juce::String& targetName) {
+    if (r == rows && name == targetName) return;
+    rows = r; name = targetName;
+    knobs.clear(); atts.clear();
+    for (int row : rows) {
+      const int src = juce::roundToInt(proc.apvts.getRawParameterValue(params::rowId(row, "src"))->load()) - 1;
+      auto k = std::make_unique<juce::Slider>(juce::Slider::RotaryHorizontalVerticalDrag, juce::Slider::NoTextBox);
+      k->setColour(juce::Slider::rotarySliderFillColourId, ModPanel::slotColour(juce::jlimit(0, GrimoireProcessor::kMods - 1, src)));
+      k->setTooltip("Mod " + juce::String(src + 1) + " > " + name + ": how much (double-click = 50%). Right-click the big knob to remove or bypass it.");
+      k->setDoubleClickReturnValue(true, 0.5);
+      atts.push_back(std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(proc.apvts, params::rowId(row, "amt"), *k));
+      addAndMakeVisible(*k);
+      knobs.push_back(std::move(k));
+    }
+    setSize(kCell * int(rows.size()) + 8, kCell + 8);
+    resized();
+  }
+  int count() const { return int(rows.size()); }
+  void paint(juce::Graphics& g) override {
+    auto r = getLocalBounds().toFloat().reduced(1.0f);
+    g.setColour(theme::screen.withAlpha(0.96f));
+    g.fillRoundedRectangle(r, 5.0f);
+    g.setColour(theme::brass.withAlpha(0.6f));
+    g.drawRoundedRectangle(r, 5.0f, 1.0f);
+    for (size_t i = 0; i < rows.size(); ++i) {
+      const bool byp = proc.apvts.getRawParameterValue(params::rowId(rows[i], "byp"))->load() > 0.5f;
+      if (!byp) continue;
+      g.setColour(theme::bg.withAlpha(0.55f));  // a bypassed source is dimmed
+      g.fillRect(knobs[i]->getBounds());
+    }
+  }
+  void resized() override {
+    for (size_t i = 0; i < knobs.size(); ++i) knobs[i]->setBounds(4 + int(i) * kCell, 4, kCell, kCell);
+  }
+  static constexpr int kCell = 28;
+
+ private:
+  GrimoireProcessor& proc;
+  std::vector<int> rows;
+  juce::String name;
+  std::vector<std::unique_ptr<juce::Slider>> knobs;
+  std::vector<std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment>> atts;
+};
+
+int GrimoireView::amountStripShowing() const { return amountStrip && amountStrip->isVisible() ? amountStrip->count() : 0; }
+
+void GrimoireView::updateAmountStrip() {
+  if (!amountStrip) {
+    amountStrip = std::make_unique<ModAmountStrip>(proc);
+    addChildComponent(*amountStrip);
+  }
+  auto* under = forcedKnob != nullptr ? forcedKnob : juce::Desktop::getInstance().getMainMouseSource().getComponentUnderMouse();
+  ModSlider* knob = nullptr;
+  bool onStrip = false;
+  for (auto* c = under; c != nullptr; c = c->getParentComponent()) {
+    if (c == amountStrip.get()) { onStrip = true; break; }
+    if (auto* ms = dynamic_cast<ModSlider*>(c)) { knob = ms; break; }
+  }
+  if (onStrip) return;  // keep it while the pointer is on it
+  if (knob != nullptr && knob->isVisible() && knob->getComponentID().isNotEmpty()) {
+    const auto& dests = params::modDestinations();
+    int dest = -1;
+    for (size_t i = 0; i < dests.size(); ++i) if (dests[i] == knob->getComponentID()) { dest = int(i); break; }
+    std::vector<int> rows;
+    if (dest >= 0)
+      for (int r = 0; r < GrimoireProcessor::kRows; ++r)
+        if (juce::roundToInt(proc.apvts.getRawParameterValue(params::rowId(r, "dst"))->load()) == dest + 1 &&
+            juce::roundToInt(proc.apvts.getRawParameterValue(params::rowId(r, "src"))->load()) > 0)
+          rows.push_back(r);
+    if (rows.size() >= 2) {
+      amountStrip->setRows(rows, proc.apvts.getParameter(knob->getComponentID())->getName(64));
+      auto kb = getLocalArea(knob->getParentComponent(), knob->getBounds());
+      int x = kb.getCentreX() - amountStrip->getWidth() / 2;
+      int y = kb.getBottom() + 14;  // below the value read-out
+      x = juce::jlimit(0, std::max(0, getWidth() - amountStrip->getWidth()), x);
+      if (y + amountStrip->getHeight() > getHeight()) y = kb.getY() - amountStrip->getHeight() + 4;
+      amountStrip->setTopLeftPosition(x, y);
+      amountStrip->toFront(false);
+      amountStrip->setVisible(true);
+      amountStrip->repaint();
+      return;
+    }
+  }
+  if (amountStrip->isVisible()) amountStrip->setVisible(false);
+}
+
 GrimoireView::~GrimoireView() {
+  amountStrip.reset();
   keyWindow.reset();
   setLookAndFeel(nullptr);
 }
@@ -1707,6 +1799,7 @@ void GrimoireView::timerCallback() {
   updateUndoButtons();
   updateTip();
   updateModRings();
+  updateAmountStrip();
   setupStandaloneWindow();
 }
 // ---- Resizable window ------------------------------------------------------

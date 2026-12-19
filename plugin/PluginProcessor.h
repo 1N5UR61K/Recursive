@@ -52,6 +52,8 @@ class GrimoireProcessor : public juce::AudioProcessor, private juce::AudioProces
   void changeType(int slot, int type);  // from the UI: undoable
   // The parameter id of a module knob in a slot: plain id for the slot's own type, else "s<k>_" + id.
   juce::String slotParam(int slot, const juce::String& base) const { return params::slotParamId(slot, slotType(slot), base); }
+  // v1.2: a Scale menu index -> the scale id the engines use (User 1/2 become their note masks).
+  int resolveScale(int listIndex) const;
   // Bumped on every type change (the UI rebuilds what depends on it).
   std::atomic<int> typesVersion { 0 };
 

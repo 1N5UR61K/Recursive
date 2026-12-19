@@ -245,6 +245,12 @@ juce::AudioProcessorValueTreeState::ParameterLayout params::createLayout() {
   // Rolling resampler (keeps the last N seconds).
   choice("rs_len", "Resample Length", { "11 s", "30 s", "1 min", "2 min", "5 min", "11 min" }, 2);
   choice("rs_src", "Resample Source", { "Output", "Input" }, 0);
+  // v1.2: the notes of the two user scales (bit k = k semitones above the root), shared by Morphic, Plangent and
+  // the sampler. Edited with the keyboard next to the Scale menu.
+  p.push_back(std::make_unique<juce::AudioParameterInt>(juce::ParameterID { "usr1_notes", 1 }, "User Scale 1 Notes", 0, 4095,
+                                                        mmfx::Scales::kUser1Default));
+  p.push_back(std::make_unique<juce::AudioParameterInt>(juce::ParameterID { "usr2_notes", 1 }, "User Scale 2 Notes", 0, 4095,
+                                                        mmfx::Scales::kUser2Default));
 
   // Modulators (8 slots; v1.0.7 added mod5..mod8, older sessions load them as Off).
   {
@@ -494,7 +500,7 @@ void GrimoireProcessor::pullParameters() {
         w.attackMs = F("wrp_atk");
         w.releaseMs = F("wrp_rel");
         w.noteMode = I("wrp_notes");
-        w.scale = I("wrp_scale");
+        w.scale = resolveScale(I("wrp_scale"));
         w.octaves = I("wrp_range");
         w.variation = F("wrp_nvar");
         w.trigThresholdDb = F("wrp_tthr");
@@ -520,7 +526,7 @@ void GrimoireProcessor::pullParameters() {
         r.followMidi = B("rng_midi");
         r.trigger = I("rng_trig");
         r.noteMode = I("rng_notes");
-        r.scale = I("rng_scale");
+        r.scale = resolveScale(I("rng_scale"));
         r.octaves = I("rng_range");
         r.variation = F("rng_nvar");
         r.trigThresholdDb = F("rng_tthr");
@@ -580,7 +586,7 @@ void GrimoireProcessor::pullParameters() {
   sp.evolve = getB(s, "smp_evolve");
   sp.evolveChance = getF(s, "smp_genamt");
   sp.evolveRange = getI(s, "smp_genrng");
-  sp.scale = getI(s, "smp_scale");
+  sp.scale = resolveScale(getI(s, "smp_scale"));
   sp.normalize = getB(s, "smp_norm");
   smpSync_ = smpMode_ == 0;
   rsSrc_ = getI(s, "rs_src");
@@ -1925,3 +1931,10 @@ bool GrimoireProcessor::pollSamplerRecord() {
 juce::AudioProcessorEditor* GrimoireProcessor::createEditor() { return new GrimoireEditor(*this); }
 
 juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter() { return new GrimoireProcessor(); }
+
+int GrimoireProcessor::resolveScale(int listIndex) const {
+  using mmfx::Scales;
+  if (listIndex != Scales::kUser1 && listIndex != Scales::kUser2) return listIndex;
+  const auto* v = apvts.getRawParameterValue(listIndex == Scales::kUser1 ? "usr1_notes" : "usr2_notes");
+  return Scales::fromMask(juce::roundToInt(v->load()));
+}

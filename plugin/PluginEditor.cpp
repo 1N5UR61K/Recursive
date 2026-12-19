@@ -31,6 +31,104 @@ const char* blurb(int moduleId) {
     default: return "";
   }
 }
+
+// v1.2: the notes of a user scale as a one-octave keyboard (C = the Root note). Click a key to add or remove it.
+// Each click is one undo step (a parameter gesture on usr1_notes / usr2_notes).
+class ScaleKeys : public juce::Component, private juce::Timer {
+ public:
+  ScaleKeys(GrimoireProcessor& p, int user, juce::Colour acc) : proc(p), which(user), accentCol(acc) {
+    param = dynamic_cast<juce::RangedAudioParameter*>(proc.apvts.getParameter(user == 1 ? "usr1_notes" : "usr2_notes"));
+    from.setTextWhenNothingSelected("Copy a scale...");
+    for (int i = 0; i < mmfx::Scales::kTable; ++i) from.addItem(mmfx::Scales::name(i), i + 1);
+    from.onChange = [this] {
+      const int i = from.getSelectedId() - 1;
+      if (i < 0) return;
+      const auto d = mmfx::Scales::get(i);
+      int m = 0;
+      for (int k = 0; k < d.len; ++k) m |= 1 << d.deg[k];
+      setMask(m);
+      from.setSelectedId(0, juce::dontSendNotification);
+    };
+    from.setTooltip("Start from one of the built-in scales, then change single notes.");
+    addAndMakeVisible(from);
+    clear.onClick = [this] { setMask(1); };
+    clear.setTooltip("Keep only the root note.");
+    addAndMakeVisible(clear);
+    setSize(372, 196);
+    startTimerHz(15);  // follows undo / redo and the other page
+  }
+  int mask() const { return param ? juce::roundToInt(param->convertFrom0to1(param->getValue())) : 0; }
+  void setMask(int m) {
+    if (param == nullptr) return;
+    param->beginChangeGesture();
+    param->setValueNotifyingHost(param->convertTo0to1(float(m & 0xFFF)));
+    param->endChangeGesture();
+    repaint();
+  }
+  void resized() override {
+    auto r = getLocalBounds().reduced(12);
+    auto bottom = r.removeFromBottom(26);
+    clear.setBounds(bottom.removeFromRight(70));
+    bottom.removeFromRight(8);
+    from.setBounds(bottom);
+  }
+  // Key k (0..11) and its rectangle on a 7-white-key keyboard.
+  juce::Rectangle<float> keyRect(int k) const {
+    auto area = keyArea();
+    const float ww = area.getWidth() / 7.0f;
+    static const int white[] = { 0, -1, 1, -1, 2, 3, -1, 4, -1, 5, -1, 6 };  // white index of each semitone
+    static const float black[] = { 0, 0.68f, 0, 1.72f, 0, 0, 3.66f, 0, 4.7f, 0, 5.74f, 0 };
+    if (white[k] >= 0) return { area.getX() + ww * float(white[k]), area.getY(), ww, area.getHeight() };
+    return { area.getX() + ww * black[k], area.getY(), ww * 0.6f, area.getHeight() * 0.6f };
+  }
+  juce::Rectangle<float> keyArea() const { return getLocalBounds().reduced(12).withTrimmedTop(40).withTrimmedBottom(36).toFloat(); }
+  int keyAt(juce::Point<float> pt) const {
+    for (int k : { 1, 3, 6, 8, 10 }) if (keyRect(k).contains(pt)) return k;  // black keys sit on top
+    for (int k : { 0, 2, 4, 5, 7, 9, 11 }) if (keyRect(k).contains(pt)) return k;
+    return -1;
+  }
+  void mouseDown(const juce::MouseEvent& e) override {
+    const int k = keyAt(e.position);
+    if (k >= 0) setMask(mask() ^ (1 << k));
+  }
+  void paint(juce::Graphics& g) override {
+    g.fillAll(kPanel);
+    g.setColour(kText);
+    g.setFont(juce::FontOptions(15.0f, juce::Font::bold));
+    g.drawText("USER " + juce::String(which) + "  NOTES", 12, 8, getWidth() - 24, 18, juce::Justification::left);
+    g.setColour(kDim);
+    g.setFont(juce::FontOptions(11.5f));
+    g.drawText("C = the Pitch / Root note. Lit keys are in the scale; click to change.", 12, 24, getWidth() - 24, 14,
+               juce::Justification::left);
+    const int m = mask();
+    static const char* names[] = { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
+    auto drawKey = [&](int k, bool isBlack) {
+      auto r = keyRect(k).reduced(1.0f);
+      const bool on = (m >> k) & 1;
+      g.setColour(on ? accentCol : (isBlack ? kBg : kPanel2.brighter(0.25f)));
+      g.fillRoundedRectangle(r, 3.0f);
+      g.setColour(on ? accentCol.brighter(0.5f) : theme::line);
+      g.drawRoundedRectangle(r, 3.0f, 1.0f);
+      g.setColour(on ? kBg : kDim);
+      g.setFont(juce::FontOptions(11.0f, juce::Font::bold));
+      g.drawText(names[k], r.removeFromBottom(18.0f), juce::Justification::centred);
+    };
+    for (int k : { 0, 2, 4, 5, 7, 9, 11 }) drawKey(k, false);
+    for (int k : { 1, 3, 6, 8, 10 }) drawKey(k, true);
+  }
+
+ private:
+  void timerCallback() override {
+    if (mask() != shown) { shown = mask(); repaint(); }
+  }
+  GrimoireProcessor& proc;
+  int which;
+  juce::Colour accentCol;
+  juce::RangedAudioParameter* param = nullptr;
+  juce::ComboBox from;
+  juce::TextButton clear { "Root only" };
+  int shown = -1;
+};
 }  // namespace
 
 // ---- Look and feel ---------------------------------------------------------
@@ -559,6 +657,15 @@ ModulePage::ModulePage(GrimoireProcessor& p, int slotIndex)
   if (id == mmfx::MODULE_WARPS) detector = &chain.warpsAt[slot].detector;
   if (detector) lastHits = detector->hits.load();
 
+  scaleNotes.setTooltip("Pick the notes of this user scale (shared by every Morphic and Plangent, and the sampler).");
+  scaleNotes.onClick = [this] {
+    const int sc = juce::roundToInt(proc.apvts.getRawParameterValue(P(moduleId == mmfx::MODULE_WARPS ? "wrp_scale" : "rng_scale"))->load());
+    auto keys = std::make_unique<ScaleKeys>(proc, sc == mmfx::Scales::kUser2 ? 2 : 1, accent(moduleId));
+    auto* top = getTopLevelComponent();
+    juce::CallOutBox::launchAsynchronously(std::move(keys), top->getLocalArea(this, scaleNotes.getBounds()), top);
+  };
+  addChildComponent(scaleNotes);
+
   startTimerHz(20);
   timerCallback();
 }
@@ -566,6 +673,17 @@ ModulePage::ModulePage(GrimoireProcessor& p, int slotIndex)
 void ModulePage::timerCallback() {
   auto& apv = proc.apvts;
   auto val = [this, &apv](const char* id) { return juce::roundToInt(apv.getRawParameterValue(P(id))->load()); };
+  if (scaleCombo != nullptr) {
+    const int sc = val(moduleId == mmfx::MODULE_WARPS ? "wrp_scale" : "rng_scale");
+    if (sc != shownScale) {
+      shownScale = sc;
+      const bool user = sc == mmfx::Scales::kUser1 || sc == mmfx::Scales::kUser2;
+      auto cell = scaleCell;
+      scaleNotes.setVisible(user);
+      if (user) scaleNotes.setBounds(cell.removeFromRight(62));
+      scaleCombo->setBounds(user ? cell.withTrimmedRight(6) : scaleCell);
+    }
+  }
   auto dim = [this](std::function<bool(const juce::String&)> active) {
     for (auto& c : controls) {
       float a = active(c->id) ? 1.0f : 0.3f;
@@ -718,6 +836,7 @@ void ModulePage::resized() {
     row.removeFromLeft(14);
     c->label->setBounds(cell.removeFromTop(18));
     c->combo->setBounds(cell.removeFromTop(26));
+    if (c->id == "wrp_scale" || c->id == "rng_scale") { scaleCell = c->combo->getBounds(); scaleCombo = c->combo.get(); shownScale = -1; }
     ++ci;
   }
   if (moduleId == mmfx::MODULE_GLITCH) tempoInfo.setBounds(row.withTrimmedTop(18).withHeight(26));

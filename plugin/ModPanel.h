@@ -107,10 +107,14 @@ class ModSlotEditor : public juce::Component, private juce::Timer {
   ShapeEditor shape;
   StepEditor step;
   juce::ToggleButton rndph { "Random phase" }, snap { "Snap" };
+  juce::ToggleButton retrig { "Note retrig" };  // v1.5: mod<i>_retrig
   juce::TextButton polBtn;  // Unipolar / Bipolar (mod<i>_bip)
   std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> aPol;
-  std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> aRnd, aSnap;
+  std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> aRnd, aSnap, aRetrig;
   juce::TextButton presetBtn { "Curves..." }, revBtn { "Reverse" }, leftBtn { "< Shift" }, rightBtn { "Shift >" };
+  // v1.3: Step Mod randomizer (Free / Walk / Gates / Melodic).
+  juce::TextButton rndBtn { "Random" };
+  juce::ComboBox rndAlgo;
   std::vector<juce::Component*> visibleNow;
 };
 

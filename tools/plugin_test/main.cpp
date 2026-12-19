@@ -189,6 +189,188 @@ static void checkMorphicWaves() {
       printf("morphic %s wave %2d: peak %.2f rms %.3f %s\n", mode ? "synth" : "xmod ", car, peak, rms, ok ? "ok" : "FAILED");
     }
   printf("morphic waves: %s\n", allOk ? "ok" : "FAILED");
+  // v1.3: the four FM waves x the three FM types (Algorithm knob in Synth): sound, no NaN, and the types differ.
+  bool fmOk = true;
+  for (int car : { mmfx::OSC_FM, mmfx::OSC_FM_STACK, mmfx::OSC_FM_BELL, mmfx::OSC_FM_DUO }) {
+    double rmsOf[3] = {};
+    std::vector<float> first[3];
+    for (int law = 0; law < 3; ++law) {
+      mmfx::WarpsModule w;
+      w.params.mode = 1; w.params.carrier = car; w.params.shape = 0.8f; w.params.followMidi = false;
+      w.params.algorithm = law / 3.0f + 0.15f;
+      w.prepare(44100.0, 512);
+      std::vector<float> l(512), r(512);
+      double sum = 0, peak = 0; long cnt = 0; bool nan = false;
+      mmfx::ProcessContext ctx{};
+      for (int b = 0; b < 60; ++b) {
+        for (int i = 0; i < 512; ++i) l[size_t(i)] = r[size_t(i)] = 0.4f * std::sin(6.2831853f * 110.0f * float(b * 512 + i) / 44100.0f);
+        w.process(l.data(), r.data(), 512, ctx);
+        for (int i = 0; i < 512; ++i) {
+          if (!std::isfinite(l[size_t(i)])) nan = true;
+          if (b > 20) { peak = std::max(peak, double(std::fabs(l[size_t(i)]))); sum += l[size_t(i)] * l[size_t(i)]; ++cnt; }
+        }
+        if (b == 40) first[law] = l;
+      }
+      rmsOf[law] = std::sqrt(sum / std::max(1L, cnt));
+      const bool ok = !nan && peak < 1.6 && rmsOf[law] > 0.01;
+      fmOk = fmOk && ok;
+      static const char* laws[] = { "expo", "linear", "thru-zero" };
+      printf("morphic fm wave %d %-9s: peak %.2f rms %.3f %s\n", car, laws[law], peak, rmsOf[law], ok ? "ok" : "FAILED");
+    }
+    double diff = 0;
+    for (size_t i = 0; i < 512; ++i) diff += std::fabs(first[0][i] - first[2][i]);
+    if (diff < 1.0) { fmOk = false; printf("morphic fm wave %d: expo and thru-zero sound the same  FAILED\n", car); }
+  }
+  printf("morphic fm types: %s\n", fmOk ? "ok" : "FAILED");
+
+  // v1.4: Synth Sine at Timbre 0% is a pure sine (the fold used to flatten its tops).
+  {
+    mmfx::WarpsModule w;
+    w.params.mode = 1; w.params.carrier = 0; w.params.timbre = 0.0f; w.params.followMidi = false; w.params.pitch = 45.0f;
+    w.prepare(48000.0, 480);
+    std::vector<float> l(480), r(480), out;
+    mmfx::ProcessContext ctx{};
+    for (int b = 0; b < 200; ++b) {
+      for (int i = 0; i < 480; ++i) l[size_t(i)] = r[size_t(i)] = 0.5f * std::sin(6.2831853f * 220.0f * float(b * 480 + i) / 48000.0f);
+      w.process(l.data(), r.data(), 480, ctx);
+      if (b >= 150) out.insert(out.end(), l.begin(), l.end());
+    }
+    // Fit a sine at the note's pitch (110 Hz) and measure what is left over.
+    const double f = 440.0 * std::pow(2.0, (45.0 - 69.0) / 12.0);
+    double sc = 0, cc = 0, en = 0;
+    for (size_t i = 0; i < out.size(); ++i) {
+      const double ph = 6.283185307 * f * double(i) / 48000.0;
+      sc += out[i] * std::sin(ph); cc += out[i] * std::cos(ph); en += out[i] * out[i];
+    }
+    const double fund = 2.0 * (sc * sc + cc * cc) / double(out.size());
+    const double thd = std::sqrt(std::max(0.0, en - fund) / std::max(1e-12, fund));
+    printf("synth sine at timbre 0: distortion %.2f%% (expect < 1%%)  %s\n", thd * 100.0, thd < 0.01 ? "ok" : "FAILED");
+  }
+  // v1.4: the Algorithm knob's job on the other waves (Synth): sound, no NaN, and it changes the sound.
+  bool altOk = true;
+  for (int car : { mmfx::OSC_SQUARE, mmfx::OSC_SUPERSAW, mmfx::OSC_FOLD, mmfx::OSC_FORMANT, mmfx::OSC_HARMONICS,
+                   mmfx::OSC_CHORD, mmfx::OSC_PHASEDIST }) {
+    std::vector<float> res[3];
+    for (int k = 0; k < 3; ++k) {
+      mmfx::WarpsModule w;
+      w.params.mode = 1; w.params.carrier = car; w.params.shape = 0.6f; w.params.followMidi = false;
+      w.params.algorithm = k == 0 ? 0.05f : k == 1 ? 0.5f : 0.95f;
+      w.prepare(44100.0, 512);
+      std::vector<float> l(512), r(512);
+      double sum = 0, peak = 0; long cnt = 0; bool nan = false;
+      mmfx::ProcessContext ctx{};
+      for (int b = 0; b < 50; ++b) {
+        for (int i = 0; i < 512; ++i) l[size_t(i)] = r[size_t(i)] = 0.4f * std::sin(6.2831853f * 110.0f * float(b * 512 + i) / 44100.0f);
+        w.process(l.data(), r.data(), 512, ctx);
+        for (int i = 0; i < 512; ++i) {
+          if (!std::isfinite(l[size_t(i)])) nan = true;
+          if (b > 20) { peak = std::max(peak, double(std::fabs(l[size_t(i)]))); sum += l[size_t(i)] * l[size_t(i)]; ++cnt; }
+        }
+        if (b == 40) res[k] = l;
+      }
+      const double rms = std::sqrt(sum / std::max(1L, cnt));
+      const bool ok = !nan && peak < 1.6 && rms > 0.01;
+      altOk = altOk && ok;
+      printf("morphic wave %2d algorithm %.2f: peak %.2f rms %.3f %s\n", car, w.params.algorithm, peak, rms, ok ? "ok" : "FAILED");
+    }
+    double diff = 0;
+    for (size_t i = 0; i < 512; ++i) diff += std::fabs(res[0][i] - res[2][i]);
+    if (diff < 1.0) { altOk = false; printf("morphic wave %d: Algorithm changes nothing  FAILED\n", car); }
+  }
+  printf("morphic algorithm on other waves: %s\n", altOk ? "ok" : "FAILED");
+}
+
+// v1.3: synced modulators follow the sampler's tempo in the standalone (no DAW), whatever the input source,
+// and keep following it when the tempo changes while playing.
+static void checkModFollowsSamplerTempo(const juce::File& wav) {
+  const char* typeNames[] = { "", "LFO", "", "", "AD", "Shape", "Step" };
+  bool allOk = true;
+  for (int source : { 1, 0 }) {     // Sample, Live input
+    for (int type : { 1, 4, 5, 6 }) {  // LFO, AD, Shape, Step Mod
+      auto pp = std::make_unique<GrimoireProcessor>();
+      auto& p = *pp;
+      p.setPlayConfigDetails(2, 2, 48000.0, 480);
+      p.prepareToPlay(48000.0, 480);
+      auto setP = [&p](const juce::String& id, float v) { auto* q = p.apvts.getParameter(id); q->setValueNotifyingHost(q->convertTo0to1(v)); };
+      juce::String err;
+      p.loadSample(wav, err, false);
+      setP("in_src", float(source));
+      setP("smp_sync", 1.0f);  // Free: the BPM box
+      setP("smp_bpm", 120.0f);
+      setP("mod1_type", float(type));
+      setP("mod1_sync", 1.0f);
+      auto* note = dynamic_cast<juce::AudioParameterChoice*>(p.apvts.getParameter("mod1_note"));
+      const int q = note->choices.indexOf("1/4");
+      note->setValueNotifyingHost(note->convertTo0to1(float(q)));
+      p.setFreePlaying(true);
+      juce::AudioBuffer<float> buf(2, 480);
+      juce::MidiBuffer midi;
+      // Counts phase wraps (cycles) over `secs` seconds.
+      auto cycles = [&](double secs) {
+        int wraps = 0; float prev = p.modulator(0).shownPhase.load();
+        for (int b = 0; b < int(secs * 100); ++b) {
+          buf.clear();
+          p.processBlock(buf, midi);
+          const float ph = p.modulator(0).shownPhase.load();
+          if (ph < prev - 0.5f) ++wraps;
+          prev = ph;
+        }
+        return wraps;
+      };
+      cycles(0.5);
+      const int at120 = cycles(4.0);  // 1/4 at 120 BPM = 2 per second -> 8
+      setP("smp_bpm", 60.0f);
+      cycles(0.5);
+      const int at60 = cycles(4.0);   // -> 4
+      const bool ok = std::abs(at120 - 8) <= 1 && std::abs(at60 - 4) <= 1;
+      allOk = allOk && ok;
+      printf("synced %-5s (%s): 1/4 at 120 BPM %d cycles in 4 s (expect 8), at 60 BPM %d (expect 4)  %s\n", typeNames[type],
+             source == 1 ? "sample" : "live", at120, at60, ok ? "ok" : "FAILED");
+    }
+  }
+  printf("modulators follow the sampler tempo: %s\n", allOk ? "ok" : "FAILED");
+}
+
+// v1.5: Note retrig (mod<i>_retrig). Off: notes leave the cycle alone (free or synced). On: each note restarts it.
+static void checkNoteRetrigger(const juce::File& wav) {
+  bool allOk = true;
+  for (int sync : { 0, 1 })
+    for (int retrig : { 0, 1 }) {
+      auto pp = std::make_unique<GrimoireProcessor>();
+      auto& p = *pp;
+      p.setPlayConfigDetails(2, 2, 48000.0, 480);
+      p.prepareToPlay(48000.0, 480);
+      auto setP = [&p](const juce::String& id, float v) { auto* q = p.apvts.getParameter(id); q->setValueNotifyingHost(q->convertTo0to1(v)); };
+      juce::String err;
+      p.loadSample(wav, err, false);
+      setP("in_src", 1.0f);
+      setP("smp_sync", 1.0f);
+      setP("smp_bpm", 120.0f);
+      setP("mod1_type", 1.0f);  // LFO
+      setP("mod1_sync", float(sync));
+      setP("mod1_rate", 0.1f);  // Free: 10 s per cycle
+      auto* note = dynamic_cast<juce::AudioParameterChoice*>(p.apvts.getParameter("mod1_note"));
+      note->setValueNotifyingHost(note->convertTo0to1(0.0f));  // 4/1: the slowest synced note value (8 s at 120)
+      setP("mod1_retrig", float(retrig));
+      p.setFreePlaying(true);
+      juce::AudioBuffer<float> buf(2, 480);
+      float lowest = 1.0f, last = 0.0f;
+      for (int b = 0; b < 300; ++b) {  // 3 s, a short note every 100 ms
+        juce::MidiBuffer midi;
+        if (b % 10 == 0) midi.addEvent(juce::MidiMessage::noteOn(1, 48, 0.8f), 0);
+        if (b % 10 == 2) midi.addEvent(juce::MidiMessage::noteOff(1, 48), 0);
+        buf.clear();
+        p.processBlock(buf, midi);
+        last = p.modulator(0).shownPhase.load();
+        if (b > 150 && b % 10 == 1) lowest = std::min(lowest, last);
+      }
+      // Off: the slow cycle has moved on (~0.3 of a cycle in 3 s free, or along the slow synced note).
+      // On: right after each note it is back at the start.
+      const bool ok = retrig ? lowest < 0.02f : lowest > 0.05f;
+      allOk = allOk && ok;
+      printf("note retrig %s, %s: phase just after a note %.3f  %s\n", retrig ? "on " : "off", sync ? "synced" : "free  ", lowest, ok ? "ok" : "FAILED");
+    }
+  printf("note retrigger switch: %s\n", allOk ? "ok" : "FAILED");
 }
 
 // v1.2: user scales. Their notes come from usr1_notes / usr2_notes (12-bit masks) and follow edits at once.
@@ -600,6 +782,8 @@ int main() {
     std::unique_ptr<juce::AudioFormatWriter> w(fmt.createWriterFor(new juce::FileOutputStream(wav), 48000.0, 2, 24, {}, 0));
     w->writeFromAudioSampleBuffer(sb, 0, sb.getNumSamples());
   }
+  checkModFollowsSamplerTempo(wav);
+  checkNoteRetrigger(wav);
   {
     auto spp = std::make_unique<GrimoireProcessor>();
     auto& sp = *spp;
@@ -704,6 +888,31 @@ int main() {
       printf("slice quantize: 1/16 -> %d (2-beat loop: expect 8), 1/4 -> %d (expect 2), + hits in slot 0 -> %d, scatter 100%% -> %d slices, "
              "lengths %d..%d frames\n", n16, n4, nHit, nScat, minL, maxL);
       sp.sliceSample(false, {});
+      {  // v1.7: Slice at hits, Clear slices, Slice again: the same cuts every time (and a lower sensitivity = more cuts)
+        auto setSens = [&](float v) { auto* q = sp.apvts.getParameter("smp_slsens"); q->setValueNotifyingHost(v); };
+        setSens(0.5f);
+        sp.sliceSample(false, {});
+        const int first = sp.getSliceMap().count;
+        double rate = 0.0;
+        const auto* audio = sp.getSampleAudio(rate);
+        sp.editSlices("Clear slices", [audio](mmfx::SliceMap& m) {
+          const void* id = m.sampleId; m.initWhole(m.length); m.sampleId = id;
+          mmfx::SamplePlayer::computeNorm(audio->getReadPointer(0), audio->getReadPointer(audio->getNumChannels() > 1 ? 1 : 0), m);
+        });
+        const int cleared = sp.getSliceMap().count;
+        sp.sliceSample(false, {});
+        const int second = sp.getSliceMap().count;
+        sp.editSlices("Clear slices", [](mmfx::SliceMap& m) { const void* id = m.sampleId; m.initWhole(m.length); m.sampleId = id; });
+        sp.sliceSample(false, { 0 });  // with the (only) slice selected, as after a click
+        const int third = sp.getSliceMap().count;
+        setSens(0.9f);
+        sp.sliceSample(false, {});
+        const int more = sp.getSliceMap().count;
+        setSens(0.5f);
+        printf("slice at hits, clear, again: %d, cleared %d, again %d, again with the slice selected %d, 90%% sensitivity %d  %s\n", first,
+               cleared, second, third, more, (cleared == 1 && first == second && first == third && more >= first) ? "ok" : "FAILED");
+        sp.sliceSample(false, {});
+      }
       std::vector<int> all;
       for (int k = 0; k < sp.getSliceMap().count; ++k) all.push_back(k);
       const int silentN = sp.countSilent(all);
@@ -937,6 +1146,39 @@ int main() {
       auto wf = proc.writeCapture(1000, 1000 + 44100);
       printf("resampler: wrote %s (%lld bytes)\n", wf.getFullPathName().toRawUTF8(), (long long)wf.getSize());
       wf.deleteFile();
+      // v1.7: Clear empties the rolling buffer while it keeps running; record modes; Wet with no modules is silent.
+      {
+        proc.setResampling(true);
+        feed(100);
+        const int had = proc.getRecorder().recorded();
+        proc.clearRolling();
+        feed(2);
+        const int after = proc.getRecorder().recorded();
+        printf("resampler clear: %d frames -> %d, still recording %s  %s\n", had, after, proc.isResampling() ? "yes" : "no",
+               (had > 10000 && after < had / 4 && proc.isResampling()) ? "ok" : "FAILED");
+        for (const char* on : { "drv_on", "flt_on", "wrp_on", "rng_on", "sed_on" })
+          if (auto* pp = proc.apvts.getParameter(on)) pp->setValueNotifyingHost(0.0f);
+        feed(20);
+        auto* srcP = proc.apvts.getParameter("rs_src");
+        srcP->setValueNotifyingHost(srcP->convertTo0to1(2.0f));  // sampler only
+        proc.clearRolling();
+        feed(40);
+        const int dry = proc.getRecorder().recorded();
+        srcP->setValueNotifyingHost(srcP->convertTo0to1(3.0f));  // wet
+        proc.clearRolling();
+        feed(40);
+        proc.setResampling(false);
+        int w2 = 0;
+        while (proc.isResampleStopping() && !proc.pollResampleStop() && w2 < 400) { feed(1); ++w2; }
+        double cr2 = 0;
+        auto* c2 = proc.getCapture(cr2);
+        float pk2 = 0;
+        for (int c = 0; c < 2 && c2; ++c)
+          for (int i = 0; i < c2->getNumSamples(); ++i) pk2 = std::max(pk2, std::abs(c2->getSample(c, i)));
+        printf("resampler modes: sampler-only recorded %d frames; wet with the modules off peaks at %.6f (expect ~0)  %s\n", dry, pk2,
+               (dry > 1000 && c2 && c2->getNumSamples() > 1000 && pk2 < 1e-4f) ? "ok" : "FAILED");
+        srcP->setValueNotifyingHost(0.0f);
+      }
     }
     feed(160);
     shot("ui_" + juce::String(m) + ".png");
@@ -971,6 +1213,21 @@ int main() {
                std::abs(beats - 2.0) < 1e-6 && std::abs(proc.ownTempo() - 120.0) < 0.01 ? "ok" : "FAILED");
         proc.undo();
         proc.undo();
+      }
+      // v1.7: Crop to loop keeps only the loop part (undoable).
+      {
+        double rr = 0;
+        const int n0 = proc.getSampleAudio(rr)->getNumSamples();
+        proc.apvts.getParameter("smp_lstart")->setValueNotifyingHost(0.25f);
+        proc.apvts.getParameter("smp_lend")->setValueNotifyingHost(0.75f);
+        const bool did = proc.cropToLoop();
+        const int n1 = proc.getSampleAudio(rr)->getNumSamples();
+        proc.undo();
+        const int n2 = proc.getSampleAudio(rr)->getNumSamples();
+        printf("crop to loop: %d -> %d -> undo %d  %s\n", n0, n1, n2,
+               (did && std::abs(n1 - n0 / 2) <= 2 && n2 == n0) ? "ok" : "FAILED");
+        proc.apvts.getParameter("smp_lstart")->setValueNotifyingHost(0.0f);
+        proc.apvts.getParameter("smp_lend")->setValueNotifyingHost(1.0f);
       }
     }
   }
@@ -1029,6 +1286,36 @@ int main() {
              srcChoice ? srcChoice->choices.size() : 0, ok ? "ok" : "FAILED");
       setP("mm2_src", 0.0f);
       setP("mod7_type", 0.0f);
+    }
+    // v1.7: bypass a modulation row, and several sources on one knob show small amount knobs.
+    {
+      setP("mod1_type", 1.0f); setP("mod1_sync", 0.0f); setP("mod1_rate", 2.0f);
+      setP("mm1_src", 1.0f); setP("mm1_dst", float(cut + 1)); setP("mm1_amt", 0.6f); setP("mm1_byp", 0.0f);
+      setP("mm3_src", 2.0f); setP("mm3_dst", float(cut + 1)); setP("mm3_amt", -0.4f); setP("mm3_byp", 0.0f);
+      feed(20);
+      const bool before = proc.rowShown[0].load() >= 0.0f && proc.rowShown[2].load() >= 0.0f;
+      setP("mm1_byp", 1.0f);
+      feed(20);
+      const bool after = proc.rowShown[0].load() < 0.0f && proc.rowShown[2].load() >= 0.0f;
+      setP("mm1_byp", 0.0f);
+      feed(20);
+      bool strip = false;
+      std::function<void(juce::Component&)> findK = [&](juce::Component& c) {
+        if (strip) return;
+        if (auto* ms = dynamic_cast<ModSlider*>(&c); ms && ms->getComponentID() == "flt_cutoff" && ms->isVisible()) {
+          se->forceAmountStripFor(ms);
+          strip = se->amountStripShowing() == 2;
+          if (strip) snap("ui_mod_amounts.png");
+          se->forceAmountStripFor(nullptr);
+        }
+        for (auto* ch : c.getChildren()) findK(*ch);
+      };
+      se->select(1);
+      feed(10);
+      findK(*ed);
+      printf("modulation bypass: both heard %s, Mod 1 bypassed %s; small knobs for 2 sources on Cutoff %s  %s\n",
+             before ? "yes" : "no", after ? "yes" : "no", strip ? "shown" : "not shown", before && after && strip ? "ok" : "FAILED");
+      setP("mm3_src", 0.0f); setP("mm3_dst", 0.0f); setP("mm3_amt", 0.5f);
     }
     for (int s = 1; s < GrimoireProcessor::kMods; ++s) {
       if (s == 6) setP("mod7_type", 4.0f);  // AD, so a second-row tab shows a type in the screenshot
@@ -1101,6 +1388,131 @@ int main() {
       setP("wrp_notes", 0.0f);
       setP("wrp_scale", 3.0f);
     }
+    // v1.3: Synth FM Bell with the Algorithm knob in its Thru-Zero third (label + caption show the FM type).
+    setP("wrp_mode", 1.0f);
+    setP("wrp_carrier", float(mmfx::OSC_FM_BELL));
+    setP("wrp_algo", 0.9f);
+    feed(30);
+    snap("ui_2_fm_bell.png");
+    {  // v1.4: the wave menu lists the FM family together, and picking an item sets the right value.
+      juce::ComboBox* cb = nullptr;
+      std::function<void(juce::Component&)> findC = [&](juce::Component& c) {
+        if (auto* b = dynamic_cast<juce::ComboBox*>(&c); b != nullptr && b->isVisible() && b->getNumItems() == mmfx::OSC_COUNT) cb = b;
+        for (auto* ch : c.getChildren()) findC(*ch);
+      };
+      findC(*ed);
+      juce::String order;
+      if (cb) for (int i = 7; i < 12; ++i) order << cb->getItemText(i) << (i < 11 ? ", " : "");
+      bool picks = cb != nullptr;
+      if (cb) {
+        cb->setSelectedId(mmfx::OSC_FM_DUO + 1, juce::sendNotificationSync);
+        picks = juce::roundToInt(proc.apvts.getRawParameterValue("wrp_carrier")->load()) == mmfx::OSC_FM_DUO;
+        cb->setSelectedId(mmfx::OSC_FM_BELL + 1, juce::sendNotificationSync);
+      }
+      const bool ok = order == "FM, FM Stack, FM Bell, FM Duo, Sync" && picks;
+      printf("wave menu order: %s; picking FM Duo sets it: %s  %s\n", order.toRawUTF8(), picks ? "yes" : "no", ok ? "ok" : "FAILED");
+    }
+    setP("wrp_carrier", float(mmfx::OSC_CHORD));
+    setP("wrp_algo", 0.9f);
+    feed(20);
+    snap("ui_2_chord_open.png");
+    // v1.6: Sediment Pitch / Pan Spread: Min / Max dial, small knobs on hover, one drag moves both ends.
+    {
+      se->select(4);
+      setP("sed_pmin", -12.0f); setP("sed_pmax", 7.0f); setP("sed_panl", 0.0f); setP("sed_panr", 0.8f);
+      feed(20);
+      snap("ui_4_range.png");
+      if (auto* mp = dynamic_cast<ModulePage*>(se->getPage())) mp->forceRangeHover(true);
+      feed(10);
+      snap("ui_4_range_hover.png");
+      bool two = false;
+      std::function<void(juce::Component&)> findR = [&](juce::Component& c) {
+        if (auto* rc = dynamic_cast<RangeCell*>(&c)) {
+          int knobs = 0;
+          for (auto* ch : rc->getChildren()) if (dynamic_cast<juce::Slider*>(ch) && ch->isVisible()) ++knobs;
+          two = two || knobs == 2;
+        }
+        for (auto* ch : c.getChildren()) findR(*ch);
+      };
+      findR(*ed);
+      if (auto* mp = dynamic_cast<ModulePage*>(se->getPage())) mp->forceRangeHover(false);
+      const float pMin = proc.apvts.getRawParameterValue("sed_pmin")->load(), pMax = proc.apvts.getRawParameterValue("sed_pmax")->load();
+      printf("sediment range dial: %s small knobs on hover; saved Min %.1f Max %.1f  %s\n", two ? "two" : "no", pMin, pMax,
+             two && pMin == -12.0f && pMax == 7.0f ? "ok" : "FAILED");
+      setP("sed_pmin", 0.0f); setP("sed_pmax", 0.0f); setP("sed_panl", 0.2f); setP("sed_panr", 0.2f);
+      se->select(2);
+      feed(10);
+    }
+    setP("wrp_carrier", float(mmfx::OSC_FM_BELL));
+    feed(20);
+    {
+      bool labelOk = false;
+      std::function<void(juce::Component&)> findL = [&](juce::Component& c) {
+        if (auto* l = dynamic_cast<juce::Label*>(&c); l != nullptr && l->getText() == "Thru-Zero FM" && l->isVisible()) labelOk = true;
+        for (auto* ch : c.getChildren()) findL(*ch);
+      };
+      findL(*ed);
+      printf("FM type label on the Algorithm knob: %s\n", labelOk ? "Thru-Zero FM  ok" : "missing  FAILED");
+    }
+    // v1.3: Step Mod Random button changes the steps (one undo step).
+    {
+      setP("mod3_type", 6.0f);
+      se->setModPanelOpen(true);
+      se->showModSlot(2);
+      feed(40);
+      juce::TextButton* rb = nullptr;
+      std::function<void(juce::Component&)> findB = [&](juce::Component& c) {
+        if (auto* b = dynamic_cast<juce::TextButton*>(&c); b != nullptr && b->getButtonText() == "Random" && b->isVisible() && b->getParentComponent()->isVisible()) rb = b;
+        for (auto* ch : c.getChildren()) findB(*ch);
+      };
+      findB(*ed);
+      const auto before = proc.getModData(2);
+      if (rb) rb->triggerClick();
+      feed(5);
+      const auto after = proc.getModData(2);
+      int changedSteps = 0;
+      for (int i = 0; i < mmfx::ModData::kMaxSteps; ++i) changedSteps += std::abs(before.steps[i] - after.steps[i]) > 1e-4f;
+      proc.undo();
+      const auto undone = proc.getModData(2);
+      int back = 0;
+      for (int i = 0; i < mmfx::ModData::kMaxSteps; ++i) back += std::abs(before.steps[i] - undone.steps[i]) <= 1e-4f;
+      snap("ui_mod_3_random.png");
+      printf("step mod Random: %s, %d steps changed, undo restores %d / %d  %s\n", rb ? "found" : "missing", changedSteps, back,
+             mmfx::ModData::kMaxSteps, rb && changedSteps > 2 && back == mmfx::ModData::kMaxSteps ? "ok" : "FAILED");
+    }
+    // v1.3: the footer tempo: scrolling changes the sampler's tempo and sets Sync to Free.
+    {
+      TempoBox* tb = nullptr;
+      std::function<void(juce::Component&)> findT = [&](juce::Component& c) {
+        if (auto* t = dynamic_cast<TempoBox*>(&c)) tb = t;
+        for (auto* ch : c.getChildren()) findT(*ch);
+      };
+      findT(*ed);
+      setP("smp_sync", 2.0f);  // Own
+      feed(5);
+      const juce::String shown0 = tb ? tb->getText() : "";
+      if (tb) {
+        juce::MouseWheelDetails w {}; w.deltaY = 0.2f;
+        auto ev = juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(), {}, {}, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+                                   tb, tb, juce::Time::getCurrentTime(), {}, juce::Time::getCurrentTime(), 1, false);
+        for (int k = 0; k < 3; ++k) tb->mouseWheelMove(ev, w);
+      }
+      feed(40);  // the scroll gesture ends after 0.6 s
+      const int sync = juce::roundToInt(proc.apvts.getRawParameterValue("smp_sync")->load());
+      const float bpm = proc.apvts.getRawParameterValue("smp_bpm")->load();
+      const bool ok = tb != nullptr && sync == 1 && shown0.endsWith("BPM") && tb->getText().startsWith(juce::String(bpm, 1));
+      printf("footer tempo: '%s' -> scroll x3 -> '%s' (Sync %d, smp_bpm %.1f)  %s\n", shown0.toRawUTF8(),
+             tb ? tb->getText().toRawUTF8() : "", sync, bpm, ok ? "ok" : "FAILED");
+      // The Play button lit while playing.
+      se->select(5);
+      proc.setFreePlaying(true);
+      feed(20);
+      snap("ui_5_playing.png");
+      proc.setFreePlaying(false);
+      setP("smp_sync", 0.0f);
+      feed(5);
+    }
+    setP("wrp_algo", 0.5f);
     setP("wrp_mode", 0.0f);
     setP("wrp_carrier", 0.0f);
     se->setModPanelOpen(false);

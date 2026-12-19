@@ -39,8 +39,10 @@ class GlitchModule : public Module {
     float gate = 1.0f;         // duty cycle of each cut
     float fadeMs = 2.0f;
     float ampVar = 0.0f;       // 0..1 random volume drop per cut
-    float panSpread = 0.2f;    // 0..1
-    float pitch = 0.0f;        // -24..+24 semitones: cuts drift towards this
+    float panLeft = 0.2f;      // 0..1: how far left a cut may be placed (v1.6: left and right reach are separate)
+    float panRight = 0.2f;     // 0..1: how far right
+    float pitchMin = 0.0f;     // -24..0 semitones: the lowest pitch a cut may drift to
+    float pitchMax = 0.0f;     // 0..+24 semitones: the highest
     float crush = 0.0f;        // 0..1 chance and depth of per-cut bit crushing
     float comb = 0.0f;         // 0..1 chance and depth of per-cut comb colour
   } params;

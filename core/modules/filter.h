@@ -11,6 +11,7 @@
 #include <vector>
 #include "module.h"
 #include "../common/oversampler.h"
+#include "../common/trigger.h"
 
 namespace mmfx {
 
@@ -28,7 +29,14 @@ class FilterModule : public Module {
     float envAmount = 0.0f;      // -1 .. 1 (envelope follower -> cutoff, +-5 octaves)
     float envThresholdDb = -40.0f;  // the follower starts opening above this level
     float envReleaseMs = 120.0f;    // how fast it falls back
+    // v1.5: classic ADSR on the cutoff, played by MIDI notes (or by audio hits when no MIDI has come in).
+    float adsrAttackMs = 3.0f, adsrDecayMs = 250.0f, adsrSustain = 0.0f, adsrReleaseMs = 150.0f;
+    float adsrAmount = 0.0f;        // -1 .. 1 (+-5 octaves)
   } params;
+
+  // Resonance knob (0..1) -> the model's internal resonance (0..1, the old scale). The whole knob is
+  // usable: every model self-oscillates only in the last half percent (the knob shows 100%).
+  static float resonanceCurve(int model, float knob);
 
   void prepare(double sr, int maxBlock) override;
   void reset() override;
@@ -38,6 +46,7 @@ class FilterModule : public Module {
   // For the UI.
   std::atomic<float> displayCutoff { 2000.0f };
   std::atomic<float> displayEnv { 0.0f };
+  std::atomic<float> displayAdsr { 0.0f };
   static const char* modeName(int model, int mode);
   // Approximate magnitude response (dB) for drawing.
   static float responseDb(int model, int mode, float cutoffHz, float resonance, float hz);
@@ -88,6 +97,15 @@ class FilterModule : public Module {
   Channel ch_[2];
   Smoother cutoff_, res_, drive_, env_;
   float envLevel_ = 0.0f;
+  // ADSR
+  enum Stage { IDLE, ATTACK, DECAY, RELEASE };
+  int stage_ = IDLE;
+  float adsr_ = 0.0f;
+  bool gate_ = false;
+  OnsetTrigger hits_;
+  float hitLevel_ = 0.0f, fastLevel_ = 0.0f;
+  int sinceHit_ = 0;
+  Smoother adsrAmt_;
   int lastModel_ = -1, lastMode_ = -1;
   float switchFade_ = 1.0f;
 };

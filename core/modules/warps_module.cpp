@@ -76,6 +76,7 @@ void WarpsModule::prepare(double sr, int maxBlock) {
   wtPos_.init(sr, 15.0f, params.wtPos);
   shape_.init(sr, 15.0f, params.shape);
   timbre_.init(sr, 25.0f, params.timbre);
+  alt_.init(sr, 25.0f, params.algorithm);
   reset();
 }
 
@@ -120,10 +121,16 @@ void WarpsModule::renderSynth(const float* inL, const float* inR, float* outL, f
       wtPos_.next(std::max(0.0f, std::min(1.0f, params.wtPos)));
       shape_.next(std::max(0.0f, std::min(1.0f, params.shape)));
       const float tb = timbre_.next(timbreTarget);
+      alt_.next(std::max(0.0f, std::min(1.0f, params.algorithm)));
       const float drive = 1.0f + 4.0f * tb * tb;
+      voice_.fmLaw = params.mode == MODE_SYNTH ? fmLawFromKnob(params.algorithm) : FM_LEGACY;  // v1.3: Synth: Algorithm = FM type
+      voice_.alt = params.mode == MODE_SYNTH ? alt_.value : -1.0f;  // v1.4: the other waves' Algorithm job
       const float osc = voice_.next(shape, inc, shape_.value, pw_.value, wtPos_.value, wt);
       // (A square is flat: folding it only changes its level, down to silence at Timbre ~50%. So it skips the fold.)
-      const float y = std::sin(1.5707963f * osc * (shape == CARRIER_SQUARE ? 1.0f : drive)) * 0.5f * gain_;
+      // v1.4: Timbre 0% = the wave as it is (the fold used to bend even a sine); the fold fades in over the first 25%.
+      const float folded = std::sin(1.5707963f * osc * (shape == CARRIER_SQUARE ? 1.0f : drive));
+      const float fmix = shape == CARRIER_SQUARE ? 1.0f : std::min(1.0f, tb * 4.0f);
+      const float y = (osc + (folded - osc) * fmix) * 0.5f * gain_;
       outL[i] = y; outR[i] = y;
     }
   }

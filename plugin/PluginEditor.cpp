@@ -24,7 +24,7 @@ juce::Colour accent(int moduleId) { return theme::accent(moduleId); }
 const char* blurb(int moduleId) {
   switch (moduleId) {
     case 0: return "DRIVE  -  Saturation and destruction. Tube and Tape are smooth and warm, the digital types are not. Env Amount pushes the drive harder (or softer, below 0) when the input rises above the threshold.";
-    case 1: return "FILTER  -  MS-20 (screams), Polivoks (gritty), Ladder (creamy 24 dB), Diode (rubbery, 303-ish) or Comb (pitched). Env Amount opens the filter when the input rises above the threshold.";
+    case 1: return "FILTER  -  MS-20 (screams), Polivoks (gritty), Ladder (creamy 24 dB), Diode (rubbery, 303-ish) or Comb (pitched). The Envelope opens it on every note (or audio hit with no MIDI); the follower opens it as the input gets louder.";
     case 2: return "CROSS-MODULATION / SYNTH  -  Cross-mod combines your sound with an oscillator or the sidechain (crossfade > fold > ring mod > XOR > compare > spectral > vocoder). Synth mode turns the oscillator into a voice played by your audio's loudness.";
     case 3: return "MODAL RESONATOR  -  Whatever comes in rings through up to 64 tuned modes: 29 materials from wood, glass and bells to chords, vowels and noise, morphing A > B. Exciter = Internal makes it a synth voice: play it with MIDI, or set Played By = Audio and your beat plays it.";
     case 4: return "GLITCH SLICER  -  Chops the input into tempo-synced cuts: Stutter (repeats and end-of-phrase bursts), Warp (speeding/slowing rolls) or Pusher (drum'n'bass fills). Tempo: DAW follows your project, Free uses the Free BPM knob, Own follows the sampler's clock.";
@@ -487,6 +487,137 @@ void SamplerCard::paintButton(juce::Graphics& g, bool over, bool down) {
   }
 }
 
+// ---- Range cell (Sediment Pitch / Pan Spread) ----------------------------------------------------
+
+RangeCell::RangeCell(GrimoireProcessor& p, const juce::String& minId_, const juce::String& maxId_, float minR, float maxR,
+                     bool semitones, juce::Colour c)
+    : proc(p), minId(minId_), maxId(maxId_), minRange(minR), maxRange(maxR), semis(semitones), col(c) {
+  for (auto* k : { &mn, &mx }) {
+    k->setColour(juce::Slider::rotarySliderFillColourId, col);
+    k->setColour(juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
+    k->setPopupDisplayEnabled(true, true, nullptr);
+    addChildComponent(*k);
+  }
+  mn.setComponentID(minId);
+  mx.setComponentID(maxId);
+  aMn = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(p.apvts, minId, mn);
+  aMx = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(p.apvts, maxId, mx);
+  for (auto* pr : { p.apvts.getParameter(minId), p.apvts.getParameter(maxId) })
+    if (pr != nullptr) { (pr == p.apvts.getParameter(minId) ? mn : mx).setDoubleClickReturnValue(true, pr->convertFrom0to1(pr->getDefaultValue())); }
+  startTimerHz(20);
+}
+
+void RangeCell::setTips(const juce::String& big, const juce::String& a, const juce::String& b) {
+  setTooltip(big);
+  mn.setTooltip(a);
+  mx.setTooltip(b);
+}
+
+juce::Rectangle<int> RangeCell::dialArea() const {
+  auto r = getLocalBounds().withTrimmedBottom(18);
+  const int s = std::min(r.getWidth(), r.getHeight());
+  return r.withSizeKeepingCentre(s, s);
+}
+
+void RangeCell::resized() {
+  const auto d = dialArea();
+  const int k = std::max(26, d.getWidth() * 5 / 11);
+  mn.setBounds(juce::Rectangle<int>(d.getX() - k / 4, d.getBottom() - k, k, k));
+  mx.setBounds(juce::Rectangle<int>(d.getRight() - k * 3 / 4, d.getBottom() - k, k, k));
+}
+
+float RangeCell::frac(const juce::String& id, float range) const {
+  return juce::jlimit(0.0f, 1.0f, std::abs(proc.apvts.getRawParameterValue(id)->load()) / std::max(0.0001f, range));
+}
+
+void RangeCell::timerCallback() {
+  const bool over = isShowing() && getScreenBounds().contains(juce::Desktop::getMousePosition());
+  const bool busy = mn.isMouseButtonDown() || mx.isMouseButtonDown() || dragging;
+  const bool show = over || busy || forced;
+  if (show != hover) { hover = show; mn.setVisible(show); mx.setVisible(show); }
+  repaint();
+}
+
+void RangeCell::paint(juce::Graphics& g) {
+  const auto d = dialArea().toFloat().reduced(hover ? 10.0f : 6.0f);
+  const float cx = d.getCentreX(), cy = d.getCentreY(), r = d.getWidth() * 0.5f;
+  const float a0 = 0.75f * juce::MathConstants<float>::pi;  // sweep per side: 135 degrees from the top centre
+  const float up = 0.0f;
+  const float fMin = frac(minId, minRange), fMax = frac(maxId, maxRange);
+  auto arc = [&](float from, float to, float rad, float w, juce::Colour c) {
+    juce::Path p;
+    p.addCentredArc(cx, cy, rad, rad, 0.0f, from, to, true);
+    g.setColour(c);
+    g.strokePath(p, juce::PathStrokeType(w, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+  };
+  const float rr = r - 2.0f;
+  arc(-a0, a0, rr, 3.0f, theme::screen.brighter(0.25f));                 // the track
+  if (fMin > 0.001f) arc(-a0 * fMin, up, rr, 3.5f, col);                // Min: from the centre to the left
+  if (fMax > 0.001f) arc(up, a0 * fMax, rr, 3.5f, col);                 // Max: from the centre to the right
+  // body
+  g.setColour(theme::screen.brighter(0.12f));
+  g.fillEllipse(juce::Rectangle<float>(r * 1.36f, r * 1.36f).withCentre({ cx, cy }));
+  g.setColour(theme::brass.withAlpha(0.55f));
+  g.drawEllipse(juce::Rectangle<float>(r * 1.36f, r * 1.36f).withCentre({ cx, cy }), 1.2f);
+  // the two ends as pointers, and a centre tick
+  auto tick = [&](float ang, juce::Colour c, float len) {
+    const float sx = std::sin(ang), sy = -std::cos(ang);
+    g.setColour(c);
+    g.drawLine(cx + sx * r * 0.25f, cy + sy * r * 0.25f, cx + sx * r * len, cy + sy * r * len, 2.0f);
+  };
+  tick(0.0f, theme::brass.withAlpha(0.5f), 0.6f);
+  if (fMin > 0.001f) tick(-a0 * fMin, juce::Colours::white.withAlpha(0.9f), 0.62f);
+  if (fMax > 0.001f) tick(a0 * fMax, juce::Colours::white.withAlpha(0.9f), 0.62f);
+  // numbers
+  const float vMin = proc.apvts.getRawParameterValue(minId)->load(), vMax = proc.apvts.getRawParameterValue(maxId)->load();
+  juce::String t = semis ? juce::String(juce::roundToInt(vMin)) + " / +" + juce::String(juce::roundToInt(vMax)) + " st"
+                         : juce::String(juce::roundToInt(vMin * 100.0f)) + "% / " + juce::String(juce::roundToInt(vMax * 100.0f)) + "%";
+  if (!semis) t = "L " + juce::String(juce::roundToInt(vMin * 100.0f)) + "%  R " + juce::String(juce::roundToInt(vMax * 100.0f)) + "%";
+  g.setColour(theme::text);
+  g.setFont(juce::FontOptions(12.5f));
+  g.drawText(t, getLocalBounds().removeFromBottom(16), juce::Justification::centred);
+}
+
+
+void RangeCell::setBoth(float v) {
+  v = juce::jlimit(0.0f, 1.0f, v);
+  auto* pm = proc.apvts.getParameter(minId);
+  auto* px = proc.apvts.getParameter(maxId);
+  if (pm != nullptr) pm->setValueNotifyingHost(pm->convertTo0to1((semis ? -1.0f : 1.0f) * v * minRange));
+  if (px != nullptr) px->setValueNotifyingHost(px->convertTo0to1(v * maxRange));
+}
+
+void RangeCell::mouseDown(const juce::MouseEvent& e) {
+  if (!dialArea().contains(e.getPosition())) return;
+  dragging = true;
+  dragY = e.y;
+  dragStart = std::max(frac(minId, minRange), frac(maxId, maxRange));
+  for (auto* id : { &minId, &maxId })
+    if (auto* pr = proc.apvts.getParameter(*id)) pr->beginChangeGesture();
+}
+
+void RangeCell::mouseDrag(const juce::MouseEvent& e) {
+  if (!dragging) return;
+  setBoth(dragStart + float(dragY - e.y) / (e.mods.isShiftDown() ? 800.0f : 160.0f));
+}
+
+void RangeCell::mouseUp(const juce::MouseEvent&) {
+  if (!dragging) return;
+  dragging = false;
+  for (auto* id : { &minId, &maxId })
+    if (auto* pr = proc.apvts.getParameter(*id)) pr->endChangeGesture();
+}
+
+void RangeCell::mouseDoubleClick(const juce::MouseEvent& e) {
+  if (!dialArea().contains(e.getPosition())) return;
+  for (auto* id : { &minId, &maxId })
+    if (auto* pr = proc.apvts.getParameter(*id)) {
+      pr->beginChangeGesture();
+      pr->setValueNotifyingHost(pr->getDefaultValue());
+      pr->endChangeGesture();
+    }
+}
+
 // ---- Module page -----------------------------------------------------------
 
 ModulePage::ModulePage(GrimoireProcessor& p, int slotIndex)
@@ -519,10 +650,23 @@ ModulePage::ModulePage(GrimoireProcessor& p, int slotIndex)
       addAndMakeVisible(*c->label);
       c->id = item.id;
       c->combo = std::make_unique<juce::ComboBox>();
-      if (auto* prm = dynamic_cast<juce::AudioParameterChoice*>(p.apvts.getParameter(P(item.id))))
-        c->combo->addItemList(prm->choices, 1);
+      auto* prm = dynamic_cast<juce::AudioParameterChoice*>(p.apvts.getParameter(P(item.id)));
       addAndMakeVisible(*c->combo);
-      c->aC = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment>(p.apvts, P(item.id), *c->combo);
+      if (item.id == "wrp_carrier" && prm != nullptr) {
+        // v1.4: the menu shows the waves in a musical order (the FM family together) while the saved values keep
+        // their append-only order: items are linked by id (= value + 1), never by position.
+        for (int v : params::carrierMenuOrder())
+          if (v < prm->choices.size()) c->combo->addItem(prm->choices[v], v + 1);
+        auto* box = c->combo.get();
+        c->aP = std::make_unique<juce::ParameterAttachment>(
+            *prm, [box](float v) { box->setSelectedId(juce::roundToInt(v) + 1, juce::dontSendNotification); }, nullptr);
+        auto* att = c->aP.get();
+        box->onChange = [box, att] { if (box->getSelectedId() > 0) att->setValueAsCompleteGesture(float(box->getSelectedId() - 1)); };
+        att->sendInitialUpdate();
+      } else {
+        if (prm != nullptr) c->combo->addItemList(prm->choices, 1);
+        c->aC = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment>(p.apvts, P(item.id), *c->combo);
+      }
     } else {
       c->toggle = std::make_unique<juce::ToggleButton>(item.label);
       c->toggle->setColour(juce::ToggleButton::tickColourId, col);
@@ -537,6 +681,19 @@ ModulePage::ModulePage(GrimoireProcessor& p, int slotIndex)
     if (c->label) c->label->setTooltip(tip);
     controls.push_back(std::move(c));
   }
+  // v1.6: Sediment's Pitch and Pan Spread get a Min / Max dial in place of their plain knobs.
+  if (id == mmfx::MODULE_GLITCH)
+    for (auto& c : controls)
+      if (c->id == "sed_pitch" || c->id == "sed_pan") {
+        const bool pitch = c->id == "sed_pitch";
+        c->slider->setVisible(false);
+        auto cell = std::make_unique<RangeCell>(p, P(pitch ? "sed_pmin" : "sed_panl"), P(pitch ? "sed_pmax" : "sed_panr"),
+                                                pitch ? 24.0f : 1.0f, pitch ? 24.0f : 1.0f, pitch, col);
+        cell->setTips(params::tooltip(c->id.toRawUTF8()), params::tooltip(pitch ? "sed_pmin" : "sed_panl"), params::tooltip(pitch ? "sed_pmax" : "sed_panr"));
+        addAndMakeVisible(*cell);
+        rangeCells.push_back(std::move(cell));
+        rangeOwner.push_back(c->id);
+      }
   // Visual feedback.
   auto& chain = p.getChain();
   auto sr = [&p] { return p.getSampleRate() > 0 ? p.getSampleRate() : 48000.0; };
@@ -581,6 +738,14 @@ ModulePage::ModulePage(GrimoireProcessor& p, int slotIndex)
           return [this, &apv, &v, id] { return apv.getRawParameterValue(onId())->load() > 0.5f ? v.load() : apv.getRawParameterValue(P(id))->load(); };
         };
         ov->carrier = [this, &apv] { return juce::roundToInt(apv.getRawParameterValue(P("wrp_carrier"))->load()); };
+        ov->alt = [this, &apv] {
+          if (juce::roundToInt(apv.getRawParameterValue(P("wrp_mode"))->load()) != 1) return -1.0f;
+          return apv.getRawParameterValue(P("wrp_algo"))->load();
+        };
+        ov->fmLaw = [this, &apv] {
+          if (juce::roundToInt(apv.getRawParameterValue(P("wrp_mode"))->load()) != 1) return int(mmfx::FM_LEGACY);
+          return mmfx::fmLawFromKnob(apv.getRawParameterValue(P("wrp_algo"))->load());
+        };
         ov->pw = live(wm.livePw, "wrp_pw");
         ov->wtPos = live(wm.liveWtPos, "wrp_wtpos");
         ov->shape = live(wm.liveShape, "wrp_shape");
@@ -705,8 +870,38 @@ void ModulePage::timerCallback() {
     const int mode = val("wrp_mode"), notes = val("wrp_notes"), carrier = val("wrp_carrier");
     hitActive = mode != 0;
     dim([&](const juce::String& id) { return params::metamorphActive(id, mode, notes, carrier); });
+    {  // v1.3: in Synth with an FM wave the Algorithm knob picks the FM type: its label says which.
+      juce::String algoLabel = "Algorithm";
+      const float algo = apv.getRawParameterValue(P("wrp_algo"))->load();
+      if (mode == 1 && mmfx::oscIsFm(carrier)) {
+        static const char* laws[] = { "Expo FM", "Linear FM", "Thru-Zero FM" };
+        algoLabel = laws[mmfx::fmLawFromKnob(algo)];
+      } else if (mode == 1 && mmfx::oscHasAltKnob(carrier)) {  // v1.4: the knob's job on this wave
+        static const char* pd[] = { "PD Saw", "PD Pulse", "PD Reso" };
+        static const char* voicing[] = { "Close", "1st Inversion", "2nd Inversion", "Open" };
+        switch (carrier) {
+          case mmfx::OSC_SQUARE: algoLabel = "Sub"; break;
+          case mmfx::OSC_SUPERSAW: algoLabel = "Mix"; break;
+          case mmfx::OSC_FOLD: algoLabel = "Symmetry"; break;
+          case mmfx::OSC_FORMANT: algoLabel = "Width"; break;
+          case mmfx::OSC_HARMONICS: algoLabel = "Odd / Even"; break;
+          case mmfx::OSC_CHORD: algoLabel = voicing[std::min(3, int(algo * 4.0f))]; break;
+          case mmfx::OSC_PHASEDIST: algoLabel = pd[mmfx::pdTypeFromKnob(algo)]; break;
+          default: break;
+        }
+      }
+      for (auto& c : controls)
+        if (c->id == "wrp_algo" && c->label->getText() != algoLabel) c->label->setText(algoLabel, juce::dontSendNotification);
+    }
     if (carrier * 10 + mode != shownCarrier) {
       shownCarrier = carrier * 10 + mode;
+      for (auto& c : controls) {  // v1.3: tips that follow the mode and the wave
+        juce::String tip = params::morphicTip(c->id, mode, carrier);
+        if (tip.isEmpty() && (c->id == "wrp_shape" || c->id == "wrp_timbre" || c->id == "wrp_algo")) tip = params::tooltip(c->id);
+        if (tip.isEmpty()) continue;
+        if (c->slider) c->slider->setTooltip(tip);
+        if (c->label) c->label->setTooltip(tip);
+      }
       const bool wt = carrier == 5;
       // Wave Shape, Pulse Width and WT Position share one place: the one this wave uses shows.
       const juce::String shown = carrier == 4 ? "wrp_pw" : wt ? "wrp_wtpos" : "wrp_shape";
@@ -804,6 +999,18 @@ void ModulePage::paint(juce::Graphics& g) {
   g.setColour(kDim);
   g.setFont(juce::FontOptions(12.5f));
   g.drawFittedText(blurb, 22, 38, getWidth() - 44, 32, juce::Justification::topLeft, 2);
+  // Knob group headings (Magma): small caps name with a hairline either side.
+  for (const auto& gb : groupBoxes) {
+    auto b = gb.first.toFloat();
+    g.setFont(juce::FontOptions(11.5f, juce::Font::bold));
+    const float tw = juce::GlyphArrangement::getStringWidth(g.getCurrentFont(), gb.second) + 16.0f;
+    const float y = b.getCentreY();
+    g.setColour(accent(moduleId).withAlpha(0.45f));
+    g.drawHorizontalLine(int(y), b.getX(), b.getCentreX() - tw * 0.5f);
+    g.drawHorizontalLine(int(y), b.getCentreX() + tw * 0.5f, b.getRight());
+    g.setColour(accent(moduleId).interpolatedWith(kText, 0.35f));
+    g.drawText(gb.second, b, juce::Justification::centred);
+  }
 }
 
 void ModulePage::resized() {
@@ -863,6 +1070,32 @@ void ModulePage::resized() {
   }
   area.removeFromBottom(8);
 
+  // v1.5 Magma: two rows in groups. Cutoff Resonance Drive | ENVELOPE FOLLOWER Amount Threshold Release,
+  // then ENVELOPE Attack Decay Sustain Release Env Amount.
+  groupBoxes.clear();
+  if (moduleId == mmfx::MODULE_FILTER) {
+    const int cw = area.getWidth() / 6;
+    const int head = 18;
+    const int ch = std::min((area.getHeight() - 2 * head) / 2, 124);
+    auto rowArea = [&](int r) { return juce::Rectangle<int>(area.getX(), area.getY() + r * (ch + head) + head, area.getWidth(), ch); };
+    auto place = [&](const char* id, int r, int col) {
+      for (auto& c : controls)
+        if (c->id == id) {
+          auto row = rowArea(r);
+          auto cell = juce::Rectangle<int>(row.getX() + col * cw, row.getY(), cw, ch).reduced(6, 2);
+          c->label->setBounds(cell.removeFromTop(18));
+          c->slider->setBounds(cell);
+        }
+    };
+    place("flt_cutoff", 0, 0); place("flt_res", 0, 1); place("flt_drive", 0, 2);
+    place("flt_env", 0, 3); place("flt_thresh", 0, 4); place("flt_release", 0, 5);
+    place("flt_eatk", 1, 0); place("flt_edec", 1, 1); place("flt_esus", 1, 2); place("flt_erel", 1, 3); place("flt_eamt", 1, 4);
+    groupBoxes.push_back({ juce::Rectangle<int>(area.getX() + 3 * cw + 6, rowArea(0).getY() - head, 3 * cw - 12, head), "ENVELOPE FOLLOWER" });
+    groupBoxes.push_back({ juce::Rectangle<int>(area.getX() + 6, rowArea(1).getY() - head, 5 * cw - 12, head), "ENVELOPE" });
+    repaint();
+    return;
+  }
+
   // Knob grid (Pulse Width and WT Position sit in Wave Shape's place).
   auto shared = [this](const Control& c) { return moduleId == mmfx::MODULE_WARPS && (c.id == "wrp_wtpos" || c.id == "wrp_pw"); };
   int nKnobs = 0;
@@ -889,6 +1122,8 @@ void ModulePage::resized() {
     cell = cell.reduced(6, 2);
     c->label->setBounds(cell.removeFromTop(18));
     c->slider->setBounds(cell);
+    for (size_t k = 0; k < rangeOwner.size(); ++k)
+      if (rangeOwner[k] == c->id) rangeCells[k]->setBounds(cell);
     ++i;
   }
 }
@@ -897,7 +1132,7 @@ void ModulePage::resized() {
 
 static constexpr int kSamplerPage = 5;
 
-GrimoireView::GrimoireView(GrimoireProcessor& p) : proc(p) {
+GrimoireView::GrimoireView(GrimoireProcessor& p) : proc(p), info(p) {
   setLookAndFeel(&look);
   for (int id = 0; id < Chain::kSlots; ++id) {
     cards.push_back(std::make_unique<SlotCard>(*this, p, id));
@@ -927,9 +1162,6 @@ GrimoireView::GrimoireView(GrimoireProcessor& p) : proc(p) {
   outGain.setTooltip(params::tooltip("out_gain"));
   resetOrder.setTooltip("Put the modules back in the default order: Erosion > Magma > Morphic > Plangent > Sediment.");
 
-  info.setColour(juce::Label::textColourId, kDim);
-  info.setJustificationType(juce::Justification::centred);
-  info.setTooltip("Recursive's processing delay. Your DAW compensates for it automatically.");
   addAndMakeVisible(info);
 
   resetOrder.onClick = [this] { proc.changeOrder(Chain::defaultOrder()); layoutCards(); };
@@ -1089,7 +1321,99 @@ void GrimoireView::updateModRings() {
   walk(&outGain);
 }
 
+// ---- Several sources on one knob: a small amount knob for each (Vital style) --------------------
+class ModAmountStrip : public juce::Component {
+ public:
+  explicit ModAmountStrip(GrimoireProcessor& p) : proc(p) { setInterceptsMouseClicks(true, true); }
+  // Rebuilds for the rows (matrix rows) that target the knob.
+  void setRows(const std::vector<int>& r, const juce::String& targetName) {
+    if (r == rows && name == targetName) return;
+    rows = r; name = targetName;
+    knobs.clear(); atts.clear();
+    for (int row : rows) {
+      const int src = juce::roundToInt(proc.apvts.getRawParameterValue(params::rowId(row, "src"))->load()) - 1;
+      auto k = std::make_unique<juce::Slider>(juce::Slider::RotaryHorizontalVerticalDrag, juce::Slider::NoTextBox);
+      k->setColour(juce::Slider::rotarySliderFillColourId, ModPanel::slotColour(juce::jlimit(0, GrimoireProcessor::kMods - 1, src)));
+      k->setTooltip("Mod " + juce::String(src + 1) + " > " + name + ": how much (double-click = 50%). Right-click the big knob to remove or bypass it.");
+      k->setDoubleClickReturnValue(true, 0.5);
+      atts.push_back(std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(proc.apvts, params::rowId(row, "amt"), *k));
+      addAndMakeVisible(*k);
+      knobs.push_back(std::move(k));
+    }
+    setSize(kCell * int(rows.size()) + 8, kCell + 8);
+    resized();
+  }
+  int count() const { return int(rows.size()); }
+  void paint(juce::Graphics& g) override {
+    auto r = getLocalBounds().toFloat().reduced(1.0f);
+    g.setColour(theme::screen.withAlpha(0.96f));
+    g.fillRoundedRectangle(r, 5.0f);
+    g.setColour(theme::brass.withAlpha(0.6f));
+    g.drawRoundedRectangle(r, 5.0f, 1.0f);
+    for (size_t i = 0; i < rows.size(); ++i) {
+      const bool byp = proc.apvts.getRawParameterValue(params::rowId(rows[i], "byp"))->load() > 0.5f;
+      if (!byp) continue;
+      g.setColour(theme::bg.withAlpha(0.55f));  // a bypassed source is dimmed
+      g.fillRect(knobs[i]->getBounds());
+    }
+  }
+  void resized() override {
+    for (size_t i = 0; i < knobs.size(); ++i) knobs[i]->setBounds(4 + int(i) * kCell, 4, kCell, kCell);
+  }
+  static constexpr int kCell = 28;
+
+ private:
+  GrimoireProcessor& proc;
+  std::vector<int> rows;
+  juce::String name;
+  std::vector<std::unique_ptr<juce::Slider>> knobs;
+  std::vector<std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment>> atts;
+};
+
+int GrimoireView::amountStripShowing() const { return amountStrip && amountStrip->isVisible() ? amountStrip->count() : 0; }
+
+void GrimoireView::updateAmountStrip() {
+  if (!amountStrip) {
+    amountStrip = std::make_unique<ModAmountStrip>(proc);
+    addChildComponent(*amountStrip);
+  }
+  auto* under = forcedKnob != nullptr ? forcedKnob : juce::Desktop::getInstance().getMainMouseSource().getComponentUnderMouse();
+  ModSlider* knob = nullptr;
+  bool onStrip = false;
+  for (auto* c = under; c != nullptr; c = c->getParentComponent()) {
+    if (c == amountStrip.get()) { onStrip = true; break; }
+    if (auto* ms = dynamic_cast<ModSlider*>(c)) { knob = ms; break; }
+  }
+  if (onStrip) return;  // keep it while the pointer is on it
+  if (knob != nullptr && knob->isVisible() && knob->getComponentID().isNotEmpty()) {
+    const auto& dests = params::modDestinations();
+    int dest = -1;
+    for (size_t i = 0; i < dests.size(); ++i) if (dests[i] == knob->getComponentID()) { dest = int(i); break; }
+    std::vector<int> rows;
+    if (dest >= 0)
+      for (int r = 0; r < GrimoireProcessor::kRows; ++r)
+        if (juce::roundToInt(proc.apvts.getRawParameterValue(params::rowId(r, "dst"))->load()) == dest + 1 &&
+            juce::roundToInt(proc.apvts.getRawParameterValue(params::rowId(r, "src"))->load()) > 0)
+          rows.push_back(r);
+    if (rows.size() >= 2) {
+      amountStrip->setRows(rows, proc.apvts.getParameter(knob->getComponentID())->getName(64));
+      auto kb = getLocalArea(knob->getParentComponent(), knob->getBounds());
+      int x = kb.getCentreX() - amountStrip->getWidth() / 2;
+      int y = kb.getBottom() + 14;  // below the value read-out
+      x = juce::jlimit(0, std::max(0, getWidth() - amountStrip->getWidth()), x);
+      if (y + amountStrip->getHeight() > getHeight()) y = kb.getY() - amountStrip->getHeight() + 4;
+      amountStrip->setTopLeftPosition(x, y);
+      amountStrip->toFront(false);
+      amountStrip->setVisible(true);
+      amountStrip->repaint();
+      return;
+    }
+  }
+  if (amountStrip->isVisible()) amountStrip->setVisible(false);
+}
+
 GrimoireView::~GrimoireView() {
+  amountStrip.reset();
   keyWindow.reset();
   setLookAndFeel(nullptr);
 }
@@ -1463,8 +1787,7 @@ void GrimoireView::timerCallback() {
   }
   if (proc.getOrder() != shownOrder) layoutCards();  // e.g. state restored by the host, or undo
   if (proc.typesVersion.load() != shownTypesVersion) typesChanged();
-  float ms = 1000.0f * float(proc.latencySamples.load()) / float(std::max(1.0, proc.getSampleRate()));
-  info.setText("latency " + juce::String(ms, 1) + " ms", juce::dontSendNotification);
+  info.refresh();
   if (proc.getSampleName() != shownSample) updateSampleButton();  // e.g. a project was loaded
   const float sp = proc.getPlayer().loopPhase.load();
   if (!shownSample.isEmpty() && std::abs(sp - shownSamplePos) > 0.001f) {
@@ -1476,6 +1799,7 @@ void GrimoireView::timerCallback() {
   updateUndoButtons();
   updateTip();
   updateModRings();
+  updateAmountStrip();
   setupStandaloneWindow();
 }
 // ---- Resizable window ------------------------------------------------------
@@ -1573,4 +1897,108 @@ void GrimoireEditor::resized() {
     proc.apvts.state.setProperty("uiScale", currentPercent(), nullptr);
     view.showSize(currentPercent(), currentPercent());
   }
+}
+
+// ---- v1.3: footer tempo ----
+TempoBox::TempoBox(GrimoireProcessor& p) : proc(p) {
+  setJustificationType(juce::Justification::centred);
+  setFont(juce::FontOptions(15.0f, juce::Font::bold));
+  setEditable(false, true, false);
+  setMouseCursor(juce::MouseCursor::UpDownResizeCursor);
+  onTextChange = [this] {
+    const double v = getText().retainCharacters("0123456789.,").replaceCharacter(',', '.').getDoubleValue();
+    if (v >= 20.0 && editable()) { begin(); setTempo(v); end(); }
+    refresh();
+  };
+  refresh();
+}
+
+bool TempoBox::editable() const {
+  if (edition::kCore) return !proc.hostHasTempo.load();
+  return !proc.samplerSynced.load();
+}
+
+double TempoBox::current() const {
+  auto raw = [this](const char* id) { return double(proc.apvts.getRawParameterValue(id)->load()); };
+  if (edition::kCore) return proc.hostHasTempo.load() ? double(proc.hostBpm.load()) : raw("sed_bpm");
+  if (proc.samplerSynced.load()) return double(proc.hostBpm.load());
+  if (juce::roundToInt(raw("smp_sync")) == 1) return raw("smp_bpm");
+  const double own = proc.ownTempo();  // Own (or DAW without a DAW): the sample's own tempo
+  return own > 0.0 ? own : 120.0;
+}
+
+void TempoBox::refresh() {
+  if (isBeingEdited()) return;
+  const bool ed = editable();
+  setColour(juce::Label::textColourId, ed ? theme::brass : kDim);
+  setText(juce::String(current(), 1) + " BPM", juce::dontSendNotification);
+  setTooltip(ed ? juce::String("Tempo. Double-click to type it, scroll (Shift = fine) or drag up / down to change it.")
+                    + (edition::kCore ? "" : " Changing it sets the sampler's Sync to Free.")
+                : juce::String("Tempo, following your DAW."));
+}
+
+void TempoBox::begin() {
+  if (inGesture) return;
+  inGesture = true;
+  const char* id = edition::kCore ? "sed_bpm" : "smp_bpm";
+  if (!edition::kCore) {
+    auto* sync = proc.apvts.getParameter("smp_sync");
+    if (juce::roundToInt(sync->convertFrom0to1(sync->getValue())) != 1) {
+      // Keep the tempo it plays at now, then switch to Free so the box can change it.
+      auto* bpm = proc.apvts.getParameter("smp_bpm");
+      const double now = current();
+      bpm->beginChangeGesture(); bpm->setValueNotifyingHost(bpm->convertTo0to1(float(now))); bpm->endChangeGesture();
+      sync->beginChangeGesture(); sync->setValueNotifyingHost(sync->convertTo0to1(1.0f)); sync->endChangeGesture();
+    }
+  }
+  proc.apvts.getParameter(id)->beginChangeGesture();
+}
+
+void TempoBox::end() {
+  if (!inGesture) return;
+  inGesture = false;
+  proc.apvts.getParameter(edition::kCore ? "sed_bpm" : "smp_bpm")->endChangeGesture();
+}
+
+void TempoBox::setTempo(double bpm) {
+  auto* q = proc.apvts.getParameter(edition::kCore ? "sed_bpm" : "smp_bpm");
+  q->setValueNotifyingHost(q->convertTo0to1(float(bpm)));
+  refresh();
+}
+
+void TempoBox::mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetails& w) {
+  if (!editable() || isBeingEdited()) return;
+  const float d = std::abs(w.deltaY) > std::abs(w.deltaX) ? w.deltaY : -w.deltaX;
+  if (d == 0.0f) return;
+  const double stepSize = e.mods.isShiftDown() ? 0.1 : 1.0;
+  begin();
+  const bool up = (d > 0) != w.isReversed;
+  const double now = current();
+  // Whole BPM per notch (Shift = 0.1); from an in-between tempo it goes to the next whole value.
+  const double next = up ? std::floor(now / stepSize + 1e-6) * stepSize + stepSize
+                         : std::ceil(now / stepSize - 1e-6) * stepSize - stepSize;
+  setTempo(std::round(next / stepSize) * stepSize);
+  startTimer(600);  // one undo step per burst of scrolling
+}
+
+void TempoBox::timerCallback() { stopTimer(); end(); }
+
+void TempoBox::mouseDown(const juce::MouseEvent& e) {
+  juce::Label::mouseDown(e);
+  dragStart = current();
+}
+
+void TempoBox::mouseDrag(const juce::MouseEvent& e) {
+  if (!editable() || isBeingEdited() || std::abs(e.getDistanceFromDragStartY()) < 3) return;
+  begin();
+  const bool fine = e.mods.isShiftDown();  // whole BPM steps; Shift = 0.1 steps
+  const double per = fine ? 0.02 : 0.25;  // BPM per pixel
+  const double q = fine ? 10.0 : 1.0;
+  setTempo(std::round((dragStart - e.getDistanceFromDragStartY() * per) * q) / q);
+}
+
+void TempoBox::mouseUp(const juce::MouseEvent& e) {
+  const bool dragged = inGesture;
+  end();
+  if (!dragged) juce::Label::mouseUp(e);
 }

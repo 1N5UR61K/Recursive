@@ -16,7 +16,7 @@ IS_SYNTH, input bus optional; called "Recursive Sampler" up to v1.0.4; **no subt
 ("Sourcery Audio" was dropped: clashes with an existing audio brand; vendor shown in DAWs = "Recursive"; the hidden
 manufacturer code `Srcy` and bundle id stay so sessions still load). It will later become the FX
 section of **Sourcerer** (possible new name: "Sourceweaver"), the owner's 64×64 grid sample sequencer (a separate
-project). Version 1.2.0 (`project(MMFX VERSION ...)` in the top CMakeLists; if the exe still shows the old version,
+project). Version 1.7.0 (`project(MMFX VERSION ...)` in the top CMakeLists; if the exe still shows the old version,
 delete `build/plugin/Recursive_artefacts/JuceLibraryCode/Recursive_resources.rc` and rebuild). The plugin code `Grmr` and bundle id were kept, so old DAW sessions still find it.
 Internal C++ class names still say `Grimoire*` (not visible to users; fine to leave).
 
@@ -221,6 +221,67 @@ Based on the owner's mood board (dark concrete, brass, phosphor CRT, occult geom
   (now returns by value) builds the scale from that (empty = root only). UI: a "Notes" button appears beside the
   Scale menu when a user scale is picked and opens `ScaleKeys` (one-octave keyboard in a CallOutBox, "Copy a scale...",
   "Root only"; each click = one undo step). Test: `checkUserScales` + `ui_2_user_scale.png`.
+
+- v1.3: **Synced modulators follow the sampler's tempo without a DAW**: the instrument (not Core) uses the sampler's
+  clock whenever the sampler isn't DAW-synced, even with Live input (`idleClockPpq_`, `samplerBpm` in processBlock;
+  before, live input fell back to Sediment's Free BPM). `checkModFollowsSamplerTempo` (LFO/AD/Shape/Step, sample + live,
+  120 -> 60 BPM). **Footer tempo** `TempoBox` replaces the latency read-out: double-click to type, scroll (Shift fine,
+  one undo step per burst) or drag; instrument edits `smp_bpm` and switches `smp_sync` to Free; read-only while the
+  sampler follows the DAW; Core edits `sed_bpm` (read-only with a DAW tempo). **Play button** fills bright while playing.
+  **Morphic FM**: carrier list appended "FM Stack", "FM Bell", "FM Duo" (ids 15-17, `oscIsFm`); in Synth mode (only) the
+  Algorithm knob picks the FM type by thirds (`fmLawFromKnob`: Expo / Linear / Through-zero; label shows it) via
+  `OscVoice::fmLaw` + `OscVoice::fm()` (true frequency modulation, own operator phases); Cross-mod and Both keep the
+  old phase-modulated FM (`FM_LEGACY`). Wave Shape / Timbre / Algorithm tips depend on mode + wave (`params::morphicTip`).
+  **Step Mod Random** button + algorithm menu (Free / Walk / Gates / Melodic) in the 4th knob column, one undo step.
+
+- v1.4: **Morphic Synth is pure at Timbre 0%**: the fold `sin(pi/2*osc*drive)` bent even a sine at drive 1; now the fold
+  fades in over Timbre 0..25% (Square still skips it). **Algorithm knob jobs** in Synth mode (`OscVoice::alt`, smoothed
+  `alt_`, -1 = unused/old sound in Cross-mod/Both; `oscHasAltKnob`): Square = Sub (square an octave down), Supersaw =
+  Mix (detuned saws vs centre), Fold = Symmetry (bias before folding, DC removed), Formant = Width (grain length),
+  Harmonics = Odd / Even, Chord = Voicing (close / 1st / 2nd inversion / open), Phase Dist = type by thirds (Saw / Pulse /
+  Resonance, `pdTypeFromKnob`). Not on Sine/Triangle/Saw/Wavetable/Sync/Noise (nothing natural). Knob label + tip follow.
+  **Wave menu order** `params::carrierMenuOrder()` (FM family under FM), linked by item id via `ParameterAttachment`
+  (`Control::aP`); values stay append-only. FM tip shortened. Play button: lit body, triangle/PLAY in near-white green.
+  Footer tempo: scroll and drag move in whole BPM (Shift = 0.1); from an in-between tempo a notch lands on the next whole.
+
+- v1.5: **Magma Resonance** knob -> `FilterModule::resonanceCurve(model, knob)`: each model's own onset (measured: MS-20 /
+  Polivoks 0.962, Ladder 0.931, Diode ~0.78 at high cutoffs, old scale) is reached only above 99.5% (shows "100%"); below
+  that it rings and dies away (`mmfx_render` "magma ... 99% res -300 dB"). Comb unchanged. The response drawing uses it too.
+  **Magma ADSR** `flt_eatk/edec/esus/erel/eamt` (+-5 oct; analog-style curves; attack aims at 1.3): MIDI notes (ctx noteOn /
+  gate, block accurate) or, while no MIDI has come in (`ctx.midiActive` false), audio hits (`OnsetTrigger`, gate held until
+  the level falls 12 dB under the hit). Targets appended at the END of `modDestinations()` with their slot clones after them.
+  Page: Magma lays out its knobs in two groups (`ModulePage::groupBoxes`, headings "ENVELOPE FOLLOWER" / "ENVELOPE"); the
+  follower knobs are labelled Amount / Threshold / Release (param names "Magma Follower ..."; ids unchanged). Magma accent =
+  orange-red 0xffff7326. **Note retrig** per modulator `mod<i>_retrig` (default off, also for old sessions): notes restart
+  LFO/AD/Shape/Step only when on (one-shot Shape always). Synced + running + a note: `Modulator::syncAnchor_` = that ppq, so
+  the cycle restarts at the note but stays in tempo; transport start clears it (song grid). Mod Type tip shortened.
+  Tests: `checkNoteRetrigger` (free/synced x on/off), `mmfx_render` magma lines.
+
+- v1.6: **Sediment Pitch / Pan Spread have Min and Max** (owner's request; Livecut's source was NOT read, it is GPL and its
+  repo isn't reachable from the cloud). Behaviour: every cut / roll picks its pitch in [pitchMin, pitchMax] and its pan in
+  [-panLeft, +panRight]. New params `sed_pmin` (-24..0), `sed_pmax` (0..24), `sed_panl`, `sed_panr` (0..1, default 0.2 each);
+  `GlitchModule::Params` has `pitchMin/pitchMax/panLeft/panRight` (old `panSpread` / `pitch` removed). The old `sed_pitch` /
+  `sed_pan` params stay for old sessions and matrix rows as plain offsets (sed_pitch splits into the min / max side,
+  `sed_pan - 0.2` is added to both pan reaches), so old sessions sound the same. New ids are appended at the END of
+  `modDestinations()` (+ slot clones). UI: `RangeCell` (PluginEditor.*) replaces those two knobs: a round dial with two arcs
+  from the top centre (drag = both ends together, double-click = reset) and two small `ModSlider`s (Min / Max, right-click to
+  modulate, live rings) shown on hover. The old plain knobs stay hidden but built (layout unchanged). Not done: the Vital-style
+  per-source amount knobs under every knob (shown by the owner as a possible general solution; he asked only for these two).
+  Tests: `mmfx_render` "sediment pan" (a one-sided pan stays on its side), `ui_4_range(_hover).png`.
+
+- v1.7: **Wave editor**: plain drag before slicing = scrub the playhead (`SamplePlayer::requestSeek`, free clock only; Play starts from the last seek, `startPpq_`),
+  Ctrl + drag = selection box, double-click = jump the playhead. Sliced + plain drag still moves a slice. **Loop bar** snaps to the Grid
+  quantize (state property `loopSnap`, default on; Alt while dragging = free); right-click the bar: Snap to grid / **Crop to loop**
+  (`GrimoireProcessor::cropToLoop`, undoable `SampleAction`, WAV in Documents\Recursive\Crops, keeps its share of the beats). No separate
+  sample start/end markers (the loop already trims; asked the owner about phraseFlow-style ones). **Hitpoints**: Sensitivity is now a level
+  threshold relative to the loudest point (0 = within 6 dB, 1 = down to -54 dB) plus the tuned onset rise eased a little (`SamplePlayer::hitCuts`).
+  **Sediment Pan big dial** moved only Min: the pan Min param is 0..1 (not negative like pitch), fixed in `RangeCell::setBoth`.
+  **Resampler**: second button = **Clear** (`RetroRecorder::requestClear`, keeps running); highlight bug fixed (the whole capture was highlighted so a
+  plain drag started a drag-out); plain drag = pre-listen only while pressed (`GrimoireProcessor::startScrub/stopScrub`, reads `capture_`), leaving the
+  strip with it starts the drag-out; Ctrl + drag highlights; Ctrl + scroll zoom, Shift + scroll scrolls (`viewA/viewB`). `rs_src` = Output / Input(hidden,
+  = Output) / **Sampler only** (dry sampler before the mix) / **Wet** (chain output minus the dry input delayed by the chain latency); the menu shows
+  item ids 1..3 for values 0, 2, 3. **Modulation bypass**: new param `mm<r>_byp` per matrix row (right-click a knob > Bypass Mod N / all). **Several sources
+  on one knob**: hovering it shows `ModAmountStrip` (GrimoireView::updateAmountStrip): one small amount knob per source in the slot colours (bound to `mm<r>_amt`).
 
 ## Rules that must not be broken
 - **Never show Mutable Instruments product names** (Warps, Rings, Beads…) in the UI or parameter names. Keep the

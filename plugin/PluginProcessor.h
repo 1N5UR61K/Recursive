@@ -1,4 +1,5 @@
 #pragma once
+#include <thread>
 #include <array>
 #include <atomic>
 #include <memory>
@@ -111,6 +112,8 @@ class GrimoireProcessor : public juce::AudioProcessor, private juce::AudioProces
   int countSilent(const std::vector<int>& positions);
   // Play / Stop when the sampler is not following the DAW (Free, or no DAW tempo).
   void setFreePlaying(bool p) { freePlay_.store(p); }
+  bool cropToLoop();  // the loop region becomes the whole sample, the rest is deleted (undoable)
+  void seekPlayhead(float frac) { player_.requestSeek(frac); }  // free clock only
   bool isFreePlaying() const { return freePlay_.load(); }
   std::atomic<bool> samplerSynced { false };      // audio thread: following the DAW transport now
   // Audition (preview in the file browser): plays a file straight to the output.
@@ -133,7 +136,13 @@ class GrimoireProcessor : public juce::AudioProcessor, private juce::AudioProces
   bool isResamplePaused() const { return recorder_.isPaused(); }
   mmfx::RetroRecorder& getRecorder() { return recorder_; }
   const juce::AudioBuffer<float>* getCapture(double& rate) const { rate = captureRate_; return capture_.getNumSamples() > 0 ? &capture_ : nullptr; }
-  void clearCapture() { capture_.setSize(2, 0); }
+  void clearCapture() { stopScrub(); capture_.setSize(2, 0); }
+  // Empties the rolling buffer while it keeps running (audio thread does it at the next block).
+  void clearRolling() { recorder_.requestClear(); }
+  // Pre-listen on the capture: plays from `frame` while held (message thread).
+  void startScrub(int frame) { scrubReq_.store(double(frame)); scrubOn_.store(true); }
+  void stopScrub() { scrubOn_.store(false); for (int i = 0; i < 2000 && audBusy_.load(); ++i) std::this_thread::yield(); }
+  std::atomic<float> scrubPos { 0.0f };  // frames (UI)
   // Writes capture frames [start, end) to a WAV. No target = a new file in
   // Documents/Recursive/Resamples. Returns the file ({} on failure).
   juce::File writeCapture(int start, int end, juce::File target = {});
@@ -171,6 +180,7 @@ class GrimoireProcessor : public juce::AudioProcessor, private juce::AudioProces
   int freeModRow() const;  // first unused matrix row, -1 = full
   float polarised(int mod) const;  // output after the Unipolar / Bipolar switch
   std::array<std::atomic<float>*, kMods> modBipRaw_ {};
+  std::array<std::atomic<float>*, kMods> modRetrigRaw_ {};
   // Sets a matrix row (source 0..kMods, target = modDestinations index + 1) as one undo step.
   void setModRow(int row, int src, int dst, float amount, const juce::String& undoName);
   mmfx::Modulator& modulator(int i) { return mods_[size_t(i)]; }
@@ -190,7 +200,7 @@ class GrimoireProcessor : public juce::AudioProcessor, private juce::AudioProces
   void writeModDataToState(int i);
   void loadWavetableFromState();
   void installWavetable(std::unique_ptr<mmfx::Wavetable> w, const juce::String& path, const juce::String& name, int slot);
-  void runModulation(int len, const mmfx::ModClock& clock, bool retrigger, bool paused);
+  void runModulation(int len, const mmfx::ModClock& clock, bool noteOn, bool restart, bool paused);
   bool modWasPaused_ = false;
   float modded(const std::atomic<float>* raw, float plain) const;
   std::array<mmfx::Modulator, kMods> mods_;
@@ -212,7 +222,7 @@ class GrimoireProcessor : public juce::AudioProcessor, private juce::AudioProces
     std::atomic<float>* macro;
   };
   std::array<ModRaw, kMods> modRaw_ {};
-  struct RowRaw { std::atomic<float>* src; std::atomic<float>* dst; std::atomic<float>* amt; };
+  struct RowRaw { std::atomic<float>* src; std::atomic<float>* dst; std::atomic<float>* amt; std::atomic<float>* byp; };
   std::array<RowRaw, kRows> rowRaw_ {};
   double modFreePpq_ = 0.0;
   std::array<std::atomic<float>*, mmfx::Chain::kSlots> slotOnRaw_ {}, slotMixRaw_ {};
@@ -248,6 +258,7 @@ class GrimoireProcessor : public juce::AudioProcessor, private juce::AudioProces
   void parameterGestureChanged(int index, bool starting) override;
   std::map<int, float> gestureStart_;
   bool undoing_ = false;
+  double idleClockPpq_ = 0.0;  // the sampler's clock while the sample itself isn't playing in the sound
 
   mmfx::SamplePlayer player_;
   mmfx::RetroRecorder recorder_;
@@ -273,6 +284,10 @@ class GrimoireProcessor : public juce::AudioProcessor, private juce::AudioProces
   std::unique_ptr<LoadedSample> auditionOwned_;
   std::atomic<LoadedSample*> audition_ { nullptr };
   std::atomic<bool> audBusy_ { false };
+  std::atomic<bool> scrubOn_ { false };
+  std::atomic<double> scrubReq_ { -1.0 };
+  double scrubPos_ = 0.0;
+  float scrubFade_ = 0.0f;
   LoadedSample* audPlaying_ = nullptr;  // audio thread
   double audPos_ = 0.0;
   float audFade_ = 0.0f;
@@ -280,6 +295,8 @@ class GrimoireProcessor : public juce::AudioProcessor, private juce::AudioProces
   float liveW_ = 1.0f, smpW_ = 0.0f, scW_ = 0.0f;
   int source_ = 0;
   std::vector<float> smpL, smpR, sc2R;
+  std::vector<float> wetL_, wetR_, dryL_, dryR_;  // the signal before the chain, delayed by its latency (Wet resampling)
+  int dryW_ = 0;
 
   mmfx::Chain chain;
   std::array<std::atomic<int>, mmfx::Chain::kSlots> order_;

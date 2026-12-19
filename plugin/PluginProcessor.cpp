@@ -114,19 +114,31 @@ juce::AudioProcessorValueTreeState::ParameterLayout params::createLayout() {
         }
         pct(I("flt_res"), N("Magma Resonance"), 0.2f);
         pct(I("flt_drive"), N("Magma Drive"), 0.2f);
-        pct(I("flt_env"), N("Magma Env Amount"), 0.0f, -1.0f, 1.0f);
-        dbp(I("flt_thresh"), N("Magma Env Threshold"), -60.0f, 0.0f, -40.0f);
+        pct(I("flt_env"), N("Magma Follower Amount"), 0.0f, -1.0f, 1.0f);
+        dbp(I("flt_thresh"), N("Magma Follower Threshold"), -60.0f, 0.0f, -40.0f);
         {
           Range r(5.0f, 1000.0f, 0.1f);
           r.setSkewForCentre(120.0f);
-          p.push_back(std::make_unique<APF>(juce::ParameterID { I("flt_release"), 1 }, N("Magma Env Release"), r, 120.0f,
+          p.push_back(std::make_unique<APF>(juce::ParameterID { I("flt_release"), 1 }, N("Magma Follower Release"), r, 120.0f,
               attr([](float v) { return juce::String(juce::roundToInt(v)) + " ms"; })));
+        }
+        {  // v1.5: ADSR on the cutoff (MIDI notes, or audio hits when no MIDI has come in)
+          auto ms = attr([](float v) { return v < 10.0f ? juce::String(v, 1) + " ms" : v < 1000.0f ? juce::String(juce::roundToInt(v)) + " ms"
+                                                                                       : juce::String(v / 1000.0f, 2) + " s"; });
+          Range a(0.5f, 5000.0f, 0.01f); a.setSkewForCentre(40.0f);
+          p.push_back(std::make_unique<APF>(juce::ParameterID { I("flt_eatk"), 1 }, N("Magma ADSR Attack"), a, 3.0f, ms));
+          Range d(2.0f, 5000.0f, 0.1f); d.setSkewForCentre(300.0f);
+          p.push_back(std::make_unique<APF>(juce::ParameterID { I("flt_edec"), 1 }, N("Magma ADSR Decay"), d, 250.0f, ms));
+          pct(I("flt_esus"), N("Magma ADSR Sustain"), 0.0f);
+          p.push_back(std::make_unique<APF>(juce::ParameterID { I("flt_erel"), 1 }, N("Magma ADSR Release"), d, 150.0f, ms));
+          pct(I("flt_eamt"), N("Magma ADSR Amount"), 0.0f, -1.0f, 1.0f);
         }
         break;
       }
       case mmfx::MODULE_WARPS: {  // Morphic (cross-modulation, Warps DSP)
         choice(I("wrp_carrier"), N("Morphic Carrier"), { "Sine", "Triangle", "Saw", "Sidechain", "Square", "Wavetable",
-                                                         "Supersaw", "FM", "Sync", "Fold", "Formant", "Harmonics", "Chord", "Noise", "Phase Dist" }, 0);
+                                                         "Supersaw", "FM", "Sync", "Fold", "Formant", "Harmonics", "Chord", "Noise", "Phase Dist",
+                                                         "FM Stack", "FM Bell", "FM Duo" }, 0);
         pct(I("wrp_shape"), N("Morphic Wave Shape"), 0.5f);
         pct(I("wrp_pw"), N("Morphic Pulse Width"), 0.5f, 0.05f, 0.95f);
         pct(I("wrp_wtpos"), N("Morphic Wavetable Position"), 0.0f);
@@ -201,6 +213,13 @@ juce::AudioProcessorValueTreeState::ParameterLayout params::createLayout() {
             attr([](float v) { return (v > 0 ? "+" : "") + juce::String(v, 1) + " st"; })));
         pct(I("sed_crush"), N("Sediment Crush"), 0.0f);
         pct(I("sed_comb"), N("Sediment Comb"), 0.0f);
+        {  // v1.6: Pitch and Pan Spread have a Min and a Max end (sed_pitch / sed_pan stay as plain offsets for old sessions)
+          auto st = attr([](float v) { return (v > 0 ? "+" : "") + juce::String(v, 1) + " st"; });
+          p.push_back(std::make_unique<APF>(juce::ParameterID { I("sed_pmin"), 1 }, N("Sediment Pitch Min"), Range(-24.0f, 0.0f, 0.01f), 0.0f, st));
+          p.push_back(std::make_unique<APF>(juce::ParameterID { I("sed_pmax"), 1 }, N("Sediment Pitch Max"), Range(0.0f, 24.0f, 0.01f), 0.0f, st));
+          pct(I("sed_panl"), N("Sediment Pan Left"), 0.2f);
+          pct(I("sed_panr"), N("Sediment Pan Right"), 0.2f);
+        }
         if (slotIndex == type) {  // one Free BPM and Tempo mode for the whole plugin (also the sampler's free clock)
           num("sed_bpm", "Sediment Free BPM", 40.0f, 240.0f, 120.0f, 0.1f, " bpm");
           choice("sed_sync", "Sediment Tempo", { "DAW", "Free", "Own" }, 0);
@@ -244,7 +263,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout params::createLayout() {
   choice("smp_scale", "Sampler Scale", scaleNames(), 3);
   // Rolling resampler (keeps the last N seconds).
   choice("rs_len", "Resample Length", { "11 s", "30 s", "1 min", "2 min", "5 min", "11 min" }, 2);
-  choice("rs_src", "Resample Source", { "Output", "Input" }, 0);
+  choice("rs_src", "Resample Source", { "Output", "Input", "Sampler only", "Wet" }, 0);  // v1.7: Input is no longer offered (an old session using it records Output)
   // v1.2: the notes of the two user scales (bit k = k semitones above the root), shared by Morphic, Plangent and
   // the sampler. Edited with the keyboard next to the Scale menu.
   p.push_back(std::make_unique<juce::AudioParameterInt>(juce::ParameterID { "usr1_notes", 1 }, "User Scale 1 Notes", 0, 4095,
@@ -278,6 +297,8 @@ juce::AudioProcessorValueTreeState::ParameterLayout params::createLayout() {
       p.push_back(std::make_unique<APF>(juce::ParameterID { id("phase"), 1 }, nmf("Phase"), Range(0.0f, 1.0f, 0.0001f), 0.0f,
                                         attr([](float v) { return juce::String(juce::roundToInt(v * 360.0f)) + juce::String(juce::CharPointer_UTF8("\xc2\xb0")); })));
       p.push_back(std::make_unique<APB>(juce::ParameterID { id("rndph"), 1 }, nmf("Random Phase"), false));
+      // v1.5: MIDI notes restart the cycle only when this is on (off = runs on, free or in tempo).
+      p.push_back(std::make_unique<APB>(juce::ParameterID { id("retrig"), 1 }, nmf("Note Retrigger"), false));
       // v1.0.2: Unipolar (off: pushes the knob one way) / Bipolar (on: swings both ways around it).
       p.push_back(std::make_unique<APB>(juce::ParameterID { id("bip"), 1 }, nmf("Bipolar"), false));
       {
@@ -333,6 +354,8 @@ juce::AudioProcessorValueTreeState::ParameterLayout params::createLayout() {
       p.push_back(std::make_unique<APC>(juce::ParameterID { pre + "dst", 1 }, nm + "Target", dests, 0));
       p.push_back(std::make_unique<APF>(juce::ParameterID { pre + "amt", 1 }, nm + "Amount", Range(-1.0f, 1.0f, 0.0001f), 0.5f,
                                         attr([](float v) { return percent(v); })));
+      // v1.7: Bypass = the row stays but is not heard (right-click a knob > Bypass).
+      p.push_back(std::make_unique<juce::AudioParameterBool>(juce::ParameterID { pre + "byp", 1 }, nm + "Bypass", false));
     }
   }
 
@@ -378,12 +401,13 @@ GrimoireProcessor::GrimoireProcessor()
                            raw("rndph"), raw("atk"), raw("rel"), raw("thresh"), raw("gain"), raw("model"), raw("speed"),
                            raw("curve"), raw("skew"), raw("oneshot"), raw("steps"), raw("slope"), raw("slamt"), raw("macro") };
     modBipRaw_[size_t(m)] = raw("bip");
+    modRetrigRaw_[size_t(m)] = raw("retrig");
     modBox_[size_t(m)] = std::make_unique<mmfx::LatestBox<mmfx::ModData>>();
     modBox_[size_t(m)]->publish(modData_[size_t(m)]);
   }
   for (int r = 0; r < kRows; ++r) {
     rowRaw_[size_t(r)] = { apvts.getRawParameterValue(params::rowId(r, "src")), apvts.getRawParameterValue(params::rowId(r, "dst")),
-                           apvts.getRawParameterValue(params::rowId(r, "amt")) };
+                           apvts.getRawParameterValue(params::rowId(r, "amt")), apvts.getRawParameterValue(params::rowId(r, "byp")) };
     rowShown[size_t(r)].store(-1.0f);
   }
 }
@@ -415,6 +439,11 @@ void GrimoireProcessor::prepareToPlay(double sampleRate, int samplesPerBlock) {
   smpL.assign(maxBlock_, 0.0f);
   smpR.assign(maxBlock_, 0.0f);
   sc2R.assign(maxBlock_, 0.0f);
+  dryL_.assign(16384, 0.0f);
+  dryR_.assign(16384, 0.0f);
+  dryW_ = 0;
+  wetL_.assign(maxBlock_, 0.0f);
+  wetR_.assign(maxBlock_, 0.0f);
   hostRate_ = sampleRate > 0 ? sampleRate : 44100.0;
   player_.prepare(hostRate_);
   for (auto& m : mods_) m.prepare(hostRate_);
@@ -485,6 +514,11 @@ void GrimoireProcessor::pullParameters() {
         f.envAmount = F("flt_env");
         f.envThresholdDb = F("flt_thresh");
         f.envReleaseMs = F("flt_release");
+        f.adsrAttackMs = F("flt_eatk");
+        f.adsrDecayMs = F("flt_edec");
+        f.adsrSustain = F("flt_esus");
+        f.adsrReleaseMs = F("flt_erel");
+        f.adsrAmount = F("flt_eamt");
         break;
         }
       case mmfx::MODULE_WARPS: {
@@ -553,8 +587,13 @@ void GrimoireProcessor::pullParameters() {
         g.gate = std::max(0.05f, F("sed_gate"));
         g.fadeMs = F("sed_fade");
         g.ampVar = F("sed_ampvar");
-        g.panSpread = F("sed_pan");
-        g.pitch = F("sed_pitch");
+        {  // v1.6: Min / Max ends. The old single knobs (sed_pan default 0.2, sed_pitch) now only offset them (old sessions, old matrix rows).
+          const float pOld = F("sed_pitch"), panOff = F("sed_pan") - 0.2f;
+          g.pitchMin = juce::jlimit(-24.0f, 0.0f, std::min(0.0f, pOld) + F("sed_pmin"));
+          g.pitchMax = juce::jlimit(0.0f, 24.0f, std::max(0.0f, pOld) + F("sed_pmax"));
+          g.panLeft = juce::jlimit(0.0f, 1.0f, F("sed_panl") + panOff);
+          g.panRight = juce::jlimit(0.0f, 1.0f, F("sed_panr") + panOff);
+        }
         g.crush = F("sed_crush");
         g.comb = F("sed_comb");
         break;
@@ -590,6 +629,7 @@ void GrimoireProcessor::pullParameters() {
   sp.normalize = getB(s, "smp_norm");
   smpSync_ = smpMode_ == 0;
   rsSrc_ = getI(s, "rs_src");
+  if (rsSrc_ == 1) rsSrc_ = 0;  // "Input" was dropped in v1.7
   recGridBeats_ = mmfx::Quantize::beats(getI(s, "smp_gridq"));
 
   chain.setOrder(getOrder());
@@ -780,6 +820,13 @@ void GrimoireProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
   if (!anyMod) for (auto& rs : rowShown) rs.store(-1.0f, std::memory_order_relaxed);
   const int step = anyMod ? std::min(maxBlock_, 64) : maxBlock_;
   const bool transportExists = hostPpq || (useSample && playing_ != nullptr);
+  // The sampler's tempo (Free = its BPM box, Own = the sample's own tempo, 120 with no sample).
+  double samplerBpm = 120.0;
+  if (smpMode_ == 1) samplerBpm = std::max(20.0, double(smpBpm_));
+  else if (playing_ != nullptr && playing_->audio.getNumSamples() > 0) {
+    const double beats = playing_->beats.load(std::memory_order_relaxed);
+    if (beats > 0.0) samplerBpm = std::max(20.0, beats * 60.0 / (double(playing_->audio.getNumSamples()) / playing_->rate));
+  }
 
   int len = 0;
   for (int off = 0; off < n; off += len) {
@@ -793,6 +840,14 @@ void GrimoireProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
       haveClock = st.playing;
       clockPpq0 = st.synced ? st.ppq + double(off) / hostRate_ * st.bpm / 60.0 : player_.clockNow();
       clockBpm0 = st.synced ? st.bpm : player_.clockBpm();
+    } else if (!edition::kCore && !st.synced) {
+      // v1.3: the instrument without a DAW clock (standalone, or Sync = Free / Own): the sampler's clock leads
+      // even when the sample isn't in the sound (Live input), so synced modulators follow its tempo.
+      haveClock = st.playing;
+      if (!haveClock) idleClockPpq_ = 0.0;  // Play starts from the top, like the sampler
+      clockPpq0 = idleClockPpq_;
+      clockBpm0 = samplerBpm;
+      if (haveClock) idleClockPpq_ += double(len) / hostRate_ * samplerBpm / 60.0;
     } else {
       haveClock = hostRunning;
       clockPpq0 = hostPpq0 + double(off) / hostRate_ * hostBpm0 / 60.0;
@@ -801,17 +856,20 @@ void GrimoireProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
     if (anyMod) {
       mmfx::ModClock mc;
       if (haveClock && clockBpm0 > 1.0) { mc.running = true; mc.ppq = clockPpq0; mc.bpm = clockBpm0; }
-      else { mc.running = false; mc.bpm = ctx.bpm > 1.0 ? ctx.bpm : 120.0; mc.ppq = 0.0; }
+      else {
+        mc.running = false;
+        mc.bpm = (!edition::kCore && !st.synced) ? samplerBpm : (ctx.bpm > 1.0 ? ctx.bpm : 120.0);
+        mc.ppq = 0.0;
+      }
       // Stopped (the DAW, or the sampler's Play): the modulators stand still, and start from
       // their Phase again when it plays. With no transport at all (live input only) they run.
       const bool paused = transportExists && !haveClock;
       const bool restart = !paused && modWasPaused_;
       modWasPaused_ = paused;
-      runModulation(len, mc, (ctx.noteOn && off == 0) || restart, paused);
+      runModulation(len, mc, ctx.noteOn && off == 0, restart, paused);
       pullParameters();
     }
     recWrite(L, R, len);                  // sampler recording: the live input
-    if (rsSrc_ == 1) rsWrite(L, R, len);  // resampler: the input, before anything
     mmfx::ProcessContext c = ctx;
     if (off > 0) c.noteOn = false;
     c.ppq = ctx.ppq + double(off) / getSampleRate() * ctx.bpm / 60.0;
@@ -840,6 +898,14 @@ void GrimoireProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
     } else {
       liveW_ = 1.0f;
     }
+    if (rsSrc_ == 2) {  // resampler: the sampler alone, dry (no live input, no modules)
+      if (!sampleRan) { std::fill(smpL.begin(), smpL.begin() + len, 0.0f); std::fill(smpR.begin(), smpR.begin() + len, 0.0f); }
+      rsWrite(smpL.data(), smpR.data(), len);
+    }
+    if (!dryL_.empty()) {  // remember what goes into the chain (for Wet resampling)
+      const int sz = int(dryL_.size());
+      for (int i = 0; i < len; ++i) { dryL_[size_t(dryW_)] = L[i]; dryR_[size_t(dryW_)] = R[i]; dryW_ = (dryW_ + 1) % sz; }
+    }
     if (sideL || scW_ > 1e-4f) {
       c.sideL = scL.data();
       c.sideR = sc2R.data();
@@ -852,7 +918,18 @@ void GrimoireProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
     }
     if (anyMod) for (auto& m : mods_) m.listen(L, R, len);  // envelope followers hear the chain input
     chain.process(L, R, len, c);
-    if (rsSrc_ != 1) rsWrite(L, R, len);  // resampler: what Recursive plays
+    if (rsSrc_ == 0) rsWrite(L, R, len);  // resampler: what Recursive plays
+    else if (rsSrc_ == 3 && !dryL_.empty()) {  // resampler: only what the modules add (output minus the delayed dry signal)
+      const int sz = int(dryL_.size());
+      const int lat = std::min(sz - len - 1, latencySamples.load());
+      for (int i = 0; i < len; ++i) {
+        int rp = dryW_ - len + i - lat;
+        rp = ((rp % sz) + sz) % sz;
+        wetL_[size_t(i)] = L[i] - dryL_[size_t(rp)];
+        wetR_[size_t(i)] = R[i] - dryR_[size_t(rp)];
+      }
+      rsWrite(wetL_.data(), wetR_.data(), len);
+    }
     if (!r) for (int i = 0; i < len; ++i) L[i] = 0.5f * (L[i] + R[i]);
   }
 
@@ -879,7 +956,31 @@ void GrimoireProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
     }
     auditionPos.store(float(audPos_ / std::max(1, len)));
   }
-  audBusy_.store(false);
+  // Resampler pre-listen: plays the capture from where it was pressed, only while held.
+  if (scrubOn_.load()) {
+    audBusy_.store(true);
+    if (scrubOn_.load() && capture_.getNumSamples() > 2) {
+      const double rq = scrubReq_.exchange(-1.0);
+      if (rq >= 0.0) { scrubPos_ = rq; scrubFade_ = 0.0f; }
+      const int len = capture_.getNumSamples();
+      const float* al = capture_.getReadPointer(0);
+      const float* ar = capture_.getReadPointer(capture_.getNumChannels() > 1 ? 1 : 0);
+      const double step = captureRate_ / hostRate_;
+      const float fadeStep = 1.0f / float(0.004 * hostRate_);
+      for (int i = 0; i < n && scrubPos_ < double(len - 1); ++i) {
+        const int p = int(scrubPos_);
+        const float f = float(scrubPos_ - p);
+        scrubFade_ = std::min(1.0f, scrubFade_ + fadeStep);
+        const float g = scrubFade_ * 0.9f;
+        const float vl = (al[p] + f * (al[p + 1] - al[p])) * g, vr = (ar[p] + f * (ar[p + 1] - ar[p])) * g;
+        l[i] += r ? vl : 0.5f * (vl + vr);
+        if (r) r[i] += vr;
+        scrubPos_ += step;
+      }
+      scrubPos.store(float(scrubPos_));
+    }
+    audBusy_.store(false);
+  }
 
   for (int ch = numCh; ch < buffer.getNumChannels(); ++ch) buffer.clear(ch, 0, n);
 }
@@ -1029,6 +1130,7 @@ void GrimoireProcessor::setModRow(int r, int src, int dst, float amount, const j
   set("src", float(src));
   set("dst", float(dst));
   set("amt", amount);
+  if (src == 0 && dst == 0) set("byp", 0.0f);  // a removed row is not bypassed any more
 }
 
 bool GrimoireProcessor::undo() { const juce::ScopedValueSetter<bool> s(undoing_, true); return undoManager.undo(); }
@@ -1608,7 +1710,7 @@ void GrimoireProcessor::setStateInformation(const void* data, int size) {
 
 // ---- Modulation -------------------------------------------------------------------
 
-void GrimoireProcessor::runModulation(int len, const mmfx::ModClock& clock, bool retrigger, bool paused) {
+void GrimoireProcessor::runModulation(int len, const mmfx::ModClock& clock, bool noteOn, bool restart, bool paused) {
   // 1. The modulators (their own knobs can be modulated too: last step's values).
   for (int m = 0; m < kMods; ++m) {
     auto& mod = mods_[size_t(m)];
@@ -1618,6 +1720,7 @@ void GrimoireProcessor::runModulation(int len, const mmfx::ModClock& clock, bool
     auto& p = mod.params;
     p.type = I(R.type);
     if (p.type == mmfx::Modulator::OFF) { mod.tick(len, clock, false); continue; }
+    // A note restarts the cycle only with Note Retrigger on (a one-shot Shape always: it is played by notes).
     p.sync = I(R.sync) == 1;
     p.rateHz = F(R.rate);
     p.note = I(R.note);
@@ -1641,7 +1744,8 @@ void GrimoireProcessor::runModulation(int len, const mmfx::ModClock& clock, bool
     if (modBox_[size_t(m)]->fetch(modScratch_)) mod.setData(modScratch_);
     // Stopped: hold still (the envelope follower still listens, the Macro still turns).
     if (paused && p.type != mmfx::Modulator::ENV && p.type != mmfx::Modulator::MACRO) continue;
-    mod.tick(len, clock, retrigger);
+    const bool byNote = noteOn && (modRetrigRaw_[size_t(m)]->load() > 0.5f || (p.type == mmfx::Modulator::SHAPE && p.oneShot));
+    mod.tick(len, clock, restart || byNote, byNote && !restart);
   }
   // 2. The matrix: add every row's amount x modulator onto its target (normalised range).
   struct Acc { std::atomic<float>* raw; juce::RangedAudioParameter* prm; float norm; };
@@ -1654,6 +1758,7 @@ void GrimoireProcessor::runModulation(int len, const mmfx::ModClock& clock, bool
     const int src = juce::roundToInt(R.src->load()), dst = juce::roundToInt(R.dst->load());
     rowAcc[size_t(r)] = -1;
     if (src < 1 || src > kMods || dst < 1 || dst > nDest || destRaw_[size_t(dst - 1)] == nullptr) continue;
+    if (R.byp->load() > 0.5f) continue;  // bypassed row
     auto* raw = destRaw_[size_t(dst - 1)];
     int a = 0;
     while (a < nAcc && acc[size_t(a)].raw != raw) ++a;
@@ -1925,6 +2030,46 @@ bool GrimoireProcessor::pollSamplerRecord() {
   // Hear it: with the live input, the take joins it.
   if (auto* sp = apvts.getParameter("in_src"))
     if (juce::roundToInt(sp->convertFrom0to1(sp->getValue())) == 0) sp->setValueNotifyingHost(sp->convertTo0to1(2.0f));
+  return true;
+}
+
+bool GrimoireProcessor::cropToLoop() {
+  if (!sampleOwned_) return false;
+  const auto& src = sampleOwned_->audio;
+  const int len = src.getNumSamples();
+  const double ls = apvts.getRawParameterValue("smp_lstart")->load();
+  const double le = apvts.getRawParameterValue("smp_lend")->load();
+  const int a = juce::jlimit(0, len - 1, int(std::llround(ls * len)));
+  const int b = juce::jlimit(a + 1, len, int(std::llround(le * len)));
+  const int n = b - a;
+  if (n < 64 || n >= len) return false;  // nothing to crop (the loop is the whole sample)
+  auto crop = std::make_shared<LoadedSample>();
+  const int ch = src.getNumChannels() > 1 ? 2 : 1;
+  crop->audio.setSize(ch, n);
+  for (int c = 0; c < ch; ++c) crop->audio.copyFrom(c, 0, src, c, a, n);
+  crop->rate = sampleOwned_->rate;
+  // Written next to the other resamples, so the project can find it again.
+  auto dir = juce::File::getSpecialLocation(juce::File::userDocumentsDirectory).getChildFile("Recursive").getChildFile("Crops");
+  dir.createDirectory();
+  const auto stem = juce::File(sampleOwned_->path).getFileNameWithoutExtension();
+  auto file = dir.getNonexistentChildFile((stem.isEmpty() ? juce::String("Sample") : stem) + " crop", ".wav", false);
+  juce::WavAudioFormat wav;
+  if (auto stream = std::make_unique<juce::FileOutputStream>(file); stream->openedOk()) {
+    std::unique_ptr<juce::AudioFormatWriter> w(wav.createWriterFor(stream.get(), crop->rate, ch, 24, {}, 0));
+    if (w) { stream.release(); w->writeFromAudioSampleBuffer(crop->audio, 0, n); }
+  }
+  crop->path = file.existsAsFile() ? file.getFullPathName() : sampleOwned_->path;
+  // Its tempo stays the same: the cut-out part keeps its share of the beats.
+  crop->beats.store(sampleBeats() * double(n) / double(len));
+  crop->tempoSource.store(sampleOwned_->tempoSource.load());
+  auto m = std::make_unique<mmfx::SliceMap>();
+  m->initWhole(n);
+  m->sampleId = crop.get();
+  mmfx::SamplePlayer::computeNorm(crop->audio.getReadPointer(0), crop->audio.getReadPointer(ch > 1 ? 1 : 0), *m);
+  for (auto [id, v] : { std::pair<const char*, float>{ "smp_lstart", 0.0f }, { "smp_lend", 1.0f } })
+    if (auto* prm = apvts.getParameter(id)) prm->setValueNotifyingHost(v);
+  undoManager.beginNewTransaction("Crop to loop");
+  undoManager.perform(new SampleAction(*this, sampleOwned_, *editMap_, crop, *m));
   return true;
 }
 

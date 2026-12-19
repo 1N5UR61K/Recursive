@@ -142,12 +142,48 @@ static void testSampler(int sr) {
     SamplePlayer::sliceHitpoints(l.data(), r.data(), len, sr, 0.95f, *m2);
     printf("hitpoint slices at 95%% sensitivity: %d\n", m2->count);
   }
+  {  // v1.7: hits are found by level. 4 loud clicks (0 dB) and 4 quiet ones (-26 dB), then the same on a loud bed.
+    const int n = sr * 4;
+    std::vector<float> a(size_t(n), 0.0f), bed(size_t(n), 0.0f);
+    for (int k = 0; k < 8; ++k) {
+      const int pos = int((0.25 + 0.5 * k) * sr);
+      const float amp = (k % 2 == 0) ? 1.0f : 0.05f;
+      for (int i = 0; i < 2000; ++i) a[size_t(pos + i)] += amp * std::exp(-i / 300.0f) * ((i & 1) ? 0.7f : -0.7f);
+    }
+    for (int i = 0; i < n; ++i) bed[size_t(i)] = a[size_t(i)] + 0.02f * std::sin(2.0f * float(M_PI) * 110.0f * float(i) / float(sr));
+    auto count = [&](const std::vector<float>& x, float sens) { return int(SamplePlayer::hitCuts(x.data(), x.data(), n, sr, sens).size()) - 1; };
+    const int low = count(a, 0.1f), mid = count(a, 0.3f), high = count(a, 0.7f), again = count(a, 0.1f);
+    printf("hit detection by level: sens 10%% -> %d (expect 4 loud), 30%% -> %d (expect 4: quiet ones are 26 dB down), 70%% -> %d (expect 8), repeat %d  %s\n",
+           low, mid, high, again, (low == 4 && mid == 4 && high == 8 && again == low) ? "ok" : "FAILED");
+    int prevCount = 0; bool mono = true;
+    for (float sv = 0.0f; sv <= 1.0f; sv += 0.1f) { const int c = count(bed, sv); mono = mono && c >= prevCount; prevCount = c; }
+    printf("hit detection with a steady tone under it: more sensitivity never gives fewer cuts (ends at %d)  %s\n", prevCount, mono && prevCount >= 4 ? "ok" : "FAILED");
+  }
   auto grid = std::make_unique<SliceMap>();
   SamplePlayer::sliceGrid(len, 4.0, Quantize::beats(11), *grid);
   printf("grid 1/16 slices: %d (expect 16)   1/8T = %.4f beats, 1/4D = %.3f, 1/128 = %.5f\n", grid->count,
          Quantize::beats(9), Quantize::beats(4), Quantize::beats(19));
 
   auto box = std::make_unique<SliceMapBox>();
+  {  // v1.7: seeking the free-running playhead (and keeping it inside the loop)
+    box->publish(*map);
+    auto p = std::make_unique<SamplePlayer>();
+    p->prepare(sr);
+    p->setSample(l.data(), r.data(), len, sr, l.data());
+    std::vector<float> ol(256), orr(256);
+    SamplePlayer::Transport t; t.synced = false; t.playing = true; t.bpm = 120.0;
+    for (int i = 0; i < 10; ++i) p->process(ol.data(), orr.data(), 256, t, *box);
+    p->requestSeek(0.5f);
+    p->process(ol.data(), orr.data(), 256, t, *box);
+    const float a = p->loopPhase.load();
+    p->params.loopStart = 0.25f; p->params.loopEnd = 0.75f;
+    p->requestSeek(0.1f);
+    p->process(ol.data(), orr.data(), 256, t, *box);
+    const float b = p->loopPhase.load();
+    p->params.loopStart = 0.0f; p->params.loopEnd = 1.0f;
+    printf("seek the playhead: 0.5 -> %.3f, 0.1 inside loop 0.25..0.75 -> %.3f  %s\n", a, b,
+           (a > 0.49f && a < 0.56f && b > 0.24f && b < 0.31f) ? "ok" : "FAILED");
+  }
   auto play = [&](const char* name, int algo, double bpm, double seconds, bool compare,
                   std::function<void(SliceMap&)> edit, float density = 1.0f) {
     SliceMap m = *map;
@@ -558,8 +594,8 @@ int main(int argc, char** argv) {
   run("16_rings_string_midi", sr, block, [](Chain& c) { c.slot[MODULE_RINGS].enabled = true; c.rings.params.model = 2; c.rings.params.polyphony = 4; }, midiSeq);
   run("17_rings_internal_midi", sr, block, [](Chain& c) { c.slot[MODULE_RINGS].enabled = true; c.rings.params.model = 0; c.rings.params.exciter = 1; c.rings.params.polyphony = 4; }, midiSeq);
   run("18_sediment_stutter", sr, block, [](Chain& c) { c.slot[MODULE_GLITCH].enabled = true; });
-  run("19_sediment_warp", sr, block, [](Chain& c) { c.slot[MODULE_GLITCH].enabled = true; c.glitch.params.style = 1; c.glitch.params.pitch = -7; c.glitch.params.panSpread = 0.6f; });
-  run("20_sediment_pusher", sr, block, [](Chain& c) { c.slot[MODULE_GLITCH].enabled = true; c.glitch.params.style = 2; c.glitch.params.activity = 0.9f; c.glitch.params.pitch = 5; });
+  run("19_sediment_warp", sr, block, [](Chain& c) { c.slot[MODULE_GLITCH].enabled = true; c.glitch.params.style = 1; c.glitch.params.pitchMin = -7; c.glitch.params.panLeft = c.glitch.params.panRight = 0.6f; });
+  run("20_sediment_pusher", sr, block, [](Chain& c) { c.slot[MODULE_GLITCH].enabled = true; c.glitch.params.style = 2; c.glitch.params.activity = 0.9f; c.glitch.params.pitchMax = 5; });
   run("21_sediment_crush_comb", sr, block, [](Chain& c) { c.slot[MODULE_GLITCH].enabled = true; c.glitch.params.style = 1; c.glitch.params.crush = 0.7f; c.glitch.params.comb = 0.6f; c.glitch.params.gate = 0.6f; });
   run("21b_filter_ladder_lp", sr, block, [](Chain& c) { c.slot[MODULE_FILTER].enabled = true; c.filter.params.model = 2; c.filter.params.cutoffHz = 600; c.filter.params.resonance = 0.8f; c.filter.params.envAmount = 0.7f; });
   run("21c_filter_diode_lp", sr, block, [](Chain& c) { c.slot[MODULE_FILTER].enabled = true; c.filter.params.model = 3; c.filter.params.cutoffHz = 500; c.filter.params.resonance = 0.85f; c.filter.params.drive = 0.5f; c.filter.params.envAmount = 0.8f; });
@@ -699,6 +735,69 @@ int main(int argc, char** argv) {
     printf("LFO free 2 Hz: %d cycles in 10 s (expect 20), sync %s at 120 BPM: %d (expect %.0f)  %s\n", free2,
            Modulator::noteName(6), sync14, 20.0 / beats14,
            (std::abs(free2 - 20) <= 1 && std::abs(sync14 - 20.0 / beats14) <= 1) ? "ok" : "FAILED");
+  }
+  // v1.5 Magma: self-oscillation only at the very top of the Resonance knob, and the ADSR.
+  {
+    auto tailDb = [&](int model, int mode, float fc, float res) {
+      FilterModule f; f.params.model = model; f.params.mode = mode; f.params.cutoffHz = fc; f.params.resonance = res;
+      f.params.drive = 0.0f; f.prepare(sr, block);
+      std::mt19937 rng(1); std::uniform_real_distribution<float> u(-1.0f, 1.0f);
+      std::vector<float> L(static_cast<size_t>(block)), R(static_cast<size_t>(block)); ProcessContext ctx;
+      const int N = int(sr * 2.0); double acc = 0; int cnt = 0;
+      for (int o = 0; o < N; o += block) {
+        for (int i = 0; i < block; ++i) { float x = (o + i < 240) ? 0.01f * u(rng) : 0.0f; L[size_t(i)] = R[size_t(i)] = x; }
+        f.process(L.data(), R.data(), block, ctx);
+        if (o > N - int(sr * 0.3)) for (int i = 0; i < block; ++i) { acc += double(L[size_t(i)]) * L[size_t(i)]; ++cnt; }
+      }
+      return 10.0 * std::log10(acc / std::max(1, cnt) + 1e-30);
+    };
+    const char* names[] = { "MS-20", "Polivoks", "Ladder", "Diode" };
+    for (int model = 0; model < 4; ++model)
+      for (float fc : { 1500.0f, 6000.0f }) {
+        const double at99 = tailDb(model, 0, fc, 0.99f), at100 = tailDb(model, 0, fc, 1.0f);
+        printf("magma %s LP %.0f Hz: no input, 99%% res %.0f dB, 100%% res %.0f dB  %s\n", names[model], fc, at99, at100,
+               at99 < -80.0 && at100 > -40.0 ? "ok" : "FAILED");
+      }
+    // ADSR: a note opens the cutoff (200 Hz + 5 octaves), Sustain 0 brings it back down, then a note-off.
+    FilterModule f; f.params.cutoffHz = 200.0f; f.params.adsrAmount = 1.0f; f.params.adsrAttackMs = 2.0f;
+    f.params.adsrDecayMs = 100.0f; f.params.adsrSustain = 0.0f; f.prepare(sr, 16);
+    std::vector<float> L(16, 0.0f), R(16, 0.0f);
+    float peak = 0.0f, after = 0.0f;
+    for (int b = 0; b * 16 < sr; ++b) {  // small blocks: the display value is read once per block
+      ProcessContext ctx; ctx.midiActive = true; ctx.gate = b * 16 < sr / 2; ctx.noteOn = b == 0;
+      f.process(L.data(), R.data(), 16, ctx);
+      peak = std::max(peak, f.displayCutoff.load());
+      if ((b + 1) * 16 >= sr / 2 && after == 0.0f) after = f.displayCutoff.load();
+    }
+    printf("magma ADSR: peak cutoff %.0f Hz (expect ~6400), after decay %.0f Hz, at rest %.0f Hz  %s\n", peak, after,
+           f.displayCutoff.load(), peak > 5000.0f && after < 300.0f && f.displayCutoff.load() < 210.0f ? "ok" : "FAILED");
+    // With no MIDI, audio hits play it.
+    FilterModule h; h.params.cutoffHz = 200.0f; h.params.adsrAmount = 1.0f; h.params.adsrDecayMs = 80.0f; h.prepare(sr, block);
+    std::vector<float> il, ir; makeInput(il, ir, sr, 2.0);
+    float hpeak = 0.0f; ProcessContext none;
+    for (int o = 0; o + block <= int(il.size()); o += block) { h.process(&il[size_t(o)], &ir[size_t(o)], block, none); hpeak = std::max(hpeak, h.displayCutoff.load()); }
+    printf("magma ADSR from audio hits: peak cutoff %.0f Hz  %s\n", hpeak, hpeak > 2000.0f ? "ok" : "FAILED");
+  }
+  // v1.6 Sediment: Pan left / right reach and Pitch min / max. A one-sided pan range must never land on the other side.
+  {
+    auto sideEnergy = [&](float panL, float panR, double& eL, double& eR) {
+      GlitchModule g; g.params.style = 0; g.params.panLeft = panL; g.params.panRight = panR; g.params.crush = 0.0f; g.params.comb = 0.0f;
+      g.prepare(sr, block);
+      std::vector<float> il, ir; makeInput(il, ir, sr, 8.0);
+      ProcessContext ctx; ctx.playing = true; ctx.bpm = 120.0;
+      eL = eR = 0.0;
+      for (int o = 0; o + block <= int(il.size()); o += block) {
+        ctx.ppq = double(o) / sr * 2.0;
+        g.process(&il[size_t(o)], &ir[size_t(o)], block, ctx);
+        for (int i = 0; i < block; ++i) { eL += double(il[size_t(o + i)]) * il[size_t(o + i)]; eR += double(ir[size_t(o + i)]) * ir[size_t(o + i)]; }
+      }
+    };
+    double l1, r1, l2, r2, l3, r3;
+    sideEnergy(0.0f, 0.9f, l1, r1);   // only right of the centre
+    sideEnergy(0.9f, 0.0f, l2, r2);   // only left
+    sideEnergy(0.0f, 0.0f, l3, r3);   // centred
+    printf("sediment pan: right only L/R %.2f, left only L/R %.2f, centred L/R %.2f  %s\n", l1 / std::max(r1, 1e-9), l2 / std::max(r2, 1e-9),
+           l3 / std::max(r3, 1e-9), (l1 / r1 < 0.9 * l3 / r3 && l2 / r2 > 1.05 * l3 / r3) ? "ok" : "FAILED");  // dry parts pass untouched, so compare with centred
   }
   // Switching mode while playing must not click: the largest jump between
   // neighbouring samples should stay in the same range as without switching.

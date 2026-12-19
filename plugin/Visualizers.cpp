@@ -273,7 +273,8 @@ void OscView::draw(juce::Graphics& g, juce::Rectangle<float> a) {
   const int car = carrier ? carrier() : 0;
   if (spectrum || car == mmfx::OSC_SIDECHAIN) { SpectrumView::draw(g, a); return; }
   static const char* names[] = { "sine", "triangle", "saw", "sine", "square", "wavetable", "supersaw", "fm",
-                                 "sync", "fold", "formant", "harmonics", "chord", "noise", "phase dist" };
+                                 "sync", "fold", "formant", "harmonics", "chord", "noise", "phase dist",
+                                 "fm stack", "fm bell", "fm duo" };
   const juce::String name = car >= 0 && car < mmfx::OSC_COUNT ? names[car] : "wave";
   const mmfx::Wavetable* wt = car == mmfx::OSC_WAVETABLE && table ? table() : nullptr;
   const float pos = juce::jlimit(0.0f, 1.0f, wtPos ? wtPos() : 0.0f);
@@ -317,7 +318,7 @@ void OscView::draw(juce::Graphics& g, juce::Rectangle<float> a) {
 
   // One cycle of the wave.
   const int n = 256;
-  mmfx::OscVoice::cycle(car, shape ? shape() : 0.5f, pw ? pw() : 0.5f, pos, wt, buf.data(), n);
+  mmfx::OscVoice::cycle(car, shape ? shape() : 0.5f, pw ? pw() : 0.5f, pos, wt, buf.data(), n, fmLaw ? fmLaw() : mmfx::FM_LEGACY, alt ? alt() : -1.0f);
   float peak = 0.2f;
   for (int i = 0; i < n; ++i) peak = std::max(peak, std::fabs(buf[size_t(i)]));
   const auto body = a.withTrimmedTop(14.0f).reduced(4.0f, 6.0f);
@@ -340,6 +341,11 @@ void OscView::draw(juce::Graphics& g, juce::Rectangle<float> a) {
     cap << "  " << chords[std::min(6, int((shape ? shape() : 0.5f) * 7.0f))];
   }
   if (car == mmfx::OSC_WAVETABLE) cap << "  (no table loaded: plays a sine)";
+  if (mmfx::oscIsFm(car) && fmLaw) {
+    static const char* laws[] = { "expo", "linear", "through-zero" };
+    const int law = fmLaw();
+    if (law >= 0 && law < 3) cap << "  " << laws[law];
+  }
   drawCaption(g, a, cap + "   (click: spectrum)");
 }
 // ---- Plangent modes -------------------------------------------------------------

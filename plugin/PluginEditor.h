@@ -69,15 +69,51 @@ class SamplerCard : public juce::Button {
   float playPos = -1.0f;  // 0..1, < 0 = no sample
 };
 
+// v1.6: Sediment's Pitch and Pan Spread have two ends. One round dial shows the range as two arcs from the
+// top centre (Min to the left, Max to the right); dragging it moves both ends together. Hovering it shows two
+// small knobs, one for each end (both can be modulated like any knob: right-click).
+class RangeCell : public juce::Component, public juce::SettableTooltipClient, private juce::Timer {
+ public:
+  RangeCell(GrimoireProcessor& p, const juce::String& minId, const juce::String& maxId, float minRange, float maxRange,
+            bool semitones, juce::Colour col);
+  void paint(juce::Graphics&) override;
+  void resized() override;
+  void mouseDown(const juce::MouseEvent&) override;
+  void mouseDrag(const juce::MouseEvent&) override;
+  void mouseUp(const juce::MouseEvent&) override;
+  void mouseDoubleClick(const juce::MouseEvent&) override;
+  void setTips(const juce::String& big, const juce::String& mn, const juce::String& mx);
+  void forceHover(bool on) { forced = on; }  // for the test screenshots
+
+ private:
+  void timerCallback() override;
+  float frac(const juce::String& id, float range) const;  // 0..1 of the end's reach (min side counts its size)
+  void setBoth(float v);
+  juce::Rectangle<int> dialArea() const;
+  GrimoireProcessor& proc;
+  juce::String minId, maxId;
+  float minRange, maxRange;
+  bool semis;
+  juce::Colour col;
+  ModSlider mn { juce::Slider::RotaryHorizontalVerticalDrag, juce::Slider::NoTextBox },
+            mx { juce::Slider::RotaryHorizontalVerticalDrag, juce::Slider::NoTextBox };
+  std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> aMn, aMx;
+  bool hover = false, dragging = false, forced = false;
+  float dragStart = 0.0f;
+  int dragY = 0;
+};
+
 // The controls of the selected module, built from params::pageItems().
 class ModulePage : public juce::Component, private juce::Timer {
  public:
   ModulePage(GrimoireProcessor& proc, int slot);  // shows the module type the slot holds now
+  void forceRangeHover(bool on) { for (auto& c : rangeCells) c->forceHover(on); }  // test screenshots
   void paint(juce::Graphics&) override;
   void resized() override;
 
  private:
   void timerCallback() override;  // relabels filter modes, dims unused knobs
+  std::vector<std::pair<juce::Rectangle<int>, juce::String>> groupBoxes;  // knob group headings (Magma)
   struct Control {
     params::Ctl kind;
     juce::String id;  // the plain id ("wrp_algo"); the parameter itself is P(id)
@@ -88,6 +124,7 @@ class ModulePage : public juce::Component, private juce::Timer {
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> aS;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> aC;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> aB;
+    std::unique_ptr<juce::ParameterAttachment> aP;  // a menu linked by item id (Morphic's wave list)
   };
   GrimoireProcessor& proc;
   int slot;      // which of the 5 chain slots
@@ -118,11 +155,39 @@ class ModulePage : public juce::Component, private juce::Timer {
   juce::ComboBox* scaleCombo = nullptr;
   juce::Rectangle<int> scaleCell;
   int shownScale = -1;
+  // v1.6: Sediment Pitch / Pan Spread (the plain knobs of those two items stay hidden).
+  std::vector<std::unique_ptr<RangeCell>> rangeCells;
+  std::vector<juce::String> rangeOwner;  // the item id each one stands in for
+};
+
+// v1.3: the footer's tempo read-out. Double-click to type a tempo, scroll (Shift = fine) or drag up/down to change it.
+// Instrument: the sampler's tempo (editing switches Sync to Free); read-only while it follows the DAW.
+// Recursive FX: the Free BPM used without a DAW; read-only when the DAW gives a tempo.
+class TempoBox : public juce::Label, private juce::Timer {
+ public:
+  explicit TempoBox(GrimoireProcessor& p);
+  void refresh();  // called by the view's timer
+  void mouseWheelMove(const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
+  void mouseDown(const juce::MouseEvent&) override;
+  void mouseDrag(const juce::MouseEvent&) override;
+  void mouseUp(const juce::MouseEvent&) override;
+
+ private:
+  void timerCallback() override;  // ends a scroll gesture (one undo step per scroll)
+  bool editable() const;
+  double current() const;
+  void setTempo(double bpm);
+  void begin();
+  void end();
+  GrimoireProcessor& proc;
+  bool inGesture = false;
+  double dragStart = 0.0;
 };
 
 // The whole interface, laid out at a fixed design size (kWidth x kHeight).
 class ModPanel;
 class KeyCommandsWindow;
+class ModAmountStrip;
 
 class GrimoireView : public juce::Component,
                    public juce::DragAndDropContainer,
@@ -173,6 +238,8 @@ class GrimoireView : public juce::Component,
   GrimoireProcessor& processor() { return proc; }
   // A message in the footer (instead of the hovered control's tip) for a moment.
   void showHint(const juce::String& text);
+  void forceAmountStripFor(juce::Component* knob) { forcedKnob = knob; updateAmountStrip(); }  // (tests)
+  int amountStripShowing() const;
   // Standalone: no system title bar; drag the window by the empty header.
   void mouseDown(const juce::MouseEvent&) override;
   void mouseDrag(const juce::MouseEvent&) override;
@@ -181,6 +248,9 @@ class GrimoireView : public juce::Component,
   void setupStandaloneWindow();
   void showSettingsMenu();
   void updateModRings();
+  void updateAmountStrip();  // v1.7: one small amount knob per source when a knob has 2+ sources
+  std::unique_ptr<ModAmountStrip> amountStrip;
+  juce::Component* forcedKnob = nullptr;
   bool standalone = false, windowDone = false;
   juce::TextButton settingsBtn { "Settings" }, winMinBtn { "-" }, winCloseBtn { juce::CharPointer_UTF8("\xc3\x97") };
   juce::TextButton modBtn { "Modulation" };
@@ -202,7 +272,8 @@ class GrimoireView : public juce::Component,
   std::unique_ptr<juce::Component> page;  // a ModulePage or the SamplerPage
   int selected = 4;
   ModSlider inGain, outGain;
-  juce::Label inLabel, outLabel, info;
+  juce::Label inLabel, outLabel;
+  TempoBox info;  // v1.3: the tempo (was the latency)
   juce::TextButton resetOrder { "Default order" };
   juce::ComboBox sourceBox;
   SamplerCard sampleButton;

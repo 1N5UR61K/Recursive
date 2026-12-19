@@ -2,6 +2,8 @@
 #pragma once
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <map>
+#include <vector>
+#include "common/osc_shapes.h"
 
 namespace params {
 
@@ -27,9 +29,16 @@ inline const std::vector<Item>& pageItems(int moduleId) {
     { "flt_cutoff", "Cutoff", Ctl::Knob },
     { "flt_res", "Resonance", Ctl::Knob },
     { "flt_drive", "Drive", Ctl::Knob },
-    { "flt_env", "Env Amount", Ctl::Knob },
-    { "flt_thresh", "Env Threshold", Ctl::Knob },
-    { "flt_release", "Env Release", Ctl::Knob },
+    // v1.5: the envelope follower's three knobs sit under one "ENVELOPE FOLLOWER" heading, the ADSR
+    // under "ENVELOPE" (ModulePage::resized lays Magma out in these two groups).
+    { "flt_env", "Amount", Ctl::Knob },
+    { "flt_thresh", "Threshold", Ctl::Knob },
+    { "flt_release", "Release", Ctl::Knob },
+    { "flt_eatk", "Attack", Ctl::Knob },
+    { "flt_edec", "Decay", Ctl::Knob },
+    { "flt_esus", "Sustain", Ctl::Knob },
+    { "flt_erel", "Release", Ctl::Knob },
+    { "flt_eamt", "Env Amount", Ctl::Knob },
   };
   static const std::vector<Item> warps = {
     { "wrp_mode", "Mode", Ctl::Choice },
@@ -133,22 +142,28 @@ inline const char* tooltip(const juce::String& id) {
     { "flt_cutoff", "Filter frequency. For Comb this sets the pitch." },
     { "flt_res", "Emphasis at the cutoff. High settings whistle and self-oscillate." },
     { "flt_drive", "Saturation inside the filter. Adds grit and changes how the resonance behaves." },
-    { "flt_env", "How much the input's loudness moves the cutoff. Right opens the filter, left closes it." },
-    { "flt_thresh", "The envelope only reacts to input louder than this level. Lower = reacts to quieter sounds." },
-    { "flt_release", "How quickly the cutoff falls back after the input gets quieter." },
+    { "flt_env", "Envelope follower amount: how much the input's loudness moves the cutoff. Right opens the filter, left closes it." },
+    { "flt_thresh", "Envelope follower threshold: it only reacts to input louder than this. Lower = reacts to quieter sounds." },
+    { "flt_release", "Envelope follower release: how quickly the cutoff falls back after the input gets quieter." },
+    { "flt_eatk", "Envelope attack: how fast the cutoff rises when a note (or, with no MIDI, an audio hit) starts." },
+    { "flt_edec", "Envelope decay: how fast it falls from the top to the Sustain level. Short = plucky acid." },
+    { "flt_esus", "Envelope sustain: the level it holds while the note is held. 0% = a pure attack-decay pluck." },
+    { "flt_erel", "Envelope release: how fast it falls back after the note ends." },
+    { "flt_eamt", "Envelope amount: how far the envelope moves the cutoff (up to 5 octaves). Right opens, left closes." },
     // Morphic
     { "wrp_carrier", "The oscillator wave: sine, triangle, saw, square (Pulse Width knob), wavetable (load one, or make one from the sampler's sample; WT Position knob), or one of the modular-style waves (Supersaw, FM, Sync, Fold, Formant, Harmonics, Chord, Noise, Phase Dist; Wave Shape knob). Sidechain = the sidechain input as the cross-mod carrier (in Synth mode it plays a sine)." },
     { "wrp_pw", "Square wave: pulse width. 50% = a hollow square, lower or higher = thinner, nasal pulses." },
     { "wrp_wtpos", "Wavetable: which wave of the table plays (sweep it, or modulate it, to morph through the table). The display above shows the table and where you are in it." },
     { "wrp_shape", "Wave Shape: Supersaw = detune spread, FM = brightness (modulation depth), Sync = pitch of the synced wave, Fold = how hard it folds, Formant = the vowel-like resonance, Harmonics = dark to bright, Chord = which chord (fifths, minor, major, sus4, minor 7, major 7, minor add 9), Noise = airy to whistling (tuned to the pitch), Phase Dist = soft to saw-like." },
     // Modulation
-    { "mod_type", "What this modulator is: LFO, Envelope Follower (follows the input's loudness), Random, AD (attack/decay), Shape (draw your own curve), Step Mod (up to 32 steps) or Macro (one knob that moves all its targets). Off = empty slot. Tip: right-click any knob to modulate it." },
+    { "mod_type", "Type: LFO - Env Follower - Random - AD - Shape - Step Mod - Macro." },
     { "mod_sync", "Free = runs at its own Rate (Hz). Sync = follows the tempo and lines up with the song position." },
     { "mod_rate", "Speed in Hz (cycles per second), used when Free is selected." },
     { "mod_note", "Speed as a note value (1/4 = one cycle per beat; dotted and triplet too), used when Sync is selected." },
     { "mod_wave", "LFO waveform. Shape changes each one (Sine, Triangle and Saw are pure at 50%): Sine gets peakier below 50% and gains harmonics above, Triangle gets pointier below and turns into a trapezoid above, Saw is a ramp up at 50%, turns through a triangle into a ramp down below, and bends towards a triangle above, Pulse sets the high/low ratio (50% = square), Ramp waits before ramping up, Log bends the curve, S & H steps randomly (S & H 2 alternates high and low; Shape glides between steps)." },
     { "mod_shape", "Changes the waveform (see Waveform)." },
     { "mod_phase", "Where the cycle starts when it is retriggered by a MIDI note (Free), or its offset against the beat (Sync)." },
+    { "mod_retrig", "Note retrig on: every MIDI note restarts the cycle (in tempo when synced). Off: it keeps running, free or in tempo." },
     { "mod_rndph", "Start at a random point of the curve on every retrigger." },
     { "mod_bip", "Unipolar: the modulation pushes the knob one way only (up with a positive amount, down with a negative one). Bipolar: it swings both ways around where the knob is set. Click to switch." },
     { "mod_atk", "Envelope follower: how fast it reacts. Longer = more of the start of a sound passes before it moves." },
@@ -224,15 +239,15 @@ inline const char* tooltip(const juce::String& id) {
     { "smp_algo", "How slices follow the tempo. Off = natural speed (slices are cut or leave gaps, REX-style). Tape = speed changes, so pitch follows the tempo. Granular = textured, grainy stretching. Elastic = clean stretching that keeps the pitch (WSOLA)." },
     { "smp_density", "How much of the loop plays. Lower it to make holes at random: a new pattern every pass, and the slice view shows which slices are out (darkened) right now." },
     { "smp_level", "Volume of the sample player." },
-    { "smp_slmode", "Hitpoints = cut where the hits are (Sensitivity sets how many). Quantize = cut into equal steps." },
-    { "smp_slsens", "Hitpoints: how small a hit still makes a cut (up = more slices). Also the threshold for Remove silences (up = more slices count as silent)." },
+    { "smp_slmode", "Hitpoints = cut where the hits are (Sensitivity = how quiet a hit may be). Quantize = cut into equal steps." },
+    { "smp_slsens", "Hitpoints: the quietest hit that still makes a cut, by volume (down = only hits near the loudest, up = quieter hits count too). Also the level for Remove silences." },
     { "smp_var", "Shuffle: how many slices move and how far they travel. Low = a few neighbours swap; high = everything gets scrambled." },
     { "smp_evolve", "Generative: every time a slice plays it may get a new pitch from the scale (Chance and Range below). Nothing is stored; the loop keeps evolving." },
     { "smp_genamt", "Chance that a slice is repitched (by Randomize pitch or Evolve)." },
     { "smp_genrng", "How far (in semitones, up or down) the generative pitches can go." },
     { "smp_scale", "Scale for the generative pitches (relative to the sample's own pitch)." },
     { "rs_len", "How much the resampler remembers: it always keeps the last 11 seconds .. 11 minutes. Changing it while recording starts a fresh recording." },
-    { "rs_src", "What the resampler records: Output = everything Recursive plays (all modules and the sampler), Input = what comes in, before any processing." },    // Sediment
+    { "rs_src", "What the resampler records: Output = everything Recursive plays, Sampler only = the sample playing dry (no live input, no modules), Wet = only what the modules add (the output minus the dry signal)." },    // Sediment
     { "sed_style", "Stutter = repeats and end-of-phrase bursts. Warp = rolls that speed up or slow down. Pusher = drum'n'bass style fills." },
     { "sed_subdiv", "Grid of the cuts: how many slices per bar (16 = 16th notes)." },
     { "sed_sync", "DAW = follow your project's tempo. Free = use the Free BPM knob. Own = follow the sampler's clock (its tempo and loop position), so the cuts land on the sample's beat." },
@@ -246,8 +261,12 @@ inline const char* tooltip(const juce::String& id) {
     { "sed_gate", "Length of each slice. Lower = choppier, with gaps between slices." },
     { "sed_fade", "Short fade on each slice edge to avoid clicks. Lower = snappier." },
     { "sed_ampvar", "Random volume drops per slice." },
-    { "sed_pan", "Random left/right placement per slice." },
-    { "sed_pitch", "Slices drift in pitch towards this many semitones." },
+    { "sed_pan", "Pan Spread: how far slices land to the left (Min) and to the right (Max) of the centre. Hover for the two small knobs; drag the big one to move both." },
+    { "sed_pitch", "Pitch: slices drift in pitch down to Min and up to Max (semitones). Hover for the two small knobs; drag the big one to move both." },
+    { "sed_pmin", "Pitch Min: the lowest a slice may drift to, in semitones (the centre is no change)." },
+    { "sed_pmax", "Pitch Max: the highest a slice may drift to, in semitones." },
+    { "sed_panl", "Pan Min: how far left a slice may land (0 = stays centred on this side)." },
+    { "sed_panr", "Pan Max: how far right a slice may land." },
     { "sed_crush", "Chance and depth of bit-crushing on individual slices." },
     { "sed_comb", "Chance and depth of a metallic comb colour on individual slices." },
     { "sed_bpm", "Tempo used when Tempo is Free, or when there's no DAW (standalone)." },
@@ -314,6 +333,18 @@ inline const std::vector<juce::String>& modDestinations() {
         for (const auto& d : home)
           if (typeOfParam(d) == t) v.push_back(slotParamId(sl, t, d));
       }
+    // v1.5: Magma's ADSR, then its copies for the other slots (append-only: never above this line).
+    const char* adsr[] = { "flt_eatk", "flt_edec", "flt_esus", "flt_erel", "flt_eamt" };
+    for (const char* a : adsr) v.push_back(a);
+    for (int sl = 0; sl < 5; ++sl)
+      if (sl != 1)
+        for (const char* a : adsr) v.push_back(slotParamId(sl, 1, a));
+    // v1.6: Sediment Pitch / Pan Spread ends, then their copies.
+    const char* ends[] = { "sed_pmin", "sed_pmax", "sed_panl", "sed_panr" };
+    for (const char* a : ends) v.push_back(a);
+    for (int sl = 0; sl < 5; ++sl)
+      if (sl != 4)
+        for (const char* a : ends) v.push_back(slotParamId(sl, 4, a));
     return v;
   }();
   return d;
@@ -353,7 +384,8 @@ inline bool crystalKnobActive(const juce::String& id, int trig, int notes, int m
 // Morphic: which controls matter in the current mode.
 inline bool metamorphActive(const juce::String& id, int mode, int notes, int carrier) {
   const bool synth = mode != 0, xmod = mode != 1;
-  if (id == "wrp_algo" || id == "wrp_level") return xmod;
+  if (id == "wrp_algo") return xmod || mmfx::oscIsFm(carrier) || mmfx::oscHasAltKnob(carrier);  // Synth: FM type / wave job  // v1.3: in Synth it picks the FM type
+  if (id == "wrp_level") return xmod;
   if (id == "wrp_sclevel") return xmod && carrier >= 3;
   if (id == "wrp_shape") return carrier >= 6;
   if (id == "wrp_pw") return carrier == 4;
@@ -363,6 +395,57 @@ inline bool metamorphActive(const juce::String& id, int mode, int notes, int car
   if (id == "wrp_scale" || id == "wrp_range") return synth && notes != 0;
   if (id == "wrp_nvar") return synth && notes >= 5;
   return true;
+}
+// v1.4: Morphic's wave menu order (values stay append-only): the FM family right below FM.
+inline const std::vector<int>& carrierMenuOrder() {
+  static const std::vector<int> o { 0, 1, 2, 3, 4, 5, 6, 7, 15, 16, 17, 8, 9, 10, 11, 12, 13, 14 };
+  return o;
+}
+// v1.3: Morphic's Wave Shape, Timbre and Algorithm tips depend on the mode (0 cross-mod, 1 synth, 2 both) and the wave.
+inline juce::String morphicTip(const juce::String& id, int mode, int carrier) {
+  const bool synth = mode == 1;
+  if (id == "wrp_shape") {
+    switch (carrier) {
+      case 6: return "Wave Shape (Supersaw): how far the 7 saws drift apart, from one clean saw to a wide, beating stack.";
+      case 7: return "Wave Shape (FM): modulation depth. Low = pure sine, high = bright and metallic. One modulator at the same pitch, with a touch of feedback.";
+      case 8: return "Wave Shape (Sync): pitch of the synced wave, 1x to 8x. Sweep it for the classic tearing sync sound.";
+      case 9: return "Wave Shape (Fold): how hard the sine is folded back on itself, from round to rich and west-coast buzzy.";
+      case 10: return "Wave Shape (Formant): the vowel-like resonance, moving from low 'oo' to high 'ee'.";
+      case 11: return "Wave Shape (Harmonics): from dark (mostly the fundamental) to bright (all 24 partials).";
+      case 12: return "Wave Shape (Chord): which chord plays: fifths, minor, major, sus4, minor 7, major 7, minor add 9.";
+      case 13: return "Wave Shape (Noise): noise tuned to the note, from airy and wide to a narrow whistle.";
+      case 14: return "Wave Shape (Phase Dist): bends the wave's phase, from a soft cosine to a bright, saw-like edge.";
+      case 15: return "Wave Shape (FM Stack): modulation depth. Three operators in a chain (3x into 2x into the carrier): deep, growling, evolving.";
+      case 16: return "Wave Shape (FM Bell): modulation depth. Two modulators at non-harmonic ratios: bells, chimes and metallic hits.";
+      case 17: return "Wave Shape (FM Duo): modulation depth. One modulator into two carriers an octave apart: thick e-piano and bass tones.";
+      default: return "Wave Shape: not used by this wave (it shapes Supersaw, the FM waves, Sync, Fold, Formant, Harmonics, Chord, Noise and Phase Dist).";
+    }
+  }
+  if (id == "wrp_timbre") {
+    if (!synth)
+      return mode == 0 ? "Timbre (Cross-mod): fine character of the algorithm: how hard the two signals are pushed into each other."
+                       : "Timbre: fine character of the cross-mod algorithm, and wavefolding on the synth voice.";
+    if (carrier == 4) return "Timbre (Synth, Square): not used. Folding a square only changes its volume, so Square skips it.";
+    if (carrier == 13) return "Timbre (Synth, Noise): folds the tuned noise, from soft hiss to gritty crackle.";
+    if (mmfx::oscIsFm(carrier)) return "Timbre (Synth, FM): folds the FM tone on top, from clean to hard and buzzy edges.";
+    if (carrier == 5) return "Timbre (Synth, Wavetable): folds the wavetable's wave, from as-is to bright and buzzy.";
+    return "Timbre (Synth): wavefolding on top of the wave, from pure to buzzy.";
+  }
+  if (id == "wrp_algo") {
+    if (synth && mmfx::oscIsFm(carrier))
+      return "FM Type: Exponential FM (in octaves) - Linear FM (in Hz) - Thru-Zero FM (past zero, into reverse).";
+    if (synth) switch (carrier) {
+      case 4: return "Sub: adds a square one octave down, from none to full.";
+      case 6: return "Mix: level of the six detuned saws against the centre one. Left = one clean saw, right = the full stack.";
+      case 9: return "Symmetry: shifts the wave before folding. Centre = symmetric (odd harmonics); either side adds even harmonics, more hollow and nasal.";
+      case 10: return "Width: how long each formant grain lasts. Right = the whole cycle (smooth), left = short bursts (buzzy, vocal).";
+      case 11: return "Odd / Even: left = odd harmonics only (hollow, square-like), centre = all, right = even harmonics only (bright, organ-like).";
+      case 12: return "Voicing: Close - 1st inversion - 2nd inversion - Open (spread over two octaves).";
+      case 14: return "PD Type: Saw - Pulse - Resonance (phase distortion shapes, like the classic Casio CZ).";
+      default: return "Algorithm: used in Cross-mod mode, and in Synth mode by the FM waves, Square, Supersaw, Fold, Formant, Harmonics, Chord and Phase Dist.";
+    }
+  }
+  return {};
 }
 inline bool sedimentKnobActive(const juce::String& id, int style) {
   if (id == "sed_repeats" || id == "sed_stutter" || id == "sed_area") return style == 0;

@@ -72,9 +72,9 @@ void GlitchModule::chooseStutter() {
     for (int i = 0; i < 6; ++i) { acc += prob[i]; if (v <= acc) { m = mult[i]; break; } }
     const int repeats = std::min(kMaxCuts, unitsLeft * m);
     unitsInBlock_ = unitsLeft;
-    const float p0 = rnd(-params.panSpread, params.panSpread), p1 = rnd(-params.panSpread, params.panSpread);
+    const float p0 = rnd(-params.panLeft, params.panRight), p1 = rnd(-params.panLeft, params.panRight);
     const float a0 = rnd(minAmp, 1.0f), a1 = rnd(minAmp, 1.0f);
-    const float c1 = rnd(0.0f, params.pitch * 100.0f);
+    const float c1 = rnd(params.pitchMin * 100.0f, params.pitchMax * 100.0f);
     for (int i = 0; i < repeats; ++i) {
       float ph = float(i) / float(repeats);
       addCut(spu_ / m, params.gate, a0 + (a1 - a0) * ph, p0 + (p1 - p0) * ph, c1 * ph);
@@ -109,9 +109,9 @@ void GlitchModule::chooseWarp() {
   }
   static const int rep[] = { 4, 8, 16, 32 };
   const int repeats = (float(block) / float(subdiv_) < 0.25f) ? rep[rndInt(0, 2)] : rep[rndInt(1, 3)];
-  const float p0 = rnd(-params.panSpread, params.panSpread), p1 = rnd(-params.panSpread, params.panSpread);
+  const float p0 = rnd(-params.panLeft, params.panRight), p1 = rnd(-params.panLeft, params.panRight);
   const float a0 = rnd(minAmp, 1.0f), a1 = rnd(minAmp, 1.0f);
-  const float c1 = rnd(0.0f, params.pitch * 100.0f);
+  const float c1 = rnd(params.pitchMin * 100.0f, params.pitchMax * 100.0f);
   const double total = block * spu_;
   if (rnd() < 0.5f) {  // regular roll
     for (int i = 0; i < repeats; ++i) {
@@ -135,7 +135,7 @@ void GlitchModule::choosePusher() {
   const double unitsPerBeat = double(subdiv_) / barQ_;
   const double spb = spu_ * unitsPerBeat;  // samples per beat
   const int unitsLeftInBar = subdiv_ - (unitsDone_ % subdiv_);
-  auto rndPitch = [&] { return params.pitch == 0.0f ? 0.0f : rnd(std::min(0.0f, params.pitch), std::max(0.0f, params.pitch)) * 100.0f; };
+  auto rndPitch = [&] { return (params.pitchMin == 0.0f && params.pitchMax == 0.0f) ? 0.0f : rnd(params.pitchMin, params.pitchMax) * 100.0f; };
 
   // The last bar of a phrase is a fill.
   if (totalUnits_ - unitsDone_ == subdiv_ && !fill_) {
@@ -148,7 +148,7 @@ void GlitchModule::choosePusher() {
       for (int i = 0; i < f.count[fillPos_]; ++i) {
         beats += f.dur[fillPos_][i];
         addCut(spb * f.dur[fillPos_][i], params.gate, rnd(minAmp, 1.0f),
-               rnd(-params.panSpread, params.panSpread), rndPitch());
+               rnd(-params.panLeft, params.panRight), rndPitch());
       }
       unitsInBlock_ = std::max(1, std::min(unitsLeftInBar, int(beats * unitsPerBeat + 0.5)));
       ++fillPos_;
@@ -166,7 +166,7 @@ void GlitchModule::choosePusher() {
   unitsInBlock_ = std::max(1, std::min(unitsLeftInBar, int(groups * unitsPerBeat * 0.5 + 0.5)));
   if (rnd() < weights[eighth] * params.activity) {
     for (int i = 0; i < groups * 2; ++i)
-      addCut(0.25 * spb, params.gate, rnd(minAmp, 1.0f), rnd(-params.panSpread, params.panSpread), rndPitch());
+      addCut(0.25 * spb, params.gate, rnd(minAmp, 1.0f), rnd(-params.panLeft, params.panRight), rndPitch());
   } else {
     for (int i = 0; i < groups; ++i)
       addCut(0.5 * spb, params.gate, rnd(minAmp, 1.0f), 0.0f, rndPitch());

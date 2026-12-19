@@ -16,7 +16,7 @@ IS_SYNTH, input bus optional; called "Recursive Sampler" up to v1.0.4; **no subt
 ("Sourcery Audio" was dropped: clashes with an existing audio brand; vendor shown in DAWs = "Recursive"; the hidden
 manufacturer code `Srcy` and bundle id stay so sessions still load). It will later become the FX
 section of **Sourcerer** (possible new name: "Sourceweaver"), the owner's 64×64 grid sample sequencer (a separate
-project). Version 1.1.0 (`project(MMFX VERSION ...)` in the top CMakeLists; if the exe still shows the old version,
+project). Version 1.2.0 (`project(MMFX VERSION ...)` in the top CMakeLists; if the exe still shows the old version,
 delete `build/plugin/Recursive_artefacts/JuceLibraryCode/Recursive_resources.rc` and rebuild). The plugin code `Grmr` and bundle id were kept, so old DAW sessions still find it.
 Internal C++ class names still say `Grimoire*` (not visible to users; fine to leave).
 
@@ -213,6 +213,14 @@ Based on the owner's mood board (dark concrete, brass, phosphor CRT, occult geom
   the matrix menu (`ModPanel::buildTargetMenu`) groups targets by chain position and the type each slot holds now.
   Wavetables are per slot (`wavetablePath` for slot 3, `wavetablePath_s<N>` otherwise). Key commands view.X /
   module.X.power act on the first slot holding type X. `RecursiveTest`: `checkSlotTypes` + `ui_0_as_morphic.png`.
+
+- v1.2: **User scales** "User 1" / "User 2" appended to the scale list (indices 38/39, `Scales::kUser1/kUser2`). Notes
+  live in two global int params `usr1_notes` / `usr2_notes` (0..4095, bit k = k semitones above the root; defaults
+  Major 0xAB5 / Minor 0x5AD), shared by every Morphic, Plangent and the sampler. The core stays stateless:
+  `GrimoireProcessor::resolveScale(index)` turns 38/39 into `Scales::kUserBase (4096) + mask`, and `Scales::get()`
+  (now returns by value) builds the scale from that (empty = root only). UI: a "Notes" button appears beside the
+  Scale menu when a user scale is picked and opens `ScaleKeys` (one-octave keyboard in a CallOutBox, "Copy a scale...",
+  "Root only"; each click = one undo step). Test: `checkUserScales` + `ui_2_user_scale.png`.
 
 ## Rules that must not be broken
 - **Never show Mutable Instruments product names** (Warps, Rings, Beads…) in the UI or parameter names. Keep the

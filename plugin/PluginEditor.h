@@ -113,6 +113,11 @@ class ModulePage : public juce::Component, private juce::Timer {
   std::unique_ptr<juce::FileChooser> chooser;
   int shownCarrier = -1;
   juce::String lastWtName;
+  // v1.2: "Notes" button next to the Scale menu when User 1 / User 2 is picked.
+  juce::TextButton scaleNotes { "Notes" };
+  juce::ComboBox* scaleCombo = nullptr;
+  juce::Rectangle<int> scaleCell;
+  int shownScale = -1;
 };
 
 // The whole interface, laid out at a fixed design size (kWidth x kHeight).

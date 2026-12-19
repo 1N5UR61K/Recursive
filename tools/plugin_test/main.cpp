@@ -191,6 +191,28 @@ static void checkMorphicWaves() {
   printf("morphic waves: %s\n", allOk ? "ok" : "FAILED");
 }
 
+// v1.2: user scales. Their notes come from usr1_notes / usr2_notes (12-bit masks) and follow edits at once.
+static void checkUserScales() {
+  using mmfx::Scales;
+  auto pp = std::make_unique<GrimoireProcessor>();
+  auto& p = *pp;
+  auto setP = [&p](const juce::String& id, float v) { auto* q = p.apvts.getParameter(id); q->setValueNotifyingHost(q->convertTo0to1(v)); };
+  const bool names = Scales::count() == 40 && juce::String(Scales::name(38)) == "User 1" && juce::String(Scales::name(39)) == "User 2";
+  setP("usr1_notes", float((1 << 0) | (1 << 4) | (1 << 7)));  // root, major third, fifth
+  mmfx::ScaleWalker w;
+  w.reset();
+  juce::String seq;
+  for (int i = 0; i < 7; ++i) seq << int(w.next(mmfx::ScaleWalker::UP, p.resolveScale(Scales::kUser1), 0.0f, 2)) << " ";
+  const bool walk = seq.trim() == "0 4 7 12 16 19 0";
+  setP("usr2_notes", 0.0f);  // nothing picked: the root alone
+  const auto empty = Scales::get(p.resolveScale(Scales::kUser2));
+  const bool snap = Scales::snap(5, p.resolveScale(Scales::kUser1)) == 4 && Scales::snap(-4, p.resolveScale(Scales::kUser1)) == -5;
+  const bool plain = p.resolveScale(3) == 3;
+  printf("user scales: names %s, Scale Up over C E G: %s, empty = root only %s, snap %s  %s\n", names ? "ok" : "wrong",
+         seq.trim().toRawUTF8(), empty.len == 1 && empty.deg[0] == 0 ? "yes" : "no", snap ? "ok" : "wrong",
+         names && walk && empty.len == 1 && snap && plain ? "ok" : "FAILED");
+}
+
 // v1.1: any slot can hold any module type.
 static void checkSlotTypes() {
   using mmfx::Chain;
@@ -520,6 +542,7 @@ int main() {
   checkMorphicWaves();
   checkModalBank();
   checkSlotTypes();
+  checkUserScales();
   // On the heap, like a DAW does: two processors on main()'s stack overflowed it once there were 8 modulators.
   auto procOwner = std::make_unique<GrimoireProcessor>();
   auto& proc = *procOwner;
@@ -1051,6 +1074,33 @@ int main() {
     setP("wrp_carrier", 12.0f);
     feed(30);
     snap("ui_2_chord.png");
+    // v1.2: User 1 scale picked: the Notes button opens the keyboard.
+    {
+      setP("wrp_notes", 1.0f);
+      setP("wrp_scale", float(mmfx::Scales::kUser1));
+      setP("usr1_notes", float(0x891));  // C E G B
+      feed(10);
+      juce::TextButton* nb = nullptr;
+      std::function<void(juce::Component&)> findB = [&](juce::Component& c) {
+        if (auto* b = dynamic_cast<juce::TextButton*>(&c); b != nullptr && b->getButtonText() == "Notes" && b->isVisible()) nb = b;
+        for (auto* ch : c.getChildren()) findB(*ch);
+      };
+      findB(*ed);
+      if (nb != nullptr) nb->triggerClick();
+      feed(20);
+      snap("ui_2_user_scale.png");
+      printf("user scale Notes button: %s\n", nb != nullptr ? "found  ok" : "missing  FAILED");
+      std::function<void(juce::Component&)> closeBoxes = [&](juce::Component& c) {
+        for (auto* ch : c.getChildren()) {
+          if (auto* cb = dynamic_cast<juce::CallOutBox*>(ch)) { cb->dismiss(); continue; }
+          closeBoxes(*ch);
+        }
+      };
+      closeBoxes(*ed);
+      feed(5);
+      setP("wrp_notes", 0.0f);
+      setP("wrp_scale", 3.0f);
+    }
     setP("wrp_mode", 0.0f);
     setP("wrp_carrier", 0.0f);
     se->setModPanelOpen(false);

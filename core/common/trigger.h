@@ -76,15 +76,33 @@ class OnsetTrigger {
 };
 
 // Scales (12-tone approximations). The order is saved in projects: only append.
+// v1.2: two user scales at the end of the list (User 1 / User 2). Their notes are not stored here: the plugin
+// passes kUserBase + a 12-bit note mask (bit k = k semitones above the root) instead of the list index.
 struct Scales {
   struct Def { const char* name; int len; int deg[12]; };
-  static constexpr int kCount = 38;
+  static constexpr int kTable = 38;               // built-in scales
+  static constexpr int kUser1 = 38, kUser2 = 39;  // list entries of the two user scales
+  static constexpr int kCount = 40;
+  static constexpr int kUserBase = 4096;          // kUserBase + mask = a user scale with those notes
+  static constexpr int kUser1Default = 0xAB5, kUser2Default = 0x5AD;  // Major, Minor
   static int count() { return kCount; }
-  static const Def& get(int i) { return table()[(i >= 0 && i < count()) ? i : 3]; }
-  static const char* name(int i) { return get(i).name; }
+  static int fromMask(int mask) { return kUserBase + (mask & 0xFFF); }
+  static Def get(int i) {
+    if (i == kUser1) i = fromMask(kUser1Default);
+    if (i == kUser2) i = fromMask(kUser2Default);
+    if (i >= kUserBase) {
+      Def d { "User", 0, {} };
+      const int mask = (i - kUserBase) & 0xFFF;
+      for (int k = 0; k < 12; ++k) if ((mask >> k) & 1) d.deg[d.len++] = k;
+      if (d.len == 0) d.deg[d.len++] = 0;  // no notes picked: the root alone
+      return d;
+    }
+    return table()[(i >= 0 && i < kTable) ? i : 3];
+  }
+  static const char* name(int i) { return i == kUser1 ? "User 1" : i == kUser2 ? "User 2" : get(i).name; }
   // Snaps a semitone offset (any sign) to the nearest note of the scale.
   static int snap(int semis, int scale) {
-    const Def& d = get(scale);
+    const Def d = get(scale);
     int oct = semis >= 0 ? semis / 12 : -((-semis + 11) / 12);
     int within = semis - oct * 12, best = 0, bestDist = 99;
     for (int k = 0; k <= d.len; ++k) {
@@ -94,8 +112,8 @@ struct Scales {
     }
     return oct * 12 + best;
   }
-  static const Def (&table())[kCount] {
-    static const Def t[kCount] = {
+  static const Def (&table())[kTable] {
+    static const Def t[kTable] = {
       { "Major", 7, { 0, 2, 4, 5, 7, 9, 11 } },
       { "Minor", 7, { 0, 2, 3, 5, 7, 8, 10 } },
       { "Pentatonic Major", 5, { 0, 2, 4, 7, 9 } },
@@ -157,7 +175,7 @@ class ScaleWalker {
   // root: MIDI note; octaves: 1..3. Returns the note to play for this hit.
   float next(int mode, int scale, float root, int octaves, float variation = 0.5f) {
     if (mode <= FIXED || mode >= MODE_COUNT) return root;
-    const auto& d = Scales::get(scale);
+    const auto d = Scales::get(scale);
     const int len = d.len;
     const int total = len * std::max(1, std::min(3, octaves));
     const float v = std::max(0.0f, std::min(1.0f, variation));

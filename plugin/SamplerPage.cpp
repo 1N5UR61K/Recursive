@@ -1414,7 +1414,7 @@ SamplerPage::SamplerPage(GrimoireProcessor& p) : proc(p), view(*this) {
     auto& apv = proc.apvts;
     const float chance = apv.getRawParameterValue("smp_genamt")->load();
     const int range = juce::roundToInt(apv.getRawParameterValue("smp_genrng")->load());
-    const int scale = juce::roundToInt(apv.getRawParameterValue("smp_scale")->load());
+    const int scale = proc.resolveScale(juce::roundToInt(apv.getRawParameterValue("smp_scale")->load()));
     proc.editSlices("Randomize pitch", [t, chance, range, scale](mmfx::SliceMap& m) {
       auto& rng = juce::Random::getSystemRandom();
       for (int s : t) {

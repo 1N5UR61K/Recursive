@@ -14,11 +14,17 @@ namespace mmfx {
 enum OscShape {
   OSC_SINE = 0, OSC_TRIANGLE, OSC_SAW, OSC_SIDECHAIN /* plays a sine */, OSC_SQUARE, OSC_WAVETABLE,
   OSC_SUPERSAW, OSC_FM, OSC_SYNC, OSC_FOLD, OSC_FORMANT, OSC_HARMONICS, OSC_CHORD, OSC_NOISE, OSC_PHASEDIST,
+  OSC_FM_STACK, OSC_FM_BELL, OSC_FM_DUO,  // v1.3: three more FM operator layouts
   OSC_COUNT
 };
 
 // Shapes that use the "Wave Shape" knob.
 inline bool oscHasShapeKnob(int s) { return s >= OSC_SUPERSAW && s < OSC_COUNT; }
+// The four FM waves (Morphic Synth: the Algorithm knob picks how they modulate, see OscVoice::fmLaw).
+inline bool oscIsFm(int s) { return s == OSC_FM || s == OSC_FM_STACK || s == OSC_FM_BELL || s == OSC_FM_DUO; }
+enum FmLaw { FM_LEGACY = -1, FM_EXPO = 0, FM_LINEAR, FM_THROUGH_ZERO };
+// Algorithm knob (0..1) -> FM law: thirds.
+inline int fmLawFromKnob(float a) { return a < 1.0f / 3.0f ? FM_EXPO : a < 2.0f / 3.0f ? FM_LINEAR : FM_THROUGH_ZERO; }
 
 struct OscVoice {
   static constexpr double kTwoPi = 6.283185307179586;
@@ -26,12 +32,16 @@ struct OscVoice {
   double sub[7] = { 0.0, 0.13, 0.31, 0.47, 0.61, 0.79, 0.93 };  // supersaw / chord voices
   double slave = 0.0;      // hard sync
   float fmFb = 0.0f;       // FM feedback memory
+  // v1.3 FM: how the modulators bend the carrier's pitch. FM_LEGACY = the old phase modulation (cross-mod carrier).
+  int fmLaw = FM_LEGACY;
+  double op[2] = { 0.0, 0.0 }, fmC[2] = { 0.0, 0.0 };  // modulator and carrier phases
   uint32_t rng = 0x9e3779b9u;
   float ic1 = 0.0f, ic2 = 0.0f;  // noise filter state
   double gInc = -1.0; float g = 0.0f;  // noise filter cutoff cache
 
   void reset() {
     phase = slave = 0.0; fmFb = 0.0f; ic1 = ic2 = 0.0f;
+    op[0] = op[1] = fmC[0] = fmC[1] = 0.0;
     const double init[7] = { 0.0, 0.13, 0.31, 0.47, 0.61, 0.79, 0.93 };
     for (int i = 0; i < 7; ++i) sub[i] = init[i];
   }
@@ -76,13 +86,17 @@ struct OscVoice {
         }
         return y * (0.5f / (1.0f + 1.5f * amt));
       }
-      case OSC_FM: {  // 2 operators at 1:1 with feedback, Shape = brightness (index)
-        const float tame = float(std::min(1.0, 0.012 / std::max(1e-6, inc)));  // less index up high (aliasing)
-        const float idx = 7.0f * amt * amt * tame;
-        const float m = float(std::sin(kTwoPi * p + 0.4f * amt * fmFb));
-        fmFb = m;
-        return float(std::sin(kTwoPi * p + idx * m));
-      }
+      case OSC_FM:
+        if (fmLaw == FM_LEGACY) {  // 2 operators at 1:1 with feedback, Shape = brightness (index)
+          const float tame = float(std::min(1.0, 0.012 / std::max(1e-6, inc)));  // less index up high (aliasing)
+          const float idx = 7.0f * amt * amt * tame;
+          const float m = float(std::sin(kTwoPi * p + 0.4f * amt * fmFb));
+          fmFb = m;
+          return float(std::sin(kTwoPi * p + idx * m));
+        }
+        return fm(shape, inc, amt);
+      case OSC_FM_STACK: case OSC_FM_BELL: case OSC_FM_DUO:
+        return fm(shape, inc, amt);
       case OSC_SYNC: {  // hard-synced saw, Shape = slave pitch (1x .. 8x)
         const double si = inc * (1.0 + 7.0 * amt);
         float y;
@@ -164,9 +178,61 @@ struct OscVoice {
     }
   }
 
+  // v1.3: true frequency modulation. The modulators (sines) bend the carrier's pitch:
+  //   Expo = in octaves (up to +-3, like a modular's 1 V/oct input), Linear = in Hz (never below 0),
+  //   Through-zero = in Hz, through 0 into backwards (the classic bright, stable FM sound).
+  // Layouts: FM = 1 modulator at 1:1 with feedback; FM Stack = 3:1 -> 2:1 -> carrier; FM Bell = two inharmonic
+  // modulators (3.5:1 and 1.41:1) in parallel; FM Duo = one 1:1 modulator into two carriers (1x and 2x).
+  // Shape = modulation depth.
+  static double wrapBoth(double x) { return x - std::floor(x); }
+  float fm(int shape, double inc, float amt) {
+    const int law = fmLaw == FM_LEGACY ? FM_THROUGH_ZERO : fmLaw;
+    const double tame = std::min(1.0, 0.012 / std::max(1e-6, inc));  // less depth up high (aliasing)
+    const double d = double(amt) * amt * tame;
+    auto bend = [law, d](double m) {
+      if (law == FM_EXPO) return std::pow(2.0, 3.0 * d * m);
+      const double f = 1.0 + 2.5 * d * m;
+      return law == FM_LINEAR ? std::max(0.0, f) : f;
+    };
+    auto step = [](double& ph, double di) { ph = wrapBoth(ph + std::max(-0.45, std::min(0.45, di))); };
+    double m = 0.0;
+    switch (shape) {
+      case OSC_FM_STACK: {
+        const double m2 = std::sin(kTwoPi * op[1]);
+        step(op[1], 3.0 * inc);
+        m = std::sin(kTwoPi * op[0]);
+        step(op[0], 2.0 * inc * bend(0.7 * m2));
+        break;
+      }
+      case OSC_FM_BELL:
+        m = 0.6 * std::sin(kTwoPi * op[0]) + 0.4 * std::sin(kTwoPi * op[1]);
+        step(op[0], 3.5 * inc);
+        step(op[1], 1.41421356 * inc);
+        break;
+      case OSC_FM_DUO:
+        m = std::sin(kTwoPi * op[0]);
+        step(op[0], inc);
+        break;
+      default:  // OSC_FM
+        m = std::sin(kTwoPi * (op[0] + 0.06 * amt * fmFb));
+        fmFb = float(m);
+        step(op[0], inc);
+        break;
+    }
+    const double k = bend(m);
+    double y = std::sin(kTwoPi * fmC[0]);
+    step(fmC[0], inc * k);
+    if (shape == OSC_FM_DUO) {
+      y = 0.65 * y + 0.35 * std::sin(kTwoPi * fmC[1]);
+      step(fmC[1], 2.0 * inc * k);
+    }
+    return float(y);
+  }
+
   // One cycle for the display (n points), drawn with a fresh voice.
-  static void cycle(int shape, float amt, float pw, float pos, const Wavetable* wt, float* out, int n) {
+  static void cycle(int shape, float amt, float pw, float pos, const Wavetable* wt, float* out, int n, int law = FM_LEGACY) {
     OscVoice v;
+    v.fmLaw = law;
     v.phase = -1.0 / n;
     for (int i = 0; i < n; ++i) out[i] = v.next(shape, 1.0 / n, amt, pw, pos, wt);
   }

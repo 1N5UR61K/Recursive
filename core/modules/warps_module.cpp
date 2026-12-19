@@ -121,6 +121,7 @@ void WarpsModule::renderSynth(const float* inL, const float* inR, float* outL, f
       shape_.next(std::max(0.0f, std::min(1.0f, params.shape)));
       const float tb = timbre_.next(timbreTarget);
       const float drive = 1.0f + 4.0f * tb * tb;
+      voice_.fmLaw = params.mode == MODE_SYNTH ? fmLawFromKnob(params.algorithm) : FM_LEGACY;  // v1.3: Synth: Algorithm = FM type
       const float osc = voice_.next(shape, inc, shape_.value, pw_.value, wtPos_.value, wt);
       // (A square is flat: folding it only changes its level, down to silence at Timbre ~50%. So it skips the fold.)
       const float y = std::sin(1.5707963f * osc * (shape == CARRIER_SQUARE ? 1.0f : drive)) * 0.5f * gain_;

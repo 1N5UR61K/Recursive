@@ -189,6 +189,90 @@ static void checkMorphicWaves() {
       printf("morphic %s wave %2d: peak %.2f rms %.3f %s\n", mode ? "synth" : "xmod ", car, peak, rms, ok ? "ok" : "FAILED");
     }
   printf("morphic waves: %s\n", allOk ? "ok" : "FAILED");
+  // v1.3: the four FM waves x the three FM types (Algorithm knob in Synth): sound, no NaN, and the types differ.
+  bool fmOk = true;
+  for (int car : { mmfx::OSC_FM, mmfx::OSC_FM_STACK, mmfx::OSC_FM_BELL, mmfx::OSC_FM_DUO }) {
+    double rmsOf[3] = {};
+    std::vector<float> first[3];
+    for (int law = 0; law < 3; ++law) {
+      mmfx::WarpsModule w;
+      w.params.mode = 1; w.params.carrier = car; w.params.shape = 0.8f; w.params.followMidi = false;
+      w.params.algorithm = law / 3.0f + 0.15f;
+      w.prepare(44100.0, 512);
+      std::vector<float> l(512), r(512);
+      double sum = 0, peak = 0; long cnt = 0; bool nan = false;
+      mmfx::ProcessContext ctx{};
+      for (int b = 0; b < 60; ++b) {
+        for (int i = 0; i < 512; ++i) l[size_t(i)] = r[size_t(i)] = 0.4f * std::sin(6.2831853f * 110.0f * float(b * 512 + i) / 44100.0f);
+        w.process(l.data(), r.data(), 512, ctx);
+        for (int i = 0; i < 512; ++i) {
+          if (!std::isfinite(l[size_t(i)])) nan = true;
+          if (b > 20) { peak = std::max(peak, double(std::fabs(l[size_t(i)]))); sum += l[size_t(i)] * l[size_t(i)]; ++cnt; }
+        }
+        if (b == 40) first[law] = l;
+      }
+      rmsOf[law] = std::sqrt(sum / std::max(1L, cnt));
+      const bool ok = !nan && peak < 1.6 && rmsOf[law] > 0.01;
+      fmOk = fmOk && ok;
+      static const char* laws[] = { "expo", "linear", "thru-zero" };
+      printf("morphic fm wave %d %-9s: peak %.2f rms %.3f %s\n", car, laws[law], peak, rmsOf[law], ok ? "ok" : "FAILED");
+    }
+    double diff = 0;
+    for (size_t i = 0; i < 512; ++i) diff += std::fabs(first[0][i] - first[2][i]);
+    if (diff < 1.0) { fmOk = false; printf("morphic fm wave %d: expo and thru-zero sound the same  FAILED\n", car); }
+  }
+  printf("morphic fm types: %s\n", fmOk ? "ok" : "FAILED");
+}
+
+// v1.3: synced modulators follow the sampler's tempo in the standalone (no DAW), whatever the input source,
+// and keep following it when the tempo changes while playing.
+static void checkModFollowsSamplerTempo(const juce::File& wav) {
+  const char* typeNames[] = { "", "LFO", "", "", "AD", "Shape", "Step" };
+  bool allOk = true;
+  for (int source : { 1, 0 }) {     // Sample, Live input
+    for (int type : { 1, 4, 5, 6 }) {  // LFO, AD, Shape, Step Mod
+      auto pp = std::make_unique<GrimoireProcessor>();
+      auto& p = *pp;
+      p.setPlayConfigDetails(2, 2, 48000.0, 480);
+      p.prepareToPlay(48000.0, 480);
+      auto setP = [&p](const juce::String& id, float v) { auto* q = p.apvts.getParameter(id); q->setValueNotifyingHost(q->convertTo0to1(v)); };
+      juce::String err;
+      p.loadSample(wav, err, false);
+      setP("in_src", float(source));
+      setP("smp_sync", 1.0f);  // Free: the BPM box
+      setP("smp_bpm", 120.0f);
+      setP("mod1_type", float(type));
+      setP("mod1_sync", 1.0f);
+      auto* note = dynamic_cast<juce::AudioParameterChoice*>(p.apvts.getParameter("mod1_note"));
+      const int q = note->choices.indexOf("1/4");
+      note->setValueNotifyingHost(note->convertTo0to1(float(q)));
+      p.setFreePlaying(true);
+      juce::AudioBuffer<float> buf(2, 480);
+      juce::MidiBuffer midi;
+      // Counts phase wraps (cycles) over `secs` seconds.
+      auto cycles = [&](double secs) {
+        int wraps = 0; float prev = p.modulator(0).shownPhase.load();
+        for (int b = 0; b < int(secs * 100); ++b) {
+          buf.clear();
+          p.processBlock(buf, midi);
+          const float ph = p.modulator(0).shownPhase.load();
+          if (ph < prev - 0.5f) ++wraps;
+          prev = ph;
+        }
+        return wraps;
+      };
+      cycles(0.5);
+      const int at120 = cycles(4.0);  // 1/4 at 120 BPM = 2 per second -> 8
+      setP("smp_bpm", 60.0f);
+      cycles(0.5);
+      const int at60 = cycles(4.0);   // -> 4
+      const bool ok = std::abs(at120 - 8) <= 1 && std::abs(at60 - 4) <= 1;
+      allOk = allOk && ok;
+      printf("synced %-5s (%s): 1/4 at 120 BPM %d cycles in 4 s (expect 8), at 60 BPM %d (expect 4)  %s\n", typeNames[type],
+             source == 1 ? "sample" : "live", at120, at60, ok ? "ok" : "FAILED");
+    }
+  }
+  printf("modulators follow the sampler tempo: %s\n", allOk ? "ok" : "FAILED");
 }
 
 // v1.2: user scales. Their notes come from usr1_notes / usr2_notes (12-bit masks) and follow edits at once.
@@ -600,6 +684,7 @@ int main() {
     std::unique_ptr<juce::AudioFormatWriter> w(fmt.createWriterFor(new juce::FileOutputStream(wav), 48000.0, 2, 24, {}, 0));
     w->writeFromAudioSampleBuffer(sb, 0, sb.getNumSamples());
   }
+  checkModFollowsSamplerTempo(wav);
   {
     auto spp = std::make_unique<GrimoireProcessor>();
     auto& sp = *spp;
@@ -1101,6 +1186,80 @@ int main() {
       setP("wrp_notes", 0.0f);
       setP("wrp_scale", 3.0f);
     }
+    // v1.3: Synth FM Bell with the Algorithm knob in its Thru-Zero third (label + caption show the FM type).
+    setP("wrp_mode", 1.0f);
+    setP("wrp_carrier", float(mmfx::OSC_FM_BELL));
+    setP("wrp_algo", 0.9f);
+    feed(30);
+    snap("ui_2_fm_bell.png");
+    {
+      bool labelOk = false;
+      std::function<void(juce::Component&)> findL = [&](juce::Component& c) {
+        if (auto* l = dynamic_cast<juce::Label*>(&c); l != nullptr && l->getText() == "Thru-Zero FM" && l->isVisible()) labelOk = true;
+        for (auto* ch : c.getChildren()) findL(*ch);
+      };
+      findL(*ed);
+      printf("FM type label on the Algorithm knob: %s\n", labelOk ? "Thru-Zero FM  ok" : "missing  FAILED");
+    }
+    // v1.3: Step Mod Random button changes the steps (one undo step).
+    {
+      setP("mod3_type", 6.0f);
+      se->setModPanelOpen(true);
+      se->showModSlot(2);
+      feed(40);
+      juce::TextButton* rb = nullptr;
+      std::function<void(juce::Component&)> findB = [&](juce::Component& c) {
+        if (auto* b = dynamic_cast<juce::TextButton*>(&c); b != nullptr && b->getButtonText() == "Random" && b->isVisible() && b->getParentComponent()->isVisible()) rb = b;
+        for (auto* ch : c.getChildren()) findB(*ch);
+      };
+      findB(*ed);
+      const auto before = proc.getModData(2);
+      if (rb) rb->triggerClick();
+      feed(5);
+      const auto after = proc.getModData(2);
+      int changedSteps = 0;
+      for (int i = 0; i < mmfx::ModData::kMaxSteps; ++i) changedSteps += std::abs(before.steps[i] - after.steps[i]) > 1e-4f;
+      proc.undo();
+      const auto undone = proc.getModData(2);
+      int back = 0;
+      for (int i = 0; i < mmfx::ModData::kMaxSteps; ++i) back += std::abs(before.steps[i] - undone.steps[i]) <= 1e-4f;
+      snap("ui_mod_3_random.png");
+      printf("step mod Random: %s, %d steps changed, undo restores %d / %d  %s\n", rb ? "found" : "missing", changedSteps, back,
+             mmfx::ModData::kMaxSteps, rb && changedSteps > 2 && back == mmfx::ModData::kMaxSteps ? "ok" : "FAILED");
+    }
+    // v1.3: the footer tempo: scrolling changes the sampler's tempo and sets Sync to Free.
+    {
+      TempoBox* tb = nullptr;
+      std::function<void(juce::Component&)> findT = [&](juce::Component& c) {
+        if (auto* t = dynamic_cast<TempoBox*>(&c)) tb = t;
+        for (auto* ch : c.getChildren()) findT(*ch);
+      };
+      findT(*ed);
+      setP("smp_sync", 2.0f);  // Own
+      feed(5);
+      const juce::String shown0 = tb ? tb->getText() : "";
+      if (tb) {
+        juce::MouseWheelDetails w {}; w.deltaY = 0.2f;
+        auto ev = juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(), {}, {}, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+                                   tb, tb, juce::Time::getCurrentTime(), {}, juce::Time::getCurrentTime(), 1, false);
+        for (int k = 0; k < 3; ++k) tb->mouseWheelMove(ev, w);
+      }
+      feed(40);  // the scroll gesture ends after 0.6 s
+      const int sync = juce::roundToInt(proc.apvts.getRawParameterValue("smp_sync")->load());
+      const float bpm = proc.apvts.getRawParameterValue("smp_bpm")->load();
+      const bool ok = tb != nullptr && sync == 1 && shown0.endsWith("BPM") && tb->getText().startsWith(juce::String(bpm, 1));
+      printf("footer tempo: '%s' -> scroll x3 -> '%s' (Sync %d, smp_bpm %.1f)  %s\n", shown0.toRawUTF8(),
+             tb ? tb->getText().toRawUTF8() : "", sync, bpm, ok ? "ok" : "FAILED");
+      // The Play button lit while playing.
+      se->select(5);
+      proc.setFreePlaying(true);
+      feed(20);
+      snap("ui_5_playing.png");
+      proc.setFreePlaying(false);
+      setP("smp_sync", 0.0f);
+      feed(5);
+    }
+    setP("wrp_algo", 0.5f);
     setP("wrp_mode", 0.0f);
     setP("wrp_carrier", 0.0f);
     se->setModPanelOpen(false);

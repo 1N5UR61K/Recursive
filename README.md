@@ -18,6 +18,9 @@ a scope and spectrum (Morphic, Plangent), and for Sediment the phrase/cut displa
 - **Reorder:** drag a module card onto another, or use the `<` `>` buttons. **Default order** resets the chain.
 - **Swap a module:** click the module's name on its card and pick another type. Any slot can hold any module, so you can run 5 Morphics, or 2 Magmas and 3 Erosions. Each copy has its own knobs. Undo works.
 - **User scales:** pick User 1 or User 2 in Morphic or Plangent's Scale menu, then click **Notes** next to it and click keys to choose the notes (C = the Root note). Both user scales are shared by every module and the sampler, and saved with your project.
+- **Tempo (bottom bar):** shows the tempo. Double-click to type a new one, or scroll / drag up and down (hold Shift for fine steps). Changing it sets the sampler to Free. Synced modulators follow this tempo in the standalone, even with live input.
+- **Morphic FM waves:** FM, FM Stack, FM Bell and FM Duo. In Synth mode the Algorithm knob picks the FM type: left = exponential, middle = linear, right = through-zero.
+- **Step Mod Random:** the Random button next to Slope amt fills the steps (Free, Walk, Gates or Melodic).
 - **LED** on each card switches the module on/off. The bar under it is that module's **dry/wet mix**.
 - Click a card to see its controls. Double-click a knob to reset it.
 - **MIDI** (optional): route a MIDI track to the plugin. Morphic and Plangent follow the notes (toggle **MIDI Pitch**). Sediment follows your DAW's tempo and bar position (in standalone it uses its Free BPM knob) (**MIDI = Seed**).

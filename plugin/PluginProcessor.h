@@ -248,6 +248,7 @@ class GrimoireProcessor : public juce::AudioProcessor, private juce::AudioProces
   void parameterGestureChanged(int index, bool starting) override;
   std::map<int, float> gestureStart_;
   bool undoing_ = false;
+  double idleClockPpq_ = 0.0;  // the sampler's clock while the sample itself isn't playing in the sound
 
   mmfx::SamplePlayer player_;
   mmfx::RetroRecorder recorder_;

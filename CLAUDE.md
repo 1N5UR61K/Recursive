@@ -16,7 +16,7 @@ IS_SYNTH, input bus optional; called "Recursive Sampler" up to v1.0.4; **no subt
 ("Sourcery Audio" was dropped: clashes with an existing audio brand; vendor shown in DAWs = "Recursive"; the hidden
 manufacturer code `Srcy` and bundle id stay so sessions still load). It will later become the FX
 section of **Sourcerer** (possible new name: "Sourceweaver"), the owner's 64×64 grid sample sequencer (a separate
-project). Version 1.2.0 (`project(MMFX VERSION ...)` in the top CMakeLists; if the exe still shows the old version,
+project). Version 1.3.0 (`project(MMFX VERSION ...)` in the top CMakeLists; if the exe still shows the old version,
 delete `build/plugin/Recursive_artefacts/JuceLibraryCode/Recursive_resources.rc` and rebuild). The plugin code `Grmr` and bundle id were kept, so old DAW sessions still find it.
 Internal C++ class names still say `Grimoire*` (not visible to users; fine to leave).
 
@@ -221,6 +221,18 @@ Based on the owner's mood board (dark concrete, brass, phosphor CRT, occult geom
   (now returns by value) builds the scale from that (empty = root only). UI: a "Notes" button appears beside the
   Scale menu when a user scale is picked and opens `ScaleKeys` (one-octave keyboard in a CallOutBox, "Copy a scale...",
   "Root only"; each click = one undo step). Test: `checkUserScales` + `ui_2_user_scale.png`.
+
+- v1.3: **Synced modulators follow the sampler's tempo without a DAW**: the instrument (not Core) uses the sampler's
+  clock whenever the sampler isn't DAW-synced, even with Live input (`idleClockPpq_`, `samplerBpm` in processBlock;
+  before, live input fell back to Sediment's Free BPM). `checkModFollowsSamplerTempo` (LFO/AD/Shape/Step, sample + live,
+  120 -> 60 BPM). **Footer tempo** `TempoBox` replaces the latency read-out: double-click to type, scroll (Shift fine,
+  one undo step per burst) or drag; instrument edits `smp_bpm` and switches `smp_sync` to Free; read-only while the
+  sampler follows the DAW; Core edits `sed_bpm` (read-only with a DAW tempo). **Play button** fills bright while playing.
+  **Morphic FM**: carrier list appended "FM Stack", "FM Bell", "FM Duo" (ids 15-17, `oscIsFm`); in Synth mode (only) the
+  Algorithm knob picks the FM type by thirds (`fmLawFromKnob`: Expo / Linear / Through-zero; label shows it) via
+  `OscVoice::fmLaw` + `OscVoice::fm()` (true frequency modulation, own operator phases); Cross-mod and Both keep the
+  old phase-modulated FM (`FM_LEGACY`). Wave Shape / Timbre / Algorithm tips depend on mode + wave (`params::morphicTip`).
+  **Step Mod Random** button + algorithm menu (Free / Walk / Gates / Melodic) in the 4th knob column, one undo step.
 
 ## Rules that must not be broken
 - **Never show Mutable Instruments product names** (Warps, Rings, Beads…) in the UI or parameter names. Keep the

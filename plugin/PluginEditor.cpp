@@ -581,6 +581,10 @@ ModulePage::ModulePage(GrimoireProcessor& p, int slotIndex)
           return [this, &apv, &v, id] { return apv.getRawParameterValue(onId())->load() > 0.5f ? v.load() : apv.getRawParameterValue(P(id))->load(); };
         };
         ov->carrier = [this, &apv] { return juce::roundToInt(apv.getRawParameterValue(P("wrp_carrier"))->load()); };
+        ov->fmLaw = [this, &apv] {
+          if (juce::roundToInt(apv.getRawParameterValue(P("wrp_mode"))->load()) != 1) return int(mmfx::FM_LEGACY);
+          return mmfx::fmLawFromKnob(apv.getRawParameterValue(P("wrp_algo"))->load());
+        };
         ov->pw = live(wm.livePw, "wrp_pw");
         ov->wtPos = live(wm.liveWtPos, "wrp_wtpos");
         ov->shape = live(wm.liveShape, "wrp_shape");
@@ -705,8 +709,24 @@ void ModulePage::timerCallback() {
     const int mode = val("wrp_mode"), notes = val("wrp_notes"), carrier = val("wrp_carrier");
     hitActive = mode != 0;
     dim([&](const juce::String& id) { return params::metamorphActive(id, mode, notes, carrier); });
+    {  // v1.3: in Synth with an FM wave the Algorithm knob picks the FM type: its label says which.
+      juce::String algoLabel = "Algorithm";
+      if (mode == 1 && mmfx::oscIsFm(carrier)) {
+        static const char* laws[] = { "Expo FM", "Linear FM", "Thru-Zero FM" };
+        algoLabel = laws[mmfx::fmLawFromKnob(apv.getRawParameterValue(P("wrp_algo"))->load())];
+      }
+      for (auto& c : controls)
+        if (c->id == "wrp_algo" && c->label->getText() != algoLabel) c->label->setText(algoLabel, juce::dontSendNotification);
+    }
     if (carrier * 10 + mode != shownCarrier) {
       shownCarrier = carrier * 10 + mode;
+      for (auto& c : controls) {  // v1.3: tips that follow the mode and the wave
+        juce::String tip = params::morphicTip(c->id, mode, carrier);
+        if (tip.isEmpty() && (c->id == "wrp_shape" || c->id == "wrp_timbre" || c->id == "wrp_algo")) tip = params::tooltip(c->id);
+        if (tip.isEmpty()) continue;
+        if (c->slider) c->slider->setTooltip(tip);
+        if (c->label) c->label->setTooltip(tip);
+      }
       const bool wt = carrier == 5;
       // Wave Shape, Pulse Width and WT Position share one place: the one this wave uses shows.
       const juce::String shown = carrier == 4 ? "wrp_pw" : wt ? "wrp_wtpos" : "wrp_shape";
@@ -897,7 +917,7 @@ void ModulePage::resized() {
 
 static constexpr int kSamplerPage = 5;
 
-GrimoireView::GrimoireView(GrimoireProcessor& p) : proc(p) {
+GrimoireView::GrimoireView(GrimoireProcessor& p) : proc(p), info(p) {
   setLookAndFeel(&look);
   for (int id = 0; id < Chain::kSlots; ++id) {
     cards.push_back(std::make_unique<SlotCard>(*this, p, id));
@@ -927,9 +947,6 @@ GrimoireView::GrimoireView(GrimoireProcessor& p) : proc(p) {
   outGain.setTooltip(params::tooltip("out_gain"));
   resetOrder.setTooltip("Put the modules back in the default order: Erosion > Magma > Morphic > Plangent > Sediment.");
 
-  info.setColour(juce::Label::textColourId, kDim);
-  info.setJustificationType(juce::Justification::centred);
-  info.setTooltip("Recursive's processing delay. Your DAW compensates for it automatically.");
   addAndMakeVisible(info);
 
   resetOrder.onClick = [this] { proc.changeOrder(Chain::defaultOrder()); layoutCards(); };
@@ -1463,8 +1480,7 @@ void GrimoireView::timerCallback() {
   }
   if (proc.getOrder() != shownOrder) layoutCards();  // e.g. state restored by the host, or undo
   if (proc.typesVersion.load() != shownTypesVersion) typesChanged();
-  float ms = 1000.0f * float(proc.latencySamples.load()) / float(std::max(1.0, proc.getSampleRate()));
-  info.setText("latency " + juce::String(ms, 1) + " ms", juce::dontSendNotification);
+  info.refresh();
   if (proc.getSampleName() != shownSample) updateSampleButton();  // e.g. a project was loaded
   const float sp = proc.getPlayer().loopPhase.load();
   if (!shownSample.isEmpty() && std::abs(sp - shownSamplePos) > 0.001f) {
@@ -1573,4 +1589,101 @@ void GrimoireEditor::resized() {
     proc.apvts.state.setProperty("uiScale", currentPercent(), nullptr);
     view.showSize(currentPercent(), currentPercent());
   }
+}
+
+// ---- v1.3: footer tempo ----
+TempoBox::TempoBox(GrimoireProcessor& p) : proc(p) {
+  setJustificationType(juce::Justification::centred);
+  setFont(juce::FontOptions(15.0f, juce::Font::bold));
+  setEditable(false, true, false);
+  setMouseCursor(juce::MouseCursor::UpDownResizeCursor);
+  onTextChange = [this] {
+    const double v = getText().retainCharacters("0123456789.,").replaceCharacter(',', '.').getDoubleValue();
+    if (v >= 20.0 && editable()) { begin(); setTempo(v); end(); }
+    refresh();
+  };
+  refresh();
+}
+
+bool TempoBox::editable() const {
+  if (edition::kCore) return !proc.hostHasTempo.load();
+  return !proc.samplerSynced.load();
+}
+
+double TempoBox::current() const {
+  auto raw = [this](const char* id) { return double(proc.apvts.getRawParameterValue(id)->load()); };
+  if (edition::kCore) return proc.hostHasTempo.load() ? double(proc.hostBpm.load()) : raw("sed_bpm");
+  if (proc.samplerSynced.load()) return double(proc.hostBpm.load());
+  if (juce::roundToInt(raw("smp_sync")) == 1) return raw("smp_bpm");
+  const double own = proc.ownTempo();  // Own (or DAW without a DAW): the sample's own tempo
+  return own > 0.0 ? own : 120.0;
+}
+
+void TempoBox::refresh() {
+  if (isBeingEdited()) return;
+  const bool ed = editable();
+  setColour(juce::Label::textColourId, ed ? theme::brass : kDim);
+  setText(juce::String(current(), 1) + " BPM", juce::dontSendNotification);
+  setTooltip(ed ? juce::String("Tempo. Double-click to type it, scroll (Shift = fine) or drag up / down to change it.")
+                    + (edition::kCore ? "" : " Changing it sets the sampler's Sync to Free.")
+                : juce::String("Tempo, following your DAW."));
+}
+
+void TempoBox::begin() {
+  if (inGesture) return;
+  inGesture = true;
+  const char* id = edition::kCore ? "sed_bpm" : "smp_bpm";
+  if (!edition::kCore) {
+    auto* sync = proc.apvts.getParameter("smp_sync");
+    if (juce::roundToInt(sync->convertFrom0to1(sync->getValue())) != 1) {
+      // Keep the tempo it plays at now, then switch to Free so the box can change it.
+      auto* bpm = proc.apvts.getParameter("smp_bpm");
+      const double now = current();
+      bpm->beginChangeGesture(); bpm->setValueNotifyingHost(bpm->convertTo0to1(float(now))); bpm->endChangeGesture();
+      sync->beginChangeGesture(); sync->setValueNotifyingHost(sync->convertTo0to1(1.0f)); sync->endChangeGesture();
+    }
+  }
+  proc.apvts.getParameter(id)->beginChangeGesture();
+}
+
+void TempoBox::end() {
+  if (!inGesture) return;
+  inGesture = false;
+  proc.apvts.getParameter(edition::kCore ? "sed_bpm" : "smp_bpm")->endChangeGesture();
+}
+
+void TempoBox::setTempo(double bpm) {
+  auto* q = proc.apvts.getParameter(edition::kCore ? "sed_bpm" : "smp_bpm");
+  q->setValueNotifyingHost(q->convertTo0to1(float(bpm)));
+  refresh();
+}
+
+void TempoBox::mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetails& w) {
+  if (!editable() || isBeingEdited()) return;
+  const float d = std::abs(w.deltaY) > std::abs(w.deltaX) ? w.deltaY : -w.deltaX;
+  if (d == 0.0f) return;
+  const double stepSize = e.mods.isShiftDown() ? 0.1 : 1.0;
+  begin();
+  setTempo(std::round((current() + (d > 0 ? stepSize : -stepSize) * (w.isReversed ? -1 : 1)) / stepSize) * stepSize);
+  startTimer(600);  // one undo step per burst of scrolling
+}
+
+void TempoBox::timerCallback() { stopTimer(); end(); }
+
+void TempoBox::mouseDown(const juce::MouseEvent& e) {
+  juce::Label::mouseDown(e);
+  dragStart = current();
+}
+
+void TempoBox::mouseDrag(const juce::MouseEvent& e) {
+  if (!editable() || isBeingEdited() || std::abs(e.getDistanceFromDragStartY()) < 3) return;
+  begin();
+  const double per = e.mods.isShiftDown() ? 0.02 : 0.25;  // BPM per pixel
+  setTempo(std::round((dragStart - e.getDistanceFromDragStartY() * per) * 10.0) / 10.0);
+}
+
+void TempoBox::mouseUp(const juce::MouseEvent& e) {
+  const bool dragged = inGesture;
+  end();
+  if (!dragged) juce::Label::mouseUp(e);
 }

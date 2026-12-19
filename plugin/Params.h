@@ -2,6 +2,7 @@
 #pragma once
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <map>
+#include "common/osc_shapes.h"
 
 namespace params {
 
@@ -353,7 +354,8 @@ inline bool crystalKnobActive(const juce::String& id, int trig, int notes, int m
 // Morphic: which controls matter in the current mode.
 inline bool metamorphActive(const juce::String& id, int mode, int notes, int carrier) {
   const bool synth = mode != 0, xmod = mode != 1;
-  if (id == "wrp_algo" || id == "wrp_level") return xmod;
+  if (id == "wrp_algo") return xmod || mmfx::oscIsFm(carrier);  // (mode 1 only reaches the FM case)  // v1.3: in Synth it picks the FM type
+  if (id == "wrp_level") return xmod;
   if (id == "wrp_sclevel") return xmod && carrier >= 3;
   if (id == "wrp_shape") return carrier >= 6;
   if (id == "wrp_pw") return carrier == 4;
@@ -363,6 +365,45 @@ inline bool metamorphActive(const juce::String& id, int mode, int notes, int car
   if (id == "wrp_scale" || id == "wrp_range") return synth && notes != 0;
   if (id == "wrp_nvar") return synth && notes >= 5;
   return true;
+}
+// v1.3: Morphic's Wave Shape, Timbre and Algorithm tips depend on the mode (0 cross-mod, 1 synth, 2 both) and the wave.
+inline juce::String morphicTip(const juce::String& id, int mode, int carrier) {
+  const bool synth = mode == 1;
+  if (id == "wrp_shape") {
+    switch (carrier) {
+      case 6: return "Wave Shape (Supersaw): how far the 7 saws drift apart, from one clean saw to a wide, beating stack.";
+      case 7: return "Wave Shape (FM): modulation depth. Low = pure sine, high = bright and metallic. One modulator at the same pitch, with a touch of feedback.";
+      case 8: return "Wave Shape (Sync): pitch of the synced wave, 1x to 8x. Sweep it for the classic tearing sync sound.";
+      case 9: return "Wave Shape (Fold): how hard the sine is folded back on itself, from round to rich and west-coast buzzy.";
+      case 10: return "Wave Shape (Formant): the vowel-like resonance, moving from low 'oo' to high 'ee'.";
+      case 11: return "Wave Shape (Harmonics): from dark (mostly the fundamental) to bright (all 24 partials).";
+      case 12: return "Wave Shape (Chord): which chord plays: fifths, minor, major, sus4, minor 7, major 7, minor add 9.";
+      case 13: return "Wave Shape (Noise): noise tuned to the note, from airy and wide to a narrow whistle.";
+      case 14: return "Wave Shape (Phase Dist): bends the wave's phase, from a soft cosine to a bright, saw-like edge.";
+      case 15: return "Wave Shape (FM Stack): modulation depth. Three operators in a chain (3x into 2x into the carrier): deep, growling, evolving.";
+      case 16: return "Wave Shape (FM Bell): modulation depth. Two modulators at non-harmonic ratios: bells, chimes and metallic hits.";
+      case 17: return "Wave Shape (FM Duo): modulation depth. One modulator into two carriers an octave apart: thick e-piano and bass tones.";
+      default: return "Wave Shape: not used by this wave (it shapes Supersaw, the FM waves, Sync, Fold, Formant, Harmonics, Chord, Noise and Phase Dist).";
+    }
+  }
+  if (id == "wrp_timbre") {
+    if (!synth)
+      return mode == 0 ? "Timbre (Cross-mod): fine character of the algorithm: how hard the two signals are pushed into each other."
+                       : "Timbre: fine character of the cross-mod algorithm, and wavefolding on the synth voice.";
+    if (carrier == 4) return "Timbre (Synth, Square): not used. Folding a square only changes its volume, so Square skips it.";
+    if (carrier == 13) return "Timbre (Synth, Noise): folds the tuned noise, from soft hiss to gritty crackle.";
+    if (mmfx::oscIsFm(carrier)) return "Timbre (Synth, FM): folds the FM tone on top, from clean to hard and buzzy edges.";
+    if (carrier == 5) return "Timbre (Synth, Wavetable): folds the wavetable's wave, from as-is to bright and buzzy.";
+    return "Timbre (Synth): wavefolding on top of the wave, from pure to buzzy.";
+  }
+  if (id == "wrp_algo") {
+    if (synth && mmfx::oscIsFm(carrier))
+      return "FM type (Synth, FM waves): how the modulator bends the pitch. Left third = Exponential FM (in octaves, like a modular's "
+             "pitch input: growly, drifts in pitch). Middle = Linear FM (in Hz: stays in tune, stalls at zero). Right third = "
+             "Through-zero FM (goes past zero into reverse: the classic clean, bright FM).";
+    if (synth) return "Algorithm: used in Cross-mod mode, or to pick the FM type with an FM wave in Synth mode.";
+  }
+  return {};
 }
 inline bool sedimentKnobActive(const juce::String& id, int style) {
   if (id == "sed_repeats" || id == "sed_stutter" || id == "sed_area") return style == 0;

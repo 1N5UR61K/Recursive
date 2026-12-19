@@ -485,6 +485,41 @@ ModSlotEditor::ModSlotEditor(GrimoireProcessor& p, int s) : proc(p), slot(s), sc
   revBtn.onClick = [stepEdit] { stepEdit("Reverse steps", [](ModData& d, int n) { std::reverse(d.steps, d.steps + n); }); };
   leftBtn.onClick = [stepEdit] { stepEdit("Shift steps", [](ModData& d, int n) { std::rotate(d.steps, d.steps + 1, d.steps + n); }); };
   rightBtn.onClick = [stepEdit] { stepEdit("Shift steps", [](ModData& d, int n) { std::rotate(d.steps, d.steps + n - 1, d.steps + n); }); };
+  // v1.3: randomize the steps. Free = any level; Walk = each step wanders from the last; Gates = on / off with
+  // accents; Melodic = 12 levels (like notes), mostly small moves with the odd leap and repeat. Snap rounds all to 12.
+  rndAlgo.addItemList({ "Free", "Walk", "Gates", "Melodic" }, 1);
+  rndAlgo.setSelectedId(1, juce::dontSendNotification);
+  rndAlgo.setTooltip("How Random picks the steps: Free = any level, Walk = wanders from step to step, Gates = on / off "
+                     "with accents, Melodic = 12 note-like levels with small moves and the odd leap.");
+  rndBtn.setTooltip("Randomize the steps (one undo step). The menu below picks how.");
+  addChildComponent(rndBtn);
+  addChildComponent(rndAlgo);
+  rndBtn.onClick = [this, stepEdit] {
+    const int algo = rndAlgo.getSelectedId() - 1;
+    const bool snapOn = valOf(proc, slot, "snap") > 0.5f;
+    stepEdit("Randomize steps", [algo, snapOn](ModData& d, int n) {
+      auto& rnd = juce::Random::getSystemRandom();
+      float v = rnd.nextFloat();
+      int note = rnd.nextInt(13);
+      for (int i = 0; i < n; ++i) {
+        switch (algo) {
+          case 1: v = juce::jlimit(0.0f, 1.0f, v + (rnd.nextFloat() * 2.0f - 1.0f) * 0.28f); break;
+          case 2: v = rnd.nextFloat() < 0.5f ? 0.0f : (rnd.nextFloat() < 0.3f ? 1.0f : 0.6f); break;
+          case 3: {
+            const float r = rnd.nextFloat();
+            if (r < 0.2f) {}                                                   // repeat
+            else if (r < 0.8f) note += rnd.nextBool() ? (1 + rnd.nextInt(2)) : -(1 + rnd.nextInt(2));  // step
+            else note = rnd.nextInt(13);                                        // leap
+            note = juce::jlimit(0, 12, note);
+            v = float(note) / 12.0f;
+            break;
+          }
+          default: v = rnd.nextFloat(); break;
+        }
+        d.steps[i] = snapOn ? std::round(v * 12.0f) / 12.0f : v;
+      }
+    });
+  };
   startTimerHz(30);
 }
 
@@ -603,7 +638,16 @@ void ModSlotEditor::layoutForType() {
       show(rightBtn, t.removeFromLeft(bw)); t.removeFromLeft(6);
       show(snap, t);
       r.removeFromTop(4);
-      knobRow({ "steps", rateKnob, "slamt" }, r.removeFromTop(kh));
+      {
+        auto kr = r.removeFromTop(kh);
+        knobRow({ "steps", rateKnob, "slamt" }, kr);
+        auto col = kr.removeFromLeft(3 * kw) , rest = kr;  // the 4th column: Random + its algorithm
+        juce::ignoreUnused(col);
+        rest = rest.reduced(4, 0).withTrimmedTop(10);
+        show(rndBtn, rest.removeFromTop(26));
+        rest.removeFromTop(6);
+        show(rndAlgo, rest.removeFromTop(24));
+      }
       break;
     }
     case Modulator::MACRO: {

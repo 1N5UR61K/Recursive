@@ -126,7 +126,8 @@ juce::AudioProcessorValueTreeState::ParameterLayout params::createLayout() {
       }
       case mmfx::MODULE_WARPS: {  // Morphic (cross-modulation, Warps DSP)
         choice(I("wrp_carrier"), N("Morphic Carrier"), { "Sine", "Triangle", "Saw", "Sidechain", "Square", "Wavetable",
-                                                         "Supersaw", "FM", "Sync", "Fold", "Formant", "Harmonics", "Chord", "Noise", "Phase Dist" }, 0);
+                                                         "Supersaw", "FM", "Sync", "Fold", "Formant", "Harmonics", "Chord", "Noise", "Phase Dist",
+                                                         "FM Stack", "FM Bell", "FM Duo" }, 0);
         pct(I("wrp_shape"), N("Morphic Wave Shape"), 0.5f);
         pct(I("wrp_pw"), N("Morphic Pulse Width"), 0.5f, 0.05f, 0.95f);
         pct(I("wrp_wtpos"), N("Morphic Wavetable Position"), 0.0f);
@@ -780,6 +781,13 @@ void GrimoireProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
   if (!anyMod) for (auto& rs : rowShown) rs.store(-1.0f, std::memory_order_relaxed);
   const int step = anyMod ? std::min(maxBlock_, 64) : maxBlock_;
   const bool transportExists = hostPpq || (useSample && playing_ != nullptr);
+  // The sampler's tempo (Free = its BPM box, Own = the sample's own tempo, 120 with no sample).
+  double samplerBpm = 120.0;
+  if (smpMode_ == 1) samplerBpm = std::max(20.0, double(smpBpm_));
+  else if (playing_ != nullptr && playing_->audio.getNumSamples() > 0) {
+    const double beats = playing_->beats.load(std::memory_order_relaxed);
+    if (beats > 0.0) samplerBpm = std::max(20.0, beats * 60.0 / (double(playing_->audio.getNumSamples()) / playing_->rate));
+  }
 
   int len = 0;
   for (int off = 0; off < n; off += len) {
@@ -793,6 +801,14 @@ void GrimoireProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
       haveClock = st.playing;
       clockPpq0 = st.synced ? st.ppq + double(off) / hostRate_ * st.bpm / 60.0 : player_.clockNow();
       clockBpm0 = st.synced ? st.bpm : player_.clockBpm();
+    } else if (!edition::kCore && !st.synced) {
+      // v1.3: the instrument without a DAW clock (standalone, or Sync = Free / Own): the sampler's clock leads
+      // even when the sample isn't in the sound (Live input), so synced modulators follow its tempo.
+      haveClock = st.playing;
+      if (!haveClock) idleClockPpq_ = 0.0;  // Play starts from the top, like the sampler
+      clockPpq0 = idleClockPpq_;
+      clockBpm0 = samplerBpm;
+      if (haveClock) idleClockPpq_ += double(len) / hostRate_ * samplerBpm / 60.0;
     } else {
       haveClock = hostRunning;
       clockPpq0 = hostPpq0 + double(off) / hostRate_ * hostBpm0 / 60.0;
@@ -801,7 +817,11 @@ void GrimoireProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
     if (anyMod) {
       mmfx::ModClock mc;
       if (haveClock && clockBpm0 > 1.0) { mc.running = true; mc.ppq = clockPpq0; mc.bpm = clockBpm0; }
-      else { mc.running = false; mc.bpm = ctx.bpm > 1.0 ? ctx.bpm : 120.0; mc.ppq = 0.0; }
+      else {
+        mc.running = false;
+        mc.bpm = (!edition::kCore && !st.synced) ? samplerBpm : (ctx.bpm > 1.0 ? ctx.bpm : 120.0);
+        mc.ppq = 0.0;
+      }
       // Stopped (the DAW, or the sampler's Play): the modulators stand still, and start from
       // their Phase again when it plays. With no transport at all (live input only) they run.
       const bool paused = transportExists && !haveClock;

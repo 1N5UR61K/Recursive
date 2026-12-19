@@ -120,6 +120,30 @@ class ModulePage : public juce::Component, private juce::Timer {
   int shownScale = -1;
 };
 
+// v1.3: the footer's tempo read-out. Double-click to type a tempo, scroll (Shift = fine) or drag up/down to change it.
+// Instrument: the sampler's tempo (editing switches Sync to Free); read-only while it follows the DAW.
+// Recursive FX: the Free BPM used without a DAW; read-only when the DAW gives a tempo.
+class TempoBox : public juce::Label, private juce::Timer {
+ public:
+  explicit TempoBox(GrimoireProcessor& p);
+  void refresh();  // called by the view's timer
+  void mouseWheelMove(const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
+  void mouseDown(const juce::MouseEvent&) override;
+  void mouseDrag(const juce::MouseEvent&) override;
+  void mouseUp(const juce::MouseEvent&) override;
+
+ private:
+  void timerCallback() override;  // ends a scroll gesture (one undo step per scroll)
+  bool editable() const;
+  double current() const;
+  void setTempo(double bpm);
+  void begin();
+  void end();
+  GrimoireProcessor& proc;
+  bool inGesture = false;
+  double dragStart = 0.0;
+};
+
 // The whole interface, laid out at a fixed design size (kWidth x kHeight).
 class ModPanel;
 class KeyCommandsWindow;
@@ -202,7 +226,8 @@ class GrimoireView : public juce::Component,
   std::unique_ptr<juce::Component> page;  // a ModulePage or the SamplerPage
   int selected = 4;
   ModSlider inGain, outGain;
-  juce::Label inLabel, outLabel, info;
+  juce::Label inLabel, outLabel;
+  TempoBox info;  // v1.3: the tempo (was the latency)
   juce::TextButton resetOrder { "Default order" };
   juce::ComboBox sourceBox;
   SamplerCard sampleButton;

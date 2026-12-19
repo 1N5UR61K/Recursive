@@ -726,11 +726,17 @@ void PlayButton::paintButton(juce::Graphics& g, bool over, bool down) {
   const bool on = getToggleState();
   const bool en = isEnabled();
   const float a = en ? 1.0f : 0.35f;
-  // Body: lit green when playing, a soft glow otherwise so it is easy to find.
-  g.setColour(acc.withAlpha((on ? 0.42f : down ? 0.3f : over ? 0.22f : 0.15f) * a));
+  // Body: brightly lit while playing (v1.3: it used to look darker), a soft glow otherwise so it is easy to find.
+  if (on) {
+    g.setColour(acc.withAlpha(0.25f * a));
+    g.drawRoundedRectangle(r.expanded(1.0f), 7.0f, 4.0f);  // outer glow
+    g.setColour(acc.brighter(over ? 0.55f : 0.4f).withAlpha(a));
+  } else {
+    g.setColour(acc.withAlpha((down ? 0.3f : over ? 0.22f : 0.15f) * a));
+  }
   g.fillRoundedRectangle(r, 5.0f);
-  if (en) {
-    g.setColour(acc.withAlpha(on ? 0.5f : 0.22f));
+  if (en && !on) {
+    g.setColour(acc.withAlpha(0.22f));
     g.drawRoundedRectangle(r.expanded(1.5f), 6.5f, 2.0f);
   }
   g.setColour(acc.withAlpha((on || over ? 1.0f : 0.8f) * a));
@@ -740,7 +746,7 @@ void PlayButton::paintButton(juce::Graphics& g, bool over, bool down) {
   const float x0 = r.getX() + r.getWidth() * 0.5f - 34.0f, cy = r.getCentreY();
   juce::Path tri;
   tri.addTriangle(x0, cy - h * 0.5f, x0, cy + h * 0.5f, x0 + h * 0.85f, cy);
-  g.setColour((on ? theme::phosphor : acc.brighter(0.35f)).withAlpha(a));
+  g.setColour((on ? theme::bg : acc.brighter(0.35f)).withAlpha(a));
   g.fillPath(tri);
   g.setFont(juce::FontOptions(17.0f, juce::Font::bold));
   g.drawText("PLAY", juce::Rectangle<float>(x0 + h + 6.0f, r.getY(), 90.0f, r.getHeight()),

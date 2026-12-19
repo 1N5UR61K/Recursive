@@ -16,7 +16,7 @@ IS_SYNTH, input bus optional; called "Recursive Sampler" up to v1.0.4; **no subt
 ("Sourcery Audio" was dropped: clashes with an existing audio brand; vendor shown in DAWs = "Recursive"; the hidden
 manufacturer code `Srcy` and bundle id stay so sessions still load). It will later become the FX
 section of **Sourcerer** (possible new name: "Sourceweaver"), the owner's 64×64 grid sample sequencer (a separate
-project). Version 1.5.0 (`project(MMFX VERSION ...)` in the top CMakeLists; if the exe still shows the old version,
+project). Version 1.6.0 (`project(MMFX VERSION ...)` in the top CMakeLists; if the exe still shows the old version,
 delete `build/plugin/Recursive_artefacts/JuceLibraryCode/Recursive_resources.rc` and rebuild). The plugin code `Grmr` and bundle id were kept, so old DAW sessions still find it.
 Internal C++ class names still say `Grimoire*` (not visible to users; fine to leave).
 
@@ -256,6 +256,18 @@ Based on the owner's mood board (dark concrete, brass, phosphor CRT, occult geom
   LFO/AD/Shape/Step only when on (one-shot Shape always). Synced + running + a note: `Modulator::syncAnchor_` = that ppq, so
   the cycle restarts at the note but stays in tempo; transport start clears it (song grid). Mod Type tip shortened.
   Tests: `checkNoteRetrigger` (free/synced x on/off), `mmfx_render` magma lines.
+
+- v1.6: **Sediment Pitch / Pan Spread have Min and Max** (owner's request; Livecut's source was NOT read, it is GPL and its
+  repo isn't reachable from the cloud). Behaviour: every cut / roll picks its pitch in [pitchMin, pitchMax] and its pan in
+  [-panLeft, +panRight]. New params `sed_pmin` (-24..0), `sed_pmax` (0..24), `sed_panl`, `sed_panr` (0..1, default 0.2 each);
+  `GlitchModule::Params` has `pitchMin/pitchMax/panLeft/panRight` (old `panSpread` / `pitch` removed). The old `sed_pitch` /
+  `sed_pan` params stay for old sessions and matrix rows as plain offsets (sed_pitch splits into the min / max side,
+  `sed_pan - 0.2` is added to both pan reaches), so old sessions sound the same. New ids are appended at the END of
+  `modDestinations()` (+ slot clones). UI: `RangeCell` (PluginEditor.*) replaces those two knobs: a round dial with two arcs
+  from the top centre (drag = both ends together, double-click = reset) and two small `ModSlider`s (Min / Max, right-click to
+  modulate, live rings) shown on hover. The old plain knobs stay hidden but built (layout unchanged). Not done: the Vital-style
+  per-source amount knobs under every knob (shown by the owner as a possible general solution; he asked only for these two).
+  Tests: `mmfx_render` "sediment pan" (a one-sided pan stays on its side), `ui_4_range(_hover).png`.
 
 ## Rules that must not be broken
 - **Never show Mutable Instruments product names** (Warps, Rings, Beads…) in the UI or parameter names. Keep the

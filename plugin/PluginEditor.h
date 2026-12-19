@@ -69,10 +69,45 @@ class SamplerCard : public juce::Button {
   float playPos = -1.0f;  // 0..1, < 0 = no sample
 };
 
+// v1.6: Sediment's Pitch and Pan Spread have two ends. One round dial shows the range as two arcs from the
+// top centre (Min to the left, Max to the right); dragging it moves both ends together. Hovering it shows two
+// small knobs, one for each end (both can be modulated like any knob: right-click).
+class RangeCell : public juce::Component, public juce::SettableTooltipClient, private juce::Timer {
+ public:
+  RangeCell(GrimoireProcessor& p, const juce::String& minId, const juce::String& maxId, float minRange, float maxRange,
+            bool semitones, juce::Colour col);
+  void paint(juce::Graphics&) override;
+  void resized() override;
+  void mouseDown(const juce::MouseEvent&) override;
+  void mouseDrag(const juce::MouseEvent&) override;
+  void mouseUp(const juce::MouseEvent&) override;
+  void mouseDoubleClick(const juce::MouseEvent&) override;
+  void setTips(const juce::String& big, const juce::String& mn, const juce::String& mx);
+  void forceHover(bool on) { forced = on; }  // for the test screenshots
+
+ private:
+  void timerCallback() override;
+  float frac(const juce::String& id, float range) const;  // 0..1 of the end's reach (min side counts its size)
+  void setBoth(float v);
+  juce::Rectangle<int> dialArea() const;
+  GrimoireProcessor& proc;
+  juce::String minId, maxId;
+  float minRange, maxRange;
+  bool semis;
+  juce::Colour col;
+  ModSlider mn { juce::Slider::RotaryHorizontalVerticalDrag, juce::Slider::NoTextBox },
+            mx { juce::Slider::RotaryHorizontalVerticalDrag, juce::Slider::NoTextBox };
+  std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> aMn, aMx;
+  bool hover = false, dragging = false, forced = false;
+  float dragStart = 0.0f;
+  int dragY = 0;
+};
+
 // The controls of the selected module, built from params::pageItems().
 class ModulePage : public juce::Component, private juce::Timer {
  public:
   ModulePage(GrimoireProcessor& proc, int slot);  // shows the module type the slot holds now
+  void forceRangeHover(bool on) { for (auto& c : rangeCells) c->forceHover(on); }  // test screenshots
   void paint(juce::Graphics&) override;
   void resized() override;
 
@@ -120,6 +155,9 @@ class ModulePage : public juce::Component, private juce::Timer {
   juce::ComboBox* scaleCombo = nullptr;
   juce::Rectangle<int> scaleCell;
   int shownScale = -1;
+  // v1.6: Sediment Pitch / Pan Spread (the plain knobs of those two items stay hidden).
+  std::vector<std::unique_ptr<RangeCell>> rangeCells;
+  std::vector<juce::String> rangeOwner;  // the item id each one stands in for
 };
 
 // v1.3: the footer's tempo read-out. Double-click to type a tempo, scroll (Shift = fine) or drag up/down to change it.

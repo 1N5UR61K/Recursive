@@ -213,6 +213,13 @@ juce::AudioProcessorValueTreeState::ParameterLayout params::createLayout() {
             attr([](float v) { return (v > 0 ? "+" : "") + juce::String(v, 1) + " st"; })));
         pct(I("sed_crush"), N("Sediment Crush"), 0.0f);
         pct(I("sed_comb"), N("Sediment Comb"), 0.0f);
+        {  // v1.6: Pitch and Pan Spread have a Min and a Max end (sed_pitch / sed_pan stay as plain offsets for old sessions)
+          auto st = attr([](float v) { return (v > 0 ? "+" : "") + juce::String(v, 1) + " st"; });
+          p.push_back(std::make_unique<APF>(juce::ParameterID { I("sed_pmin"), 1 }, N("Sediment Pitch Min"), Range(-24.0f, 0.0f, 0.01f), 0.0f, st));
+          p.push_back(std::make_unique<APF>(juce::ParameterID { I("sed_pmax"), 1 }, N("Sediment Pitch Max"), Range(0.0f, 24.0f, 0.01f), 0.0f, st));
+          pct(I("sed_panl"), N("Sediment Pan Left"), 0.2f);
+          pct(I("sed_panr"), N("Sediment Pan Right"), 0.2f);
+        }
         if (slotIndex == type) {  // one Free BPM and Tempo mode for the whole plugin (also the sampler's free clock)
           num("sed_bpm", "Sediment Free BPM", 40.0f, 240.0f, 120.0f, 0.1f, " bpm");
           choice("sed_sync", "Sediment Tempo", { "DAW", "Free", "Own" }, 0);
@@ -573,8 +580,13 @@ void GrimoireProcessor::pullParameters() {
         g.gate = std::max(0.05f, F("sed_gate"));
         g.fadeMs = F("sed_fade");
         g.ampVar = F("sed_ampvar");
-        g.panSpread = F("sed_pan");
-        g.pitch = F("sed_pitch");
+        {  // v1.6: Min / Max ends. The old single knobs (sed_pan default 0.2, sed_pitch) now only offset them (old sessions, old matrix rows).
+          const float pOld = F("sed_pitch"), panOff = F("sed_pan") - 0.2f;
+          g.pitchMin = juce::jlimit(-24.0f, 0.0f, std::min(0.0f, pOld) + F("sed_pmin"));
+          g.pitchMax = juce::jlimit(0.0f, 24.0f, std::max(0.0f, pOld) + F("sed_pmax"));
+          g.panLeft = juce::jlimit(0.0f, 1.0f, F("sed_panl") + panOff);
+          g.panRight = juce::jlimit(0.0f, 1.0f, F("sed_panr") + panOff);
+        }
         g.crush = F("sed_crush");
         g.comb = F("sed_comb");
         break;

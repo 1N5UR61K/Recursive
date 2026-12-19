@@ -487,6 +487,137 @@ void SamplerCard::paintButton(juce::Graphics& g, bool over, bool down) {
   }
 }
 
+// ---- Range cell (Sediment Pitch / Pan Spread) ----------------------------------------------------
+
+RangeCell::RangeCell(GrimoireProcessor& p, const juce::String& minId_, const juce::String& maxId_, float minR, float maxR,
+                     bool semitones, juce::Colour c)
+    : proc(p), minId(minId_), maxId(maxId_), minRange(minR), maxRange(maxR), semis(semitones), col(c) {
+  for (auto* k : { &mn, &mx }) {
+    k->setColour(juce::Slider::rotarySliderFillColourId, col);
+    k->setColour(juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
+    k->setPopupDisplayEnabled(true, true, nullptr);
+    addChildComponent(*k);
+  }
+  mn.setComponentID(minId);
+  mx.setComponentID(maxId);
+  aMn = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(p.apvts, minId, mn);
+  aMx = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(p.apvts, maxId, mx);
+  for (auto* pr : { p.apvts.getParameter(minId), p.apvts.getParameter(maxId) })
+    if (pr != nullptr) { (pr == p.apvts.getParameter(minId) ? mn : mx).setDoubleClickReturnValue(true, pr->convertFrom0to1(pr->getDefaultValue())); }
+  startTimerHz(20);
+}
+
+void RangeCell::setTips(const juce::String& big, const juce::String& a, const juce::String& b) {
+  setTooltip(big);
+  mn.setTooltip(a);
+  mx.setTooltip(b);
+}
+
+juce::Rectangle<int> RangeCell::dialArea() const {
+  auto r = getLocalBounds().withTrimmedBottom(18);
+  const int s = std::min(r.getWidth(), r.getHeight());
+  return r.withSizeKeepingCentre(s, s);
+}
+
+void RangeCell::resized() {
+  const auto d = dialArea();
+  const int k = std::max(26, d.getWidth() * 5 / 11);
+  mn.setBounds(juce::Rectangle<int>(d.getX() - k / 4, d.getBottom() - k, k, k));
+  mx.setBounds(juce::Rectangle<int>(d.getRight() - k * 3 / 4, d.getBottom() - k, k, k));
+}
+
+float RangeCell::frac(const juce::String& id, float range) const {
+  return juce::jlimit(0.0f, 1.0f, std::abs(proc.apvts.getRawParameterValue(id)->load()) / std::max(0.0001f, range));
+}
+
+void RangeCell::timerCallback() {
+  const bool over = isShowing() && getScreenBounds().contains(juce::Desktop::getMousePosition());
+  const bool busy = mn.isMouseButtonDown() || mx.isMouseButtonDown() || dragging;
+  const bool show = over || busy || forced;
+  if (show != hover) { hover = show; mn.setVisible(show); mx.setVisible(show); }
+  repaint();
+}
+
+void RangeCell::paint(juce::Graphics& g) {
+  const auto d = dialArea().toFloat().reduced(hover ? 10.0f : 6.0f);
+  const float cx = d.getCentreX(), cy = d.getCentreY(), r = d.getWidth() * 0.5f;
+  const float a0 = 0.75f * juce::MathConstants<float>::pi;  // sweep per side: 135 degrees from the top centre
+  const float up = 0.0f;
+  const float fMin = frac(minId, minRange), fMax = frac(maxId, maxRange);
+  auto arc = [&](float from, float to, float rad, float w, juce::Colour c) {
+    juce::Path p;
+    p.addCentredArc(cx, cy, rad, rad, 0.0f, from, to, true);
+    g.setColour(c);
+    g.strokePath(p, juce::PathStrokeType(w, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+  };
+  const float rr = r - 2.0f;
+  arc(-a0, a0, rr, 3.0f, theme::screen.brighter(0.25f));                 // the track
+  if (fMin > 0.001f) arc(-a0 * fMin, up, rr, 3.5f, col);                // Min: from the centre to the left
+  if (fMax > 0.001f) arc(up, a0 * fMax, rr, 3.5f, col);                 // Max: from the centre to the right
+  // body
+  g.setColour(theme::screen.brighter(0.12f));
+  g.fillEllipse(juce::Rectangle<float>(r * 1.36f, r * 1.36f).withCentre({ cx, cy }));
+  g.setColour(theme::brass.withAlpha(0.55f));
+  g.drawEllipse(juce::Rectangle<float>(r * 1.36f, r * 1.36f).withCentre({ cx, cy }), 1.2f);
+  // the two ends as pointers, and a centre tick
+  auto tick = [&](float ang, juce::Colour c, float len) {
+    const float sx = std::sin(ang), sy = -std::cos(ang);
+    g.setColour(c);
+    g.drawLine(cx + sx * r * 0.25f, cy + sy * r * 0.25f, cx + sx * r * len, cy + sy * r * len, 2.0f);
+  };
+  tick(0.0f, theme::brass.withAlpha(0.5f), 0.6f);
+  if (fMin > 0.001f) tick(-a0 * fMin, juce::Colours::white.withAlpha(0.9f), 0.62f);
+  if (fMax > 0.001f) tick(a0 * fMax, juce::Colours::white.withAlpha(0.9f), 0.62f);
+  // numbers
+  const float vMin = proc.apvts.getRawParameterValue(minId)->load(), vMax = proc.apvts.getRawParameterValue(maxId)->load();
+  juce::String t = semis ? juce::String(juce::roundToInt(vMin)) + " / +" + juce::String(juce::roundToInt(vMax)) + " st"
+                         : juce::String(juce::roundToInt(vMin * 100.0f)) + "% / " + juce::String(juce::roundToInt(vMax * 100.0f)) + "%";
+  if (!semis) t = "L " + juce::String(juce::roundToInt(vMin * 100.0f)) + "%  R " + juce::String(juce::roundToInt(vMax * 100.0f)) + "%";
+  g.setColour(theme::text);
+  g.setFont(juce::FontOptions(12.5f));
+  g.drawText(t, getLocalBounds().removeFromBottom(16), juce::Justification::centred);
+}
+
+
+void RangeCell::setBoth(float v) {
+  v = juce::jlimit(0.0f, 1.0f, v);
+  auto* pm = proc.apvts.getParameter(minId);
+  auto* px = proc.apvts.getParameter(maxId);
+  if (pm != nullptr) pm->setValueNotifyingHost(pm->convertTo0to1(-v * minRange));
+  if (px != nullptr) px->setValueNotifyingHost(px->convertTo0to1(v * maxRange));
+}
+
+void RangeCell::mouseDown(const juce::MouseEvent& e) {
+  if (!dialArea().contains(e.getPosition())) return;
+  dragging = true;
+  dragY = e.y;
+  dragStart = std::max(frac(minId, minRange), frac(maxId, maxRange));
+  for (auto* id : { &minId, &maxId })
+    if (auto* pr = proc.apvts.getParameter(*id)) pr->beginChangeGesture();
+}
+
+void RangeCell::mouseDrag(const juce::MouseEvent& e) {
+  if (!dragging) return;
+  setBoth(dragStart + float(dragY - e.y) / (e.mods.isShiftDown() ? 800.0f : 160.0f));
+}
+
+void RangeCell::mouseUp(const juce::MouseEvent&) {
+  if (!dragging) return;
+  dragging = false;
+  for (auto* id : { &minId, &maxId })
+    if (auto* pr = proc.apvts.getParameter(*id)) pr->endChangeGesture();
+}
+
+void RangeCell::mouseDoubleClick(const juce::MouseEvent& e) {
+  if (!dialArea().contains(e.getPosition())) return;
+  for (auto* id : { &minId, &maxId })
+    if (auto* pr = proc.apvts.getParameter(*id)) {
+      pr->beginChangeGesture();
+      pr->setValueNotifyingHost(pr->getDefaultValue());
+      pr->endChangeGesture();
+    }
+}
+
 // ---- Module page -----------------------------------------------------------
 
 ModulePage::ModulePage(GrimoireProcessor& p, int slotIndex)
@@ -550,6 +681,19 @@ ModulePage::ModulePage(GrimoireProcessor& p, int slotIndex)
     if (c->label) c->label->setTooltip(tip);
     controls.push_back(std::move(c));
   }
+  // v1.6: Sediment's Pitch and Pan Spread get a Min / Max dial in place of their plain knobs.
+  if (id == mmfx::MODULE_GLITCH)
+    for (auto& c : controls)
+      if (c->id == "sed_pitch" || c->id == "sed_pan") {
+        const bool pitch = c->id == "sed_pitch";
+        c->slider->setVisible(false);
+        auto cell = std::make_unique<RangeCell>(p, P(pitch ? "sed_pmin" : "sed_panl"), P(pitch ? "sed_pmax" : "sed_panr"),
+                                                pitch ? 24.0f : 1.0f, pitch ? 24.0f : 1.0f, pitch, col);
+        cell->setTips(params::tooltip(c->id.toRawUTF8()), params::tooltip(pitch ? "sed_pmin" : "sed_panl"), params::tooltip(pitch ? "sed_pmax" : "sed_panr"));
+        addAndMakeVisible(*cell);
+        rangeCells.push_back(std::move(cell));
+        rangeOwner.push_back(c->id);
+      }
   // Visual feedback.
   auto& chain = p.getChain();
   auto sr = [&p] { return p.getSampleRate() > 0 ? p.getSampleRate() : 48000.0; };
@@ -978,6 +1122,8 @@ void ModulePage::resized() {
     cell = cell.reduced(6, 2);
     c->label->setBounds(cell.removeFromTop(18));
     c->slider->setBounds(cell);
+    for (size_t k = 0; k < rangeOwner.size(); ++k)
+      if (rangeOwner[k] == c->id) rangeCells[k]->setBounds(cell);
     ++i;
   }
 }

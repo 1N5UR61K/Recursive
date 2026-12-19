@@ -1313,6 +1313,33 @@ int main() {
     setP("wrp_algo", 0.9f);
     feed(20);
     snap("ui_2_chord_open.png");
+    // v1.6: Sediment Pitch / Pan Spread: Min / Max dial, small knobs on hover, one drag moves both ends.
+    {
+      se->select(4);
+      setP("sed_pmin", -12.0f); setP("sed_pmax", 7.0f); setP("sed_panl", 0.0f); setP("sed_panr", 0.8f);
+      feed(20);
+      snap("ui_4_range.png");
+      if (auto* mp = dynamic_cast<ModulePage*>(se->getPage())) mp->forceRangeHover(true);
+      feed(10);
+      snap("ui_4_range_hover.png");
+      bool two = false;
+      std::function<void(juce::Component&)> findR = [&](juce::Component& c) {
+        if (auto* rc = dynamic_cast<RangeCell*>(&c)) {
+          int knobs = 0;
+          for (auto* ch : rc->getChildren()) if (dynamic_cast<juce::Slider*>(ch) && ch->isVisible()) ++knobs;
+          two = two || knobs == 2;
+        }
+        for (auto* ch : c.getChildren()) findR(*ch);
+      };
+      findR(*ed);
+      if (auto* mp = dynamic_cast<ModulePage*>(se->getPage())) mp->forceRangeHover(false);
+      const float pMin = proc.apvts.getRawParameterValue("sed_pmin")->load(), pMax = proc.apvts.getRawParameterValue("sed_pmax")->load();
+      printf("sediment range dial: %s small knobs on hover; saved Min %.1f Max %.1f  %s\n", two ? "two" : "no", pMin, pMax,
+             two && pMin == -12.0f && pMax == 7.0f ? "ok" : "FAILED");
+      setP("sed_pmin", 0.0f); setP("sed_pmax", 0.0f); setP("sed_panl", 0.2f); setP("sed_panr", 0.2f);
+      se->select(2);
+      feed(10);
+    }
     setP("wrp_carrier", float(mmfx::OSC_FM_BELL));
     feed(20);
     {

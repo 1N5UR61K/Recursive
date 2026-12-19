@@ -261,8 +261,12 @@ inline const char* tooltip(const juce::String& id) {
     { "sed_gate", "Length of each slice. Lower = choppier, with gaps between slices." },
     { "sed_fade", "Short fade on each slice edge to avoid clicks. Lower = snappier." },
     { "sed_ampvar", "Random volume drops per slice." },
-    { "sed_pan", "Random left/right placement per slice." },
-    { "sed_pitch", "Slices drift in pitch towards this many semitones." },
+    { "sed_pan", "Pan Spread: how far slices land to the left (Min) and to the right (Max) of the centre. Hover for the two small knobs; drag the big one to move both." },
+    { "sed_pitch", "Pitch: slices drift in pitch down to Min and up to Max (semitones). Hover for the two small knobs; drag the big one to move both." },
+    { "sed_pmin", "Pitch Min: the lowest a slice may drift to, in semitones (the centre is no change)." },
+    { "sed_pmax", "Pitch Max: the highest a slice may drift to, in semitones." },
+    { "sed_panl", "Pan Min: how far left a slice may land (0 = stays centred on this side)." },
+    { "sed_panr", "Pan Max: how far right a slice may land." },
     { "sed_crush", "Chance and depth of bit-crushing on individual slices." },
     { "sed_comb", "Chance and depth of a metallic comb colour on individual slices." },
     { "sed_bpm", "Tempo used when Tempo is Free, or when there's no DAW (standalone)." },
@@ -335,6 +339,12 @@ inline const std::vector<juce::String>& modDestinations() {
     for (int sl = 0; sl < 5; ++sl)
       if (sl != 1)
         for (const char* a : adsr) v.push_back(slotParamId(sl, 1, a));
+    // v1.6: Sediment Pitch / Pan Spread ends, then their copies.
+    const char* ends[] = { "sed_pmin", "sed_pmax", "sed_panl", "sed_panr" };
+    for (const char* a : ends) v.push_back(a);
+    for (int sl = 0; sl < 5; ++sl)
+      if (sl != 4)
+        for (const char* a : ends) v.push_back(slotParamId(sl, 4, a));
     return v;
   }();
   return d;

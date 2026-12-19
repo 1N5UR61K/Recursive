@@ -558,8 +558,8 @@ int main(int argc, char** argv) {
   run("16_rings_string_midi", sr, block, [](Chain& c) { c.slot[MODULE_RINGS].enabled = true; c.rings.params.model = 2; c.rings.params.polyphony = 4; }, midiSeq);
   run("17_rings_internal_midi", sr, block, [](Chain& c) { c.slot[MODULE_RINGS].enabled = true; c.rings.params.model = 0; c.rings.params.exciter = 1; c.rings.params.polyphony = 4; }, midiSeq);
   run("18_sediment_stutter", sr, block, [](Chain& c) { c.slot[MODULE_GLITCH].enabled = true; });
-  run("19_sediment_warp", sr, block, [](Chain& c) { c.slot[MODULE_GLITCH].enabled = true; c.glitch.params.style = 1; c.glitch.params.pitch = -7; c.glitch.params.panSpread = 0.6f; });
-  run("20_sediment_pusher", sr, block, [](Chain& c) { c.slot[MODULE_GLITCH].enabled = true; c.glitch.params.style = 2; c.glitch.params.activity = 0.9f; c.glitch.params.pitch = 5; });
+  run("19_sediment_warp", sr, block, [](Chain& c) { c.slot[MODULE_GLITCH].enabled = true; c.glitch.params.style = 1; c.glitch.params.pitchMin = -7; c.glitch.params.panLeft = c.glitch.params.panRight = 0.6f; });
+  run("20_sediment_pusher", sr, block, [](Chain& c) { c.slot[MODULE_GLITCH].enabled = true; c.glitch.params.style = 2; c.glitch.params.activity = 0.9f; c.glitch.params.pitchMax = 5; });
   run("21_sediment_crush_comb", sr, block, [](Chain& c) { c.slot[MODULE_GLITCH].enabled = true; c.glitch.params.style = 1; c.glitch.params.crush = 0.7f; c.glitch.params.comb = 0.6f; c.glitch.params.gate = 0.6f; });
   run("21b_filter_ladder_lp", sr, block, [](Chain& c) { c.slot[MODULE_FILTER].enabled = true; c.filter.params.model = 2; c.filter.params.cutoffHz = 600; c.filter.params.resonance = 0.8f; c.filter.params.envAmount = 0.7f; });
   run("21c_filter_diode_lp", sr, block, [](Chain& c) { c.slot[MODULE_FILTER].enabled = true; c.filter.params.model = 3; c.filter.params.cutoffHz = 500; c.filter.params.resonance = 0.85f; c.filter.params.drive = 0.5f; c.filter.params.envAmount = 0.8f; });
@@ -741,6 +741,27 @@ int main(int argc, char** argv) {
     float hpeak = 0.0f; ProcessContext none;
     for (int o = 0; o + block <= int(il.size()); o += block) { h.process(&il[size_t(o)], &ir[size_t(o)], block, none); hpeak = std::max(hpeak, h.displayCutoff.load()); }
     printf("magma ADSR from audio hits: peak cutoff %.0f Hz  %s\n", hpeak, hpeak > 2000.0f ? "ok" : "FAILED");
+  }
+  // v1.6 Sediment: Pan left / right reach and Pitch min / max. A one-sided pan range must never land on the other side.
+  {
+    auto sideEnergy = [&](float panL, float panR, double& eL, double& eR) {
+      GlitchModule g; g.params.style = 0; g.params.panLeft = panL; g.params.panRight = panR; g.params.crush = 0.0f; g.params.comb = 0.0f;
+      g.prepare(sr, block);
+      std::vector<float> il, ir; makeInput(il, ir, sr, 8.0);
+      ProcessContext ctx; ctx.playing = true; ctx.bpm = 120.0;
+      eL = eR = 0.0;
+      for (int o = 0; o + block <= int(il.size()); o += block) {
+        ctx.ppq = double(o) / sr * 2.0;
+        g.process(&il[size_t(o)], &ir[size_t(o)], block, ctx);
+        for (int i = 0; i < block; ++i) { eL += double(il[size_t(o + i)]) * il[size_t(o + i)]; eR += double(ir[size_t(o + i)]) * ir[size_t(o + i)]; }
+      }
+    };
+    double l1, r1, l2, r2, l3, r3;
+    sideEnergy(0.0f, 0.9f, l1, r1);   // only right of the centre
+    sideEnergy(0.9f, 0.0f, l2, r2);   // only left
+    sideEnergy(0.0f, 0.0f, l3, r3);   // centred
+    printf("sediment pan: right only L/R %.2f, left only L/R %.2f, centred L/R %.2f  %s\n", l1 / std::max(r1, 1e-9), l2 / std::max(r2, 1e-9),
+           l3 / std::max(r3, 1e-9), (l1 / r1 < 0.9 * l3 / r3 && l2 / r2 > 1.05 * l3 / r3) ? "ok" : "FAILED");  // dry parts pass untouched, so compare with centred
   }
   // Switching mode while playing must not click: the largest jump between
   // neighbouring samples should stay in the same range as without switching.

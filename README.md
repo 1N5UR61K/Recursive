@@ -24,6 +24,7 @@ a scope and spectrum (Morphic, Plangent), and for Sediment the phrase/cut displa
 - **Step Mod Random:** the Random button next to Slope amt fills the steps (Free, Walk, Gates or Melodic).
 - **Magma Envelope (ADSR):** Attack, Decay, Sustain, Release and Env Amount move the cutoff on every MIDI note (with no MIDI, on every audio hit). Quick acid: low cutoff, high resonance, Sustain 0, short Decay, Env Amount up. The envelope follower's three knobs sit under their own heading.
 - **Magma Resonance:** the filters only whistle on their own (self-oscillate) at 100%; everything below rings but stays silent with no input.
+- **Sediment Pitch and Pan Spread have a Min and a Max:** each cut lands anywhere between the two. Pitch: Min goes down from the centre (0 to -24 st), Max up (0 to +24 st). Pan Spread: Min = how far left, Max = how far right. The round knob shows the range as two arcs from the top centre (Min to the left, Max to the right), and dragging it moves both ends together. Hover it to get two small knobs, one for each end; right-click either to modulate it.
 - **Note retrig (modulators):** off (the default) = MIDI notes leave the LFO / AD / Shape / Step running, free or in tempo. On = every note restarts the cycle (in tempo when synced). A one-shot Shape is always played by notes.
 - **LED** on each card switches the module on/off. The bar under it is that module's **dry/wet mix**.
 - Click a card to see its controls. Double-click a knob to reset it.
